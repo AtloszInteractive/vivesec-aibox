@@ -2954,6 +2954,66 @@ class RepeatedRowsTest(unittest.TestCase):
         self.assertEqual(len(result["tables"][0]["rows"]), 6)
         self.assertIsNone(result["steps"][2]["repeated"])
 
+    def test_a_voucher_a_pdf_claim_lists_twice_is_data_not_a_join(self):
+        # AJ2 live (.64 code, PDF claims): the trap's two lines, written from the text,
+        # made the result partial as "a join matched a row more than once"
+        store = TableStore()
+        self.addCleanup(store.close)
+        texts = [("elszamolas_horvath_lilla.pdf", "Tétel Napidíj Szállás Szállás Dátum "
+                  "2026-10-20 SZ-2026/1187 2026-10-20 SZ-2026/1187 6 000 19 900 19 900"),
+                 ("elszamolas_toth_gabor.pdf", "Tétel Parkolás PK-77810 1 800")]
+        rows = [("Horváth Lilla", "Napidíj", "-", 6000), ("Horváth Lilla", "Szállás",
+                                                           "SZ-2026/1187", 19900),
+                ("Horváth Lilla", "Szállás", "SZ-2026/1187", 19900),
+                ("Tóth Gábor", "Parkolás", "PK-77810", 1800)]
+
+        def literal(rows):
+            return " UNION ALL ".join("SELECT '%s' AS munkavallalo, '%s' AS tetel, '%s' AS "
+                                      "bizonylat, %d AS osszeg" % row for row in rows)
+
+        def run(rows):
+            model = ScriptedModel(
+                plan(step("tetelek", "items of the claims", uses=[]),
+                     step("ellenorzes", uses=["tetelek"], output=True, title="Ellenőrzés")),
+                sql(literal(rows)), sql("SELECT * FROM tetelek"),
+                json.dumps({"cause": "-", "fixes": []}), json.dumps({"cause": "-", "fixes": []}))
+            return office_agent.run("Ellenőrizd az elszámolásokat.", store, "WORK PACK", texts,
+                                    model=model, lang="Hungarian", methods=False, rules=False)
+
+        result = run(rows)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(len(result["tables"][0]["rows"]), 4)
+        # a parking voucher the text writes once, listed twice: still a repeat
+        result = run(rows + rows[3:] + rows[3:])
+        self.assertEqual(len(result["tables"][0]["rows"]), 4)
+
+    def test_a_pdf_list_joined_to_itself_on_the_voucher_is_asked_about(self):
+        # AJ2 live (PDF run 3): the trap's two lines joined on their voucher, four rows of
+        # two verdicts; the text writes the voucher twice
+        store = TableStore()
+        self.addCleanup(store.close)
+        texts = [("elszamolas_horvath_lilla.pdf", "Szállás SZ-2026/1187 19 900\n"
+                  "Szállás SZ-2026/1187 19 900")]
+        items = " UNION ALL ".join(["SELECT 'Horváth Lilla' AS munkavallalo, 'Szállás' AS "
+                                    "tetel, 'SZ-2026/1187' AS bizonylat, 19900 AS osszeg"] * 2)
+        joined = ("SELECT t.munkavallalo, t.tetel, t.bizonylat, t.osszeg, v.itelet FROM tetelek "
+                  "t JOIN (SELECT 'rendben' AS itelet UNION ALL SELECT 'duplikált') v")
+        fixed = ("SELECT munkavallalo, tetel, bizonylat, osszeg, CASE WHEN _n = 1 THEN "
+                 "'rendben' ELSE 'duplikált' END AS itelet FROM (SELECT *, row_number() OVER "
+                 "(PARTITION BY bizonylat) AS _n FROM tetelek)")
+        model = ScriptedModel(
+            plan(step("tetelek", uses=[]), step("ellenorzes", uses=["tetelek"], output=True,
+                                                title="Ellenőrzés")),
+            sql(items), sql(joined), sql(fixed))
+        result = office_agent.run("Ellenőrizd az elszámolást.", store, "WORK PACK", texts,
+                                  model=model, lang="Hungarian", methods=False, rules=False)
+        self.assertIn("it repeats rows of the tables it reads: Horváth Lilla | Szállás | "
+                      "SZ-2026/1187 | 19900 | rendben (4 rows, the sources hold it 2 times)",
+                      model.calls[3]["user"])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual([row[4] for row in result["tables"][0]["rows"]],
+                         ["rendben", "duplikált"])
+
 
 class DocumentPointsTest(StoreCase):
     """50/3 (AI3, .64): the documents' numbered points, read by the code, are a task table

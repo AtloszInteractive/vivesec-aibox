@@ -20,7 +20,13 @@ itself, before any later step reads the table:
   go only when every row of the result is repeated alike (a list written twice), each
   row an item (MIN_ITEM_VALUES values or more).
 - Rows that are not identical but repeat the same base row (a join that matched two
-  rules) are `joined`: the analyst is asked once; they are never removed by the code.
+  rules), or carry an identifier more often than the documents' text writes it (a list
+  from a PDF joined to itself on its voucher), are `joined`: the analyst is asked once;
+  they are never removed by the code.
+- `backed` tells an output's identical rows the files hold as often (in their own tables,
+  or every identifier the rows carry written as often in the text) from a join's copies,
+  for the engine's check of repeated rows (item_checks.repeats): the voucher a PDF claim
+  lists twice is data.
 
 Stdlib only.
 """
@@ -107,15 +113,43 @@ class Bases:
         return best, counts
 
 
-def base_tables(store, names):
-    """Bases of the base tables of `names` (leaves)."""
+def base_tables(store, names, sources_only=False):
+    """Bases of the base tables of `names` (leaves); with `sources_only` the files' own
+    tables only (a literal list the analyst wrote is no evidence of the files)."""
     catalog = {entry["name"]: entry for entry in store.catalog()}
     rows, files = [], []
     for name in leaves(store, names):
+        if sources_only and catalog[name]["kind"] != "source":
+            continue
         for row in store.table(name)["rows"]:
             rows.append({norm(value) for value in row} - {None})
             files.append(_file(catalog[name]))
     return Bases(rows, files)
+
+
+def backed(rows, bases, texts=()):
+    """The rows of `rows` (normalized, `norm`) repeated no more often than the files hold
+    them: in their own tables (`bases`, sources_only) or, by an identifier the row carries,
+    in the documents' text (the same voucher claimed twice in a PDF's lines)."""
+    texts = [text for _, text in texts or ()]
+    groups, carried = {}, {}
+    for row in rows:
+        groups.setdefault(tuple(norm(value) for value in row), []).append(row)
+        for code in _codes(row):
+            carried[code] = carried.get(code, 0) + 1
+    out = set()
+    for key, found in groups.items():
+        if len(found) < 2:
+            continue
+        values = frozenset(value for value in key if value is not None)
+        _, counts = bases.held(values)
+        codes = _codes(found[0])
+        # every identifier the row carries is written as often as the rows carry it
+        written = bool(codes) and all(_written(code, texts) >= max(carried[code], len(found))
+                                      for code in codes)
+        if sum(counts.values()) >= len(found) or written:
+            out.add(key)
+    return out
 
 
 def _codes(row):
@@ -186,6 +220,19 @@ def find(rows, bases, texts=()):
         if len({keys[index] for index in indexes}) > 1 and len(indexes) > total:
             found["joined"].append({"row": list(rows[indexes[0]]), "copies": len(indexes),
                                     "held": total})
+    # rows no table of the files explains (a list written from the text): an identifier
+    # the text writes fewer times than the rows carry it, the rows not all alike (a list
+    # joined to itself on a voucher, two verdicts of one item)
+    by_code = {}
+    for index, key in enumerate(keys):
+        if index not in gone and not (held.get(key) or (None, None))[1]:
+            for code in _codes(rows[index]):
+                by_code.setdefault(code, []).append(index)
+    for code, indexes in by_code.items():
+        written = _written(code, texts)
+        if written and len(indexes) > written and len({keys[i] for i in indexes}) > 1:
+            found["joined"].append({"row": list(rows[indexes[0]]), "copies": len(indexes),
+                                    "held": written})
     found["surplus"].sort()
     return found
 

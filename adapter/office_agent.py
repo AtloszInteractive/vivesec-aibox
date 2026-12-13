@@ -3695,6 +3695,34 @@ class Task:
                 [(title, codes, found["main"]) for title, codes in found["contradicted"]],
                 [(title, codes, found["main"]) for title, codes in found["misaligned"]])
 
+    def _unbacked(self, outputs):
+        """AJ2: the outputs with the repeats the files hold kept once (repeated_rows.backed):
+        a voucher a claim lists twice is the data, not a join's copy, whether the claim is a
+        table or only a PDF's text (item_checks.repeats judges the rest)."""
+        out = []
+        for output in outputs:
+            try:
+                sources = self.store.catalog()
+                entry = next(item for item in sources if item["name"] == output["table"])
+                bases = repeated_rows.base_tables(self.store, entry.get("sources") or (),
+                                                  sources_only=True)
+            except (StopIteration, TableError, KeyError):
+                out.append(output)
+                continue
+            keep = repeated_rows.backed(output["rows"], bases, self.sources)
+            if not keep:
+                out.append(output)
+                continue
+            seen, rows = set(), []
+            for row in output["rows"]:
+                key = tuple(repeated_rows.norm(value) for value in row)
+                if key in keep and key in seen:
+                    continue
+                seen.add(key)
+                rows.append(row)
+            out.append(dict(output, rows=rows))
+        return out
+
     def _item_findings(self, steps):
         omitted, contradicted, misaligned = self._cross_check(steps)
         outputs = []
@@ -3705,7 +3733,8 @@ class Task:
             labels = [label["label"] for label in self.store.column_labels(step["table"])]
             outputs.append({"name": step["title"] or step["name"], "keys": table["columns"],
                             "columns": labels if len(labels) == len(table["columns"])
-                            else table["columns"], "rows": table["rows"]})
+                            else table["columns"], "rows": table["rows"],
+                            "table": step["table"]})
         findings = []
 
         def add(name, key, rule, rows, **wording):
@@ -3736,7 +3765,7 @@ class Task:
                     title, column, items), len(groups), table=title, column=column,
                 items=items)
         for title, extra, labels, row in item_checks.repeats(
-                self.store, outputs, skip=self._own_tables()):
+                self.store, self._unbacked(outputs), skip=self._own_tables()):
             items = ", ".join(labels)
             add("item_repeat_" + title, "control_item_repeat",
                 "%s: %d rows repeat another row in every column (%s): a join matched a row "
