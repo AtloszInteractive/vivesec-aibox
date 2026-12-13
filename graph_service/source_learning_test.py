@@ -84,7 +84,7 @@ class LearnTest(unittest.TestCase):
         self.assertEqual(("phone", "", "Kapcsolattartó neve", "USES"), got["Mobil"])
         self.assertEqual(("email", "", "Kapcsolattartó neve", "USES"), got["Email cím"])
         self.assertEqual(("address", "", "Kapcsolattartó neve", "RESIDES_AT"), got["Lakcím"])
-        self.assertEqual(("deleted", "text"), (got["Törölve"][0], got["Megjegyzés"][0]))
+        self.assertEqual(("ignore", "text"), (got["Törölve"][0], got["Megjegyzés"][0]))
         self.assertEqual([{"type": "CONTACT_OF", "from": "Kapcsolattartó neve",
                            "to": "Fogvatartott neve", "start": "Engedély kezdete",
                            "end": "Engedély vége", "label": "Kapcsolat jellege"}],
@@ -151,7 +151,41 @@ class ApplyTest(unittest.TestCase):
         self.raw = csv_bytes(HEADER, ROWS)
         self.draft = sl.learn(self.profile, self.raw, "k.csv")
 
+    def test_a_yes_no_column_is_never_suggested_as_the_delete_mark(self):
+        header = ["Azonosító", "Név", "Lezárva"]
+        rows = [["T-%d" % n, "Sas Tibor", "igen" if n else "nem"] for n in range(120)]
+        raw = csv_bytes(header, rows)
+        answer = {"columns": [{"column": "Azonosító", "role": "record_id"},
+                              {"column": "Név", "role": "person"},
+                              {"column": "Lezárva", "role": "deleted"}], "relations": []}
+        llm = ScriptedLLM(answer)
+        for model in (None, llm):
+            draft = sl.learn(self.profile, raw, "t.csv", llm=model)
+            self.assertNotIn("deleted", {c["role"] for c in draft["columns"]})
+            closed = next(c for c in draft["columns"] if c["column"] == "Lezárva")
+            self.assertEqual(119, closed["deleted_rows"])
+        self.assertNotIn("deleted", json.dumps(sl._learn_schema(self.profile)["properties"]
+                                               ["columns"]["items"]["properties"]["role"]))
+        for role in ("Törölve", "Deleted", "Gelöscht", "Slettet"):
+            self.assertNotEqual("deleted", sl.rule_roles([role], ["text"])[0])
+
+    def test_the_user_may_still_choose_the_delete_mark(self):
+        header = ["Azonosító", "Név", "Lezárva"]
+        rows = [["T-%d" % n, "Sas Tibor", "igen" if n else "nem"] for n in range(120)]
+        draft = sl.learn(self.profile, csv_bytes(header, rows), "t.csv")
+        for c in draft["columns"]:
+            if c["column"] == "Lezárva":
+                c["role"] = "deleted"
+        _, source = sl.apply_draft(self.profile, draft, "Tickets")
+        self.assertEqual("Lezárva", source["deleted"]["column"])
+        head, body = structured_import.read_table(csv_bytes(header, rows), "t.csv")
+        plan = structured_import.plan_import(self.profile, source, head, body, None)
+        self.assertEqual((120, 119), (plan.rows, plan.deleted_rows))
+
     def test_the_accepted_draft_is_a_validated_source_that_imports(self):
+        for c in self.draft["columns"]:
+            if c["column"] == "Törölve":
+                c["role"] = "deleted"  # chosen by hand: it is never suggested
         profile, source = sl.apply_draft(self.profile, self.draft, "Kapcsolattartók 2026")
         self.assertEqual(self.profile["version"] + 1, profile["version"])
         self.assertEqual(profile, domain_profile.validate(copy.deepcopy(profile)))

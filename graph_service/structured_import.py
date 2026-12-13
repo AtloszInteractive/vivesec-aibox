@@ -235,6 +235,7 @@ class Plan:
         self.problems: list[dict] = []
         self.problem_count = 0
         self.duplicates = 0
+        self.deleted_rows = 0  # rows the source's delete mark took out
         self.missing_columns: list[str] = []
         self.unknown_codes: dict[str, set[str]] = {}
         self.person_keys = 0
@@ -376,6 +377,7 @@ def plan_import(profile: dict, source: dict, header: list[str], rows, salt: byte
             rec.ptext, rec.poffsets = _render(shown_header, cell, decoded, [
                 k for k in range(len(header)) if k in shown and k not in id_cols and k != del_col])
         if rec.deleted:
+            plan.deleted_rows += 1
             plan.records.setdefault(rid, rec)
             if plan.records[rid] is not rec:
                 plan.duplicates += 1

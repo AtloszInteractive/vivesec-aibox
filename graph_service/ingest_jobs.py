@@ -421,6 +421,7 @@ class IngestWorker:
                  "records": len(plan.records), "created": 0, "updated": 0, "unchanged": 0,
                  "older": 0, "removed": 0, "problems": plan.problem_count,
                  "problem_rows": plan.problems, "duplicates": plan.duplicates,
+                 "deleted_rows": plan.deleted_rows,
                  "missing_columns": plan.missing_columns,
                  "unknown_codes": {k: sorted(v)[:20] for k, v in plan.unknown_codes.items()},
                  "person_key": "on" if salt else "off", "person_keys": plan.person_keys,
