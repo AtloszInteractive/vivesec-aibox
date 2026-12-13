@@ -50,7 +50,7 @@ import sys
 
 import usecase_score
 import usecase_set
-from usecase_box import BoxClient, BoxError, TokenCommand
+from usecase_box import BoxClient, BoxError, TokenCommand, language_argument
 
 FOLDER = "usecase-eval"
 
@@ -537,7 +537,8 @@ def main(argv=None) -> int:
     run.add_argument("--room", required=True, help="a room used for the evaluation only")
     run.add_argument("--token-command", help="prints an identity token of --user "
                                              "(ADAPTER_IDENTITY_MODE=require)")
-    run.add_argument("--lang", default="hu")
+    run.add_argument("--lang", default="Hungarian", type=language_argument,
+                     help="answer language: a code (hu, en, da, de) or a name; the box gets the name")
     run.add_argument("--index-timeout", type=float, default=900.0)
     run.add_argument("--answer-timeout", type=float, default=1800.0)
     run.add_argument("--keep", action="store_true", help="leave the files and threads on the box")
@@ -622,7 +623,8 @@ def main(argv=None) -> int:
     suggest.add_argument("--room", required=True, help="a room used for the evaluation only")
     suggest.add_argument("--token-command", help="prints an identity token of --user "
                                                  "(ADAPTER_IDENTITY_MODE=require)")
-    suggest.add_argument("--lang", default="hu")
+    suggest.add_argument("--lang", default="Hungarian", type=language_argument,
+                         help="answer language: a code (hu, en, da, de) or a name; the box gets the name")
     suggest.add_argument("--questions", default=os.path.join(usecase_set.HERE, "gold_set",
                                                              "dev_full.jsonl"),
                          help="plain questions (JSON lines with `query`); '' for none")

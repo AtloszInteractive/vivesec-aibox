@@ -131,8 +131,9 @@ python usecase_eval.py score --set v2 --uc UC07 --result D:\eval\uc07.json
 python usecase_eval.py run --set v2 --out D:\eval\alap `
     --base-url http://127.0.0.1:8088 --user <felhasználó> --room <szoba> `
     --token-command "<azonosító tokent kiíró parancs>"
-
-# a mentett válaszok újrapontozása (a pontozó változása után):
+# A --lang (run, suggest; alapérték: Hungarian) kódot (hu, en, da, de) vagy nyelvnevet fogad; a
+# box a nyelvnevet várja ("Hungarian"), ezért a harness azt küldi, az ismeretlen értéket
+# elutasítja. Kóddal az adapter magyar-specifikus lépései kimaradnának, a megjegyzések angolul jönnének. válaszok újrapontozása (a pontozó változása után):
 python usecase_eval.py report --out D:\eval\alap
 
 # munkacsomagok box és modell nélkül: leltár, korlátok, kinyerés, táblabetöltés

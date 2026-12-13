@@ -1,4 +1,5 @@
 """Tests of the use case evaluation: synthetic data only, no box, no test set."""
+import argparse
 import base64
 import json
 import os
@@ -184,7 +185,21 @@ class BoxTest(unittest.TestCase):
         answer, _ = box.ask("q", "hu", "c1", budget=2)
         self.assertEqual(answer["error"], "answer budget exhausted")
         self.assertEqual(box.calls[-1][1], "/api/v1/ui/jobs/cancel")
-        self.assertEqual(json.loads(box.calls[0][2]), {"query": "q", "lang": "hu", "conversation_id": "c1"})
+        self.assertEqual(json.loads(box.calls[0][2]), {"query": "q", "lang": "Hungarian", "conversation_id": "c1"})
+
+    def test_the_language_goes_to_the_box_as_a_name(self):
+        from usecase_box import answer_language, language_argument
+        self.assertEqual([answer_language(v) for v in ("hu", "EN", "de", "da", "Hungarian", "german")],
+                         ["Hungarian", "English", "German", "Danish", "Hungarian", "German"])
+        self.assertIsNone(answer_language(None))
+        self.assertIsNone(answer_language(""))
+        with self.assertRaisesRegex(BoxError, "unknown language 'xx'"):
+            answer_language("xx")
+        with self.assertRaises(argparse.ArgumentTypeError):
+            language_argument("fr")
+        box = ScriptedBox([(202, {"job_id": "j1"}), (200, {"status": "done"})])
+        box.ask("q", "de", None, budget=2)
+        self.assertEqual(json.loads(box.calls[0][2]), {"query": "q", "lang": "German"})
 
     def test_a_refusal_is_an_error_with_the_box_s_reason(self):
         box = ScriptedBox([(403, {"ok": False, "error": "not_allowed"})])
@@ -196,7 +211,7 @@ class BoxTest(unittest.TestCase):
                            (404, {"ok": False, "error": "unknown proposal_id"})])
         self.assertEqual(box.suggest("q", "hu", force=True)["kind"], "task")
         box.dismiss("p1")
-        self.assertEqual(json.loads(box.calls[0][2]), {"query": "q", "force": True, "lang": "hu"})
+        self.assertEqual(json.loads(box.calls[0][2]), {"query": "q", "force": True, "lang": "Hungarian"})
         self.assertEqual(box.calls[1][1], "/api/v1/ui/task/dismiss")
 
     def test_the_token_command_runs_again_only_near_the_expiry(self):

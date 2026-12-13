@@ -20,8 +20,11 @@ shortly before the token expires and its output is never logged.
 """
 from __future__ import annotations
 
+import argparse
 import base64
+import importlib.util
 import json
+import os
 import subprocess
 import time
 import urllib.error
@@ -37,6 +40,41 @@ FINAL_UPLOAD_STATES = ("indexed", "stored", "infected", "rejected", "failed", "c
 
 class BoxError(Exception):
     pass
+
+
+def _language_names() -> dict:
+    """{code: name} from the adapter's own table (aggregate.LANG_CODES), loaded by path so
+    the adapter does not join sys.path (harness/corpus.py and adapter/corpus.py clash)."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "adapter", "aggregate.py")
+    spec = importlib.util.spec_from_file_location("adapter_aggregate_langs", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return {code: name for name, code in module.LANG_CODES.items()}
+
+
+def answer_language(value: str | None) -> str | None:
+    """The language NAME the adapter's request `lang` expects ("Hungarian"), from a code
+    ("hu", "HU") or a name in any case. Empty stays None (the adapter detects it); an
+    unknown value raises BoxError, as a wrong one silently skips the language-specific
+    steps and writes the box's notes in English."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    names = _language_names()
+    for code, name in names.items():
+        if text.lower() in (code, name.lower()):
+            return name
+    raise BoxError("unknown language %r (use %s)" % (
+        text, ", ".join("%s/%s" % pair for pair in sorted(names.items()))))
+
+
+def language_argument(value: str) -> str:
+    """argparse type of --lang: the language name, or a usage error."""
+    try:
+        return answer_language(value) or ""
+    except BoxError as error:
+        raise argparse.ArgumentTypeError(str(error))
 
 
 def _expiry(token: str, now: float) -> float:
@@ -162,6 +200,7 @@ class BoxClient:
         """(the answer payload, seconds). A question still running when the
         budget ends is cancelled, so it does not keep the GPU for nobody."""
         payload = {"query": query}
+        lang = answer_language(lang)
         if lang:
             payload["lang"] = lang
         if conversation_id:
@@ -185,6 +224,7 @@ class BoxClient:
         """{kind, by, cues, proposal, card}: is the message a task, and on which
         files; nothing runs."""
         payload = {"query": query, "force": bool(force)}
+        lang = answer_language(lang)
         if lang:
             payload["lang"] = lang
         return self._expect("suggest", self._post("/api/v1/ui/task/suggest", payload,
