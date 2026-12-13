@@ -14,6 +14,7 @@ import {
   CalendarDays,
   DoorOpen,
   Download,
+  FileSearch,
   FileText,
   Gauge,
   Loader2,
@@ -45,6 +46,7 @@ import { ACCENT_TEXT } from "../brand";
 import { LanguageProvider, useLang } from "../i18n";
 import { MatrixMark } from "../MatrixMark";
 import { ThemeToggle } from "../ThemeControls";
+import { CaseNumbersTab } from "./CaseNumbersTab";
 import { CompanyTab } from "./CompanyTab";
 import { DirectoryTab } from "./DirectoryTab";
 import { EventsTab } from "./EventsTab";
@@ -66,6 +68,7 @@ type Tab =
   | "rooms"
   | "directory"
   | "company"
+  | "casenumbers"
   | "templates"
   | "questions"
   | "schedules"
@@ -206,6 +209,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
       ? [{ id: "directory" as Tab, label: tm("AD groups"), icon: <Network className="h-4 w-4" /> }]
       : []),
     { id: "company", label: tm("Company profile"), icon: <Building2 className="h-4 w-4" /> },
+    { id: "casenumbers", label: tm("Case numbers"), icon: <FileSearch className="h-4 w-4" /> },
     { id: "templates", label: tm("Templates"), icon: <FileText className="h-4 w-4" /> },
     {
       id: "questions",
@@ -329,6 +333,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
             />
           )}
           {tab === "company" && <CompanyTab />}
+          {tab === "casenumbers" && <CaseNumbersTab />}
           {tab === "templates" && <TemplatesTab rooms={rooms} />}
           {tab === "questions" && <QuestionsTab />}
           {tab === "schedules" && <SchedulesTab />}

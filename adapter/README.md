@@ -2781,7 +2781,10 @@ No environment variable: the settings live in the company profile
 `settings.case_numbering.<app>`, recorded in its history), the counter and the
 register next to it (`case_counters.json`, `case_register.jsonl`,
 `cases.lock`). Without a company folder (no `ADAPTER_TEMPLATES_DIR` /
-`ADAPTER_COMPANY_DIR`) there is no numbering.
+`ADAPTER_COMPANY_DIR`) there is no numbering: users type the case number freely.
+In the UI the settings are on the administration page's **Case numbers** tab
+(a short note there explains the missing folder; an administrator also sees a
+tip in the free case-number dialog).
 
 **Mode** (`off | optional | required`) over the configuration
 (`purpose.effective`): never chosen -- the configuration as before (a BV box
