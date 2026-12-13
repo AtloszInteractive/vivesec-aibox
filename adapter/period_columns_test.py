@@ -59,5 +59,57 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(end, (2023, 12, 3))
 
 
+class RelativeYearTest(unittest.TestCase):
+    # 50/2 (AI2): an SAP report writes VJ (Vorjahr) and LJ (laufendes Jahr), no year
+    COLUMNS = [("q_vj", "Menny. VJ."), ("q_lj", "Menny. LJ."),
+               ("a_vj", "Mod. Száml Ért, VJ HUF"), ("a_lj", "Mod. Szaml. Ért. LJ. HUF")]
+
+    def test_abbreviations_name_the_previous_or_current_year(self):
+        cases = {"Mod. Száml Ért, VJ HUF": "previous", "Umsatz LJ": "current",
+                 "Revenue PY": "previous", "Sales CY (EUR)": "current"}
+        for header, relative in cases.items():
+            kind = period_columns.classify(header)
+            self.assertEqual((kind["year"], kind["relative"], kind["scope"]),
+                             (None, relative, None), header)
+        for header in ("Diff. VJ/LJ HUF", "Diff. Abs. HUF", "Vajda Kft."):
+            self.assertIsNone(period_columns.classify(header), header)
+
+    def test_the_sheets_name_or_the_files_date_gives_the_year(self):
+        for context, names, end in ((["Forgalom 20231203.xlsx"], ["Termék 2023"], (2023, 12, 3)),
+                                    ((), ["Termék 2023"], None),
+                                    (["Forgalom 20231203.xlsx"], ["Termék"], (2023, 12, 3))):
+            found, got = period_columns.resolve(self.COLUMNS, context, names)
+            self.assertEqual([(name, kind["year"], kind["role"]) for name, kind in found],
+                             [("q_vj", 2022, "same"), ("q_lj", 2023, "current"),
+                              ("a_vj", 2022, "same"), ("a_lj", 2023, "current")], names)
+            self.assertTrue(found[0][1]["assumed"])
+            self.assertEqual(got, end)
+        lines = period_columns.describe(self.COLUMNS, ["Forgalom 20231203.xlsx"], ["Termék"])
+        self.assertIn("a_vj = 2022, the same period to 12-03 (its header says previous year, "
+                      "the same months as the current one)", lines[0])
+
+    def test_no_year_or_two_years_leave_the_columns_unresolved(self):
+        for context, names in (((), ["Termék"]), (["f.xlsx"], ["Termék 2022", "Forgalom 2023"])):
+            self.assertEqual(period_columns.resolve(self.COLUMNS, context, names), ([], None))
+            self.assertEqual(period_columns.unresolved(self.COLUMNS, context, names),
+                             ["q_vj", "q_lj", "a_vj", "a_lj"])
+            self.assertIn("cannot be told", period_columns.describe(
+                self.COLUMNS, context, names)[0])
+        self.assertEqual(period_columns.unresolved(self.COLUMNS, (), ["Termék 2023"]), [])
+
+    def test_a_full_year_beside_them_is_no_same_period(self):
+        self.assertEqual(period_columns.resolve(
+            [("f", "Előző év teljes"), ("t", "Tárgyév")], (), ["2023"]), ([], None))
+
+    def test_the_measure_of_a_column_leaves_out_its_period(self):
+        self.assertEqual(period_columns.measure("Mod. Száml Ért, VJ HUF"),
+                         period_columns.measure("Mod. Szaml. Ért. LJ. HUF"))
+        self.assertEqual(period_columns.measure("MNTE 20220101 - 20221203 HUF"), "mnte huf")
+        self.assertEqual(period_columns.measure("2022 Évérték"),
+                         period_columns.measure("2022 azonos időszak"))
+        self.assertNotEqual(period_columns.measure("1/1 20220101 - 20221203 M2"),
+                            period_columns.measure("MNTE 20220101 - 20221203 HUF"))
+
+
 if __name__ == "__main__":
     unittest.main()

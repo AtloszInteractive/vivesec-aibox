@@ -3042,6 +3042,26 @@ close to its total row's figure but not that figure, is sent back to the editor 
 with the right figure, and a sentence still wrong is left out
 (`editor.period_claims`).
 
+Years named only as previous / current (50/2, AI2). An SAP report may write no year
+at all, only "VJ" (Vorjahr) and "LJ" (laufendes Jahr) beside its measure ("Mod. Száml
+Ért, VJ HUF"); PY / CY, LY / TY and AJ read the same way. Their year comes from the
+sheet's name or the table's title ("COM 2023"), else from the date of the file
+("Forgalom 20231203.xlsx"); when the names give two years, or nothing gives one, the
+year cannot be told: the planner is told never to write one, and a result giving such
+a sheet a year's figure stays partial (`control_period_unsure`). A previous year beside
+the current one, neither naming its period and no full-year column beside them, is
+taken for the same months (a stated assumption in the planner's note). A sheet's
+figures to check are those of its main measure: the columns pair up by their header
+without the period ("MNTE … HUF" with "MNTE … HUF", not "M2"), and of the measures with
+a current and a same-period column the one with the largest current figure counts (the
+amount, not the quantity before it); a figure of another measure of the right year
+still passes. When all the sheets of a file resolve, the pack gives the planner the
+total of the sheets over the same periods, sheet by sheet (`period_checks.file_totals`).
+A result row giving a year to a sheet whose columns name none, where several of its
+total row's figures could be it, is unchecked and stays partial too. A report sentence
+writing after a sheet's year the figure of its other year (the years swapped) goes back
+to the editor like the other claims (`kind` `year`).
+
 What "done" means (R-K6): `done` is a result whose every step ran, whose plan
 controls passed and whose content the engine's own checks (`task_checks.py`, no
 model) found complete; anything else is `partial`, with the reason in the report's
