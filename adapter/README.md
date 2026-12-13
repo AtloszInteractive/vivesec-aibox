@@ -1931,6 +1931,29 @@ named ones are never cut). An identifier no visible passage writes gets a search
 note: say it was not found, take no other record's figures. `record_pin` in the
 response; a failed lookup leaves the search's passages. Only `off` switches it off.
 
+**Linked register rows** (`linked_records.py`, `ADAPTER_LINKED_RECORDS`, default
+`on`; test 20, AJ12): a complaint and its service report were answered without the
+CAPA register's row of the case, which writes the report's fault code (`HK-OKK`)
+and the complaint's lot only inside a range (`VF-300: L2406–L2410` for `L2408`).
+In the same chat answers as the named record (after the whole tables), the codes
+of the context's document passages (not tables nor the box's own; the first 4
+files that write one) are taken: record identifiers as above, codes in capitals
+(`HK-OKK`) and compact codes (`L2408`), at most 8, those more documents write
+first. One `/rag/match_chunks` (any of them, the same scope and narrowing as the
+named record) and the table passages already in the context give the candidate
+rows of other table files. A row ties a key when it writes it, or, for a compact
+code, a range holding it (`L2406–L2410`, `L2406-2410`, `L2406 to L2410`: the same
+letters and digit count); another code of a key's shape it writes instead (lot
+`L2405`, fault code `HK-KIJ`, another serial) speaks against it. A row is linked
+when its ties outnumber what speaks against it by two, or it ties one key no other
+candidate writes and nothing speaks against it; at most 3, best first. Each goes
+in after the documents' last passage as a `LINKED RECORD` context (origin
+`record-pin`, `display` the row): the file, its columns, the row verbatim, the
+keys that tie it, and the rule to name it in the answer where it bears on the
+question. A row already pinned is not repeated; the weakest search passages give
+way when the budget is short. `linked_records` in the response's debug; a failed
+lookup leaves the passages. Only `off` switches it off.
+
 **Proactive chat** (`proactive.py`, `ADAPTER_PROACTIVE`, default `on`): an
 answer the planner built with graph tools also carries `suggestions` (at most 4
 `{label, question}`: the timeline, direct relations, shared identifiers, a

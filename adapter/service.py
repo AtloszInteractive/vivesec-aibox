@@ -298,6 +298,7 @@ import record_rag  # noqa: E402
 import register_compare  # noqa: E402
 import register_tally  # noqa: E402
 import record_pin  # noqa: E402
+import linked_records  # noqa: E402
 import provision  # noqa: E402
 import sample_fill  # noqa: E402
 import source_exclude  # noqa: E402
@@ -1141,6 +1142,11 @@ REGISTER_TALLY = (os.environ.get("ADAPTER_REGISTER_TALLY", "on") or "on").strip(
 # ("ML-2026-0456") go into its context by exact match (record_pin.py), the record's row
 # first. Only "off" switches it off.
 RECORD_PIN = (os.environ.get("ADAPTER_RECORD_PIN", "on") or "on").strip().lower() != "off"
+# AJ12 (test 20): the register rows the codes of the chat's documents point to (a fault
+# code, a lot inside a lot range) go into its context (linked_records.py). Only "off"
+# switches it off.
+LINKED_RECORDS = (os.environ.get("ADAPTER_LINKED_RECORDS", "on") or "on").strip().lower() \
+    != "off"
 # R-M5: an Office chat question that needs every file (a list, a count, a total,
 # what is missing) reads its files whole (full_review.py), within these limits.
 FULL_REVIEW = full_review.settings()
@@ -2797,6 +2803,24 @@ def _record_pin(naming, contexts, req_scope, access, source_paths, office_focus)
     the question names no identifier, and a failed lookup leaves the search's."""
     if not record_pin.identifiers(naming):
         return contexts, None
+    allowed = _pin_allowed(naming, req_scope, access, source_paths, office_focus)
+
+    def match(term):
+        res = rag_post_json("/rag/match_chunks",
+                            {"corpus_ids": list(req_scope.corpus_ids), "terms": [term],
+                             "limit": record_pin.MATCH_LIMIT, "access": access.as_rag()})
+        return _visible_contexts(res.get("chunks") or [], access)
+
+    try:
+        return record_pin.pin(naming, match, contexts, MAX_CONTEXT_TOKENS, allowed=allowed)
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] named record lookup unavailable: %s\n" % e)
+        return contexts, None
+
+
+def _pin_allowed(naming, req_scope, access, source_paths, office_focus):
+    """Where a record lookup may take its rows from: the caller's scope and ACL, inside the
+    named files, or the files an Office chat focused on by a code or a folder."""
     check = _visible(access)
     named = [corpus.norm(str(path)).rstrip("/") for path in source_paths or () if path]
     narrowed = None
@@ -2812,17 +2836,24 @@ def _record_pin(naming, contexts, req_scope, access, source_paths, office_focus)
     def allowed(path):
         return (bool(path) and req_scope.contains_path(path) and check(path)
                 and (narrowed is None or narrowed(path)))
+    return allowed
 
-    def match(term):
+
+def _linked_records(naming, contexts, req_scope, access, source_paths, office_focus):
+    """linked_records.link over the caller's scope (AJ12): the register rows the codes of
+    the passages' documents point to, inside the same files a record lookup of `naming`
+    may use (_pin_allowed). (contexts, info); a failed lookup leaves the passages."""
+    def match(terms):
         res = rag_post_json("/rag/match_chunks",
-                            {"corpus_ids": list(req_scope.corpus_ids), "terms": [term],
-                             "limit": record_pin.MATCH_LIMIT, "access": access.as_rag()})
+                            {"corpus_ids": list(req_scope.corpus_ids), "terms": list(terms),
+                             "limit": linked_records.MATCH_LIMIT, "access": access.as_rag()})
         return _visible_contexts(res.get("chunks") or [], access)
 
     try:
-        return record_pin.pin(naming, match, contexts, MAX_CONTEXT_TOKENS, allowed=allowed)
+        allowed = _pin_allowed(naming, req_scope, access, source_paths, office_focus)
+        return linked_records.link(contexts, match, MAX_CONTEXT_TOKENS, allowed=allowed)
     except (RagError, OSError, ValueError) as e:
-        sys.stderr.write("[adapter] named record lookup unavailable: %s\n" % e)
+        sys.stderr.write("[adapter] linked record lookup unavailable: %s\n" % e)
         return contexts, None
 
 
@@ -3252,6 +3283,12 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             contexts, given = _whole_tables(contexts, req_scope, access, table_reads)
             if given:
                 res.setdefault("debug", {})["whole_tables"] = given
+        if action is None and not evidence_ids and LINKED_RECORDS:
+            naming = query if retrieval_query == query else "%s\n%s" % (query, retrieval_query)
+            contexts, linked_info = _linked_records(naming, contexts, req_scope, access,
+                                                    source_paths, office_focus)
+            if linked_info and linked_info.get("rows"):
+                res.setdefault("debug", {})["linked_records"] = linked_info
     contexts = _visible_contexts(contexts, access)
     if action is None and not source_paths and doc_target is None:
         # Our own earlier outputs and what the drive marks as not a source (AC9)
