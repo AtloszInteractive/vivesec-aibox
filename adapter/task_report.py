@@ -3962,17 +3962,18 @@ def zone_label(offset=None):
     return "UTC%s%02d:%02d" % (sign, abs(offset) // 60, abs(offset) % 60)
 
 
-def render_docx(report, frame=None, now=None, offset=None, logo=None):
+def render_docx(report, frame=None, now=None, offset=None, logo=None, slogan=""):
     """The report as a short .docx (bytes): see the module doc. `frame` is an
     organisation's templates.DocxFrame or None for the built-in look, whose page
-    header carries the organisation's `logo` (company_logo.Logo) when given;
+    header carries the organisation's `logo` (company_logo.Logo) and `slogan` (in
+    the report's language) when given;
     `now` dates the footer, at the caller's UTC `offset` (minutes) when given."""
     lang = report["lang"]
     frame = report_layout.dress(
         frame if frame is not None else report_layout.builtin_frame(lang), report["title"],
         time.strftime("%Y-%m-%d", local_time(now, offset)),
         phrase("page", lang, page="{page}", pages="{pages}"),
-        logo=logo if frame is None else None)
+        logo=logo if frame is None else None, slogan=slogan if frame is None else "")
     styles = frame.styles
     tables = {table["id"]: table for table in report["tables"]}
     place = placements(report)
@@ -4119,10 +4120,10 @@ def _md_report_table(table, report, place, sheet):
     return out + ["> *%s*" % " ".join(notes), ""] if notes else out
 
 
-def render_pdf(report, frame=None, now=None, offset=None, logo=None):
+def render_pdf(report, frame=None, now=None, offset=None, logo=None, slogan=""):
     """The report as a .pdf (bytes) in the organisation's Word `frame` (AH1; the built-in
-    look without one, with the `logo`): the DOCX's content as text, tables and lists. A table
-    the DOCX leaves to the workbook is shown here as its extract."""
+    look without one, with the `logo` and the `slogan`): the DOCX's content as text, tables
+    and lists. A table the DOCX leaves to the workbook is shown here as its extract."""
     lang = report["lang"]
     tables = {table["id"]: table for table in report["tables"]}
     place = placements(report)
@@ -4195,7 +4196,7 @@ def render_pdf(report, frame=None, now=None, offset=None, logo=None):
     stamp = time.strftime("%Y-%m-%d", local_time(now, offset))
     return docgen.render_pdf("\n".join(lines), title=report["title"],
                              footer="%s, %s" % (report["title"], stamp), lang=lang,
-                             logo=logo, frame=frame)
+                             logo=logo, frame=frame, slogan=slogan)
 
 
 # -- XLSX --------------------------------------------------------------------------------
@@ -4327,9 +4328,9 @@ def xlsx_tables(report):
     return report.get("data_tables") or _text_tables(report), False
 
 
-def render_xlsx(report, now=None, offset=None, frame=None, logo=None):
+def render_xlsx(report, now=None, offset=None, frame=None, logo=None, slogan=""):
     """The report as an .xlsx (bytes): the result tables first (the first on a sheet with
-    the title, the organisation's `logo` and the colours and font of its Word `frame`; every
+    the title, the organisation's `logo` and `slogan` and the colours and font of its Word `frame`; every
     row, number formats, a frozen and filtered header), the overview, then the trace with
     every query last."""
     lang = report["lang"]
@@ -4347,7 +4348,7 @@ def render_xlsx(report, now=None, offset=None, frame=None, logo=None):
                      [_xlsx_cell(value, fmt, report)
                       for value, fmt in zip(row, formats)]
                      for row in table["rows"]]}
-        sheets.append(xlsx.with_band(sheet, report["title"] or table["name"], logo)
+        sheets.append(xlsx.with_band(sheet, report["title"] or table["name"], logo, slogan)
                       if not sheets else sheet)
     sheets.append(_overview(report, names, now, offset, listed))
     trace = [[phrase(key, lang) for key in ("kind", "name", "description", "row_count", "status",

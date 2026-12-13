@@ -868,7 +868,7 @@ def _docx_body(blocks, styles, numbering=None):
     return "".join(out)
 
 
-def render_docx(text, title="", frame=None, lang="en", logo=None):
+def render_docx(text, title="", frame=None, lang="en", logo=None, slogan=""):
     """Markdown-ish text -> a portable .docx package (bytes). `frame` (a
     templates.DocxFrame) gives the organisation's styles, page setup, headers
     and footers; without one the built-in look applies: Calibri, three heading
@@ -883,7 +883,7 @@ def render_docx(text, title="", frame=None, lang="en", logo=None):
         return frame.package(_docx_body(blocks, frame.styles), _docx_core(title))
     numbering = _Numbering()
     body = _docx_body(blocks, _ANSWER_STYLES, numbering)
-    return docx_package(body, title, numbering=numbering, lang=lang, logo=logo)
+    return docx_package(body, title, numbering=numbering, lang=lang, logo=logo, slogan=slogan)
 
 
 _ANSWER_DOCX_STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -924,16 +924,17 @@ w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="60"/><w:contextualSpacing
 </w:styles>"""
 
 
-def docx_package(body, title="", frame=None, numbering=None, lang="en", logo=None):
+def docx_package(body, title="", frame=None, numbering=None, lang="en", logo=None, slogan=""):
     """A .docx of body XML (w:p and w:tbl elements), in `frame` when given;
     `numbering` (a _Numbering) adds the list numbering part, `logo` (a
-    company_logo.Logo, the built-in look only) a page header with it."""
+    company_logo.Logo) and the `slogan` (the built-in look only) a page header
+    with them."""
     import io
 
     if frame is not None:
         return frame.package(body, _docx_core(title))
     header_ref, margins = "", ""
-    if logo is not None:
+    if logo is not None or slogan:
         header_ref = '<w:headerReference w:type="default" r:id="rId3"/>'
         margins = ' w:header="567" w:footer="567" w:gutter="0"'
     document = (
@@ -947,12 +948,14 @@ def docx_package(body, title="", frame=None, numbering=None, lang="en", logo=Non
     if numbering is not None:
         types = types.replace("</Types>", _NUMBERING_TYPE + "</Types>")
         rels = rels.replace("</Relationships>", _NUMBERING_REL + "</Relationships>")
+    if logo is not None or slogan:
+        types = types.replace("</Types>", _HEADER_TYPE + "</Types>")
+        rels = rels.replace("</Relationships>", _HEADER_REL + "</Relationships>")
     if logo is not None:
         media = "media/logo.%s" % logo.extension
-        types = types.replace("</Types>", _HEADER_TYPE + (
+        types = types.replace("</Types>", (
             '<Override PartName="/word/%s" ContentType="%s"/>\n' % (media, logo.content_type))
             + "</Types>")
-        rels = rels.replace("</Relationships>", _HEADER_REL + "</Relationships>")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", types)
@@ -963,14 +966,21 @@ def docx_package(body, title="", frame=None, numbering=None, lang="en", logo=Non
             "lang": _LANG_TAGS[normalize_lang(lang)]})
         if numbering is not None:
             z.writestr("word/numbering.xml", numbering.xml())
-        if logo is not None:
+        if logo is not None or slogan:
             import company_logo
+            left = _docx_runs([(slogan, "")], _GREY, 16) if slogan else ""
+            right = company_logo.docx_run(logo, "rId1") if logo is not None else ""
+            if left and right:
+                right = ('<w:r><w:ptab w:relativeTo="margin" w:alignment="right" '
+                         'w:leader="none"/></w:r>') + right
             z.writestr("word/header1.xml", (
                 '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                '<w:hdr xmlns:w="%s"><w:p><w:pPr><w:spacing w:after="0"/><w:jc w:val="right"/>'
-                '</w:pPr>%s</w:p></w:hdr>') % (_W_NS, company_logo.docx_run(logo, "rId1")))
-            z.writestr("word/_rels/header1.xml.rels", _HEADER_RELS % media)
-            z.writestr("word/" + media, logo.data)
+                '<w:hdr xmlns:w="%s"><w:p><w:pPr><w:spacing w:after="0"/>%s'
+                '</w:pPr>%s%s</w:p></w:hdr>') % (
+                    _W_NS, "" if left else '<w:jc w:val="right"/>', left, right))
+            if logo is not None:
+                z.writestr("word/_rels/header1.xml.rels", _HEADER_RELS % media)
+                z.writestr("word/" + media, logo.data)
         z.writestr("word/document.xml", document)
     return buf.getvalue()
 
@@ -1629,7 +1639,7 @@ def _pdf_look(frame):
     return pdf_frame.BUILTIN, faces, pdf_frame.Furniture(pdf_frame.BUILTIN, faces)
 
 
-def render_pdf(text, title="", footer="", lang="en", logo=None, frame=None):
+def render_pdf(text, title="", footer="", lang="en", logo=None, frame=None, slogan=""):
     """Markdown-ish text -> a text-extractable PDF (bytes): headings, bullet and
     numbered lists, quotes, code, ruled tables (the header repeated on every
     page), the answer's audit footer in small grey type at the end. The text is
@@ -1641,7 +1651,8 @@ def render_pdf(text, title="", footer="", lang="en", logo=None, frame=None):
     their pictures and page numbers. Without a frame, with one that cannot be
     read, or where the frame has no footer, a footer line carries `footer` (or
     the title) and the page number in `lang`; where it has no page header,
-    `logo` (a company_logo.Logo) goes in the top right corner of every page."""
+    `logo` (a company_logo.Logo) goes in the top right corner of every page, and the
+    `slogan` (in `lang`) top left."""
     look, faces, furniture = _pdf_look(frame)
     blocks = doc_blocks(text)
     if title and not any(b["kind"] == "heading" and b["level"] == 1 for b in blocks):
@@ -1649,12 +1660,20 @@ def render_pdf(text, title="", footer="", lang="en", logo=None, frame=None):
     top, bottom = furniture.top, furniture.bottom
     images = list(furniture.images)
     logo_op = None
-    if logo is not None and not look.header:
-        logo_w, logo_h = logo.fit(*_PDF_LOGO_BOX)
-        name = b"Im%d" % (len(images) + 1)
-        images.append((name, logo))
-        logo_op = ("image", look.right - logo_w, look.page_h - _PDF_LOGO_GAP - logo_h,
-                   logo_w, logo_h, name)
+    slogan_op = None
+    if (logo is not None or slogan) and not look.header:
+        if logo is not None:
+            logo_w, logo_h = logo.fit(*_PDF_LOGO_BOX)
+            name = b"Im%d" % (len(images) + 1)
+            images.append((name, logo))
+            logo_op = ("image", look.right - logo_w, look.page_h - _PDF_LOGO_GAP - logo_h,
+                       logo_w, logo_h, name)
+        if slogan:
+            room = look.right - look.left - (logo_w + 12 if logo is not None else 0)
+            while len(slogan) > 1 and faces["regular"].width(slogan, 8) > room:
+                slogan = slogan[:-2].rstrip() + "\u2026"
+            slogan_op = ("text", look.left, look.page_h - _PDF_LOGO_GAP - 8, "regular", 8,
+                         slogan, False, 0.45)
         top = min(top, look.page_h - _PDF_LOGO_GAP - _PDF_LOGO_BOX[1] - 8)
     if not look.footer:
         bottom = max(bottom, 64)
@@ -1674,6 +1693,8 @@ def render_pdf(text, title="", footer="", lang="en", logo=None, frame=None):
                      label, False, 0.45)]
         if logo_op is not None:
             ops.append(logo_op)
+        if slogan_op is not None:
+            ops.append(slogan_op)
         streams.append(_pdf_stream(ops, faces))
 
     import company_logo
@@ -2267,7 +2288,7 @@ def answer_body(text, answer=False):
 
 
 def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None, logo=None,
-           sources=None):
+           sources=None, slogan=""):
     """Text + format name -> (bytes, format). Unknown format falls back to md.
     `frame` (the organisation's Word frame) shapes the DOCX and the PDF (AH1:
     render_pdf); `lang` is the
@@ -2288,9 +2309,11 @@ def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None
     if tail and fmt != "txt":
         text = (text or "").rstrip("\n") + "\n\n" + tail
     if fmt == "pdf":
-        return render_pdf(text, title=title, lang=lang, logo=logo, frame=frame), fmt
+        return render_pdf(text, title=title, lang=lang, logo=logo, frame=frame,
+                          slogan=slogan), fmt
     if fmt == "docx":
-        return render_docx(text, title=title, frame=frame, lang=lang, logo=logo), fmt
+        return render_docx(text, title=title, frame=frame, lang=lang, logo=logo,
+                           slogan=slogan), fmt
     if fmt == "pptx":
         text = break_lines(text)
         parsed_title, slides = parse_slides(text, lang)
