@@ -5,6 +5,7 @@ import { UserRound } from "lucide-react";
 import {
   getMyProfile,
   saveMyProfile,
+  snoozeProfileReminder,
   type UserProfile,
   type UserProfileState,
 } from "@/lib/api/rag.functions";
@@ -48,8 +49,10 @@ const labelClass = "mb-1 block text-[11px] uppercase tracking-wider text-ink/55"
 /**
  * The reminder to fill in the profile (test 48-11, AH11): once the app is
  * loaded, a non-blocking notice while the box says the user's profile is
- * empty. "Later" silences it until the end of the browser session, per app and
- * per user (the box's `owner` tag). A failed lookup shows nothing.
+ * empty. "Later" is kept by the box for this user (a few days, whatever the
+ * browser or the frame reload does; the box's `snoozed`). Only when the box
+ * cannot be told, it falls back to the browser session. A failed lookup shows
+ * nothing.
  */
 export function UserProfileNudge() {
   const { tm } = useLang();
@@ -60,7 +63,7 @@ export function UserProfileNudge() {
     let live = true;
     getMyProfile()
       .then((state) => {
-        if (!live || state.filled !== false || !state.owner) return;
+        if (!live || state.filled !== false || state.snoozed || !state.owner) return;
         const stored = `${appKey("vivesec.profile-nudge")}:${state.owner}`;
         try {
           if (sessionStorage.getItem(stored)) return;
@@ -76,11 +79,13 @@ export function UserProfileNudge() {
   }, []);
 
   function later() {
-    try {
-      if (key) sessionStorage.setItem(key, "1");
-    } catch {
-      // The notice just comes back on the next load.
-    }
+    snoozeProfileReminder().catch(() => {
+      try {
+        if (key) sessionStorage.setItem(key, "1");
+      } catch {
+        // The notice just comes back on the next load.
+      }
+    });
     setKey(null);
   }
 

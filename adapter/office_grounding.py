@@ -565,15 +565,20 @@ def noun_citations(text, lang):
 # register count, a named record) are dropped.
 _MARKER_PARENS = re.compile(r"\([ \t]*((?:\[#\d+\][ \t]*[,;]?[ \t]*)+)\)")
 _EMPTY_PARENS = re.compile(r"[ \t]*\([ \t]*[,;][ \t,;]*\)|(?<=\S)[ \t]+\([ \t]*\)")
+# 50/15 (E02): markers parted by a comma ("[#1], [#2]", a table's Source column) leave the
+# comma alone once the screen or the saved document draws the marker digits elsewhere.
+_PARTED_MARKERS = re.compile(r"(\[#\d+\])[ \t]*[,;][ \t]*(?=\[#\d+\])")
 
 
 def bare_citations(text):
     """`text` with parentheses holding only source markers written as the bare markers
-    ("a kár ([#1], [#2])." -> "a kár [#1][#2]."), and the parentheses left empty by
+    ("a kár ([#1], [#2])." -> "a kár [#1][#2]."), markers parted only by a comma
+    written together ("[#1], [#2]" -> "[#1][#2]"), and the parentheses left empty by
     dropped markers ("(, )", " ()") removed. Other parentheses stay as they are."""
     if not text:
         return text
     text = _MARKER_PARENS.sub(lambda m: "".join(re.findall(r"\[#\d+\]", m.group(1))), text)
+    text = _PARTED_MARKERS.sub(r"\1", text)
     return _EMPTY_PARENS.sub("", text)
 
 

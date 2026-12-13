@@ -1061,7 +1061,8 @@ was found is replaced by the profile's lines, cited (X29).
 
 | Endpoint | What it does |
 | --- | --- |
-| `POST /api/v1/ui/profile/get {}` | The caller's own profile and its revision, plus `filled` and `owner` (below). |
+| `POST /api/v1/ui/profile/get {}` | The caller's own profile and its revision, plus `filled`, `owner` and `snoozed` (below). |
+| `POST /api/v1/ui/profile/snooze {}` | The "Later" of the profile reminder: the box keeps it quiet for this user for 14 days (`snoozed`), without a new revision; a save of a profile ends it. Answers like `get`. |
 | `POST /api/v1/ui/profile/save {base, profile}` | Saves it; `409 profile_changed` when another window saved since `base`, `400 invalid_profile` with the `field`. Answers like `get`. |
 
 **Fill-in reminder (test 48-11, AH11).** The box decides whether the profile counts
@@ -1550,8 +1551,10 @@ extension, beside those files in the candidates, is marked `source_kind` `descri
 (it replaces a presentation mark; a guide stays a guide). Its passages give their slots to
 primary candidates within four times `RAG_SECONDARY_MARGIN`; the chat's focus checks pass
 them over; the adapter labels them `[description]` and a `DESCRIPTION PASSAGES` rule tells
-the model to answer from the files and, where a point is only in the description, to say
-"from a secondary source" (Hungarian: "másodlagos forrásból: ..."). In the task mode a
+the model to answer from the files and to say "from a secondary source" (Hungarian:
+"másodlagos forrásból: ...") whenever it cites or relies on a description passage; the UI
+marks such a source in the source list with a "Secondary source" badge (4 languages), so the
+mark does not depend on the model's wording. In the task mode a
 whole file describing the others is a secondary file (`secondary: description`). Alone
 (no other file among the candidates) nothing changes. The switches are the same as above.
 

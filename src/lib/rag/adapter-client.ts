@@ -38,6 +38,8 @@ export type AdapterCitation = {
   snippet: string;
   /** E10b: mean OCR confidence (0-100) when the passage is recognised text. */
   ocr_quality?: number;
+  /** 40/7, 46/1: a presentation, summary, guide or description passage (secondary source). */
+  source_kind?: string;
   /** E32 S7: "company-profile" is the approved company fields, not a file. */
   origin?: string;
   title?: string | null;
@@ -1109,6 +1111,8 @@ export type AdapterUserProfileState = {
   filled?: boolean;
   /** A short hash of the caller, for per-user session state; never the user id. */
   owner?: string;
+  /** F1 "Later": the user put the reminder off and the box keeps it quiet for a while. */
+  snoozed?: boolean;
 };
 
 /**
@@ -1118,7 +1122,7 @@ export type AdapterUserProfileState = {
  * with the `field`, which becomes the error's message).
  */
 async function userProfileCall(
-  operation: "get" | "save",
+  operation: "get" | "save" | "snooze",
   body: Record<string, unknown>,
 ): Promise<AdapterUserProfileState> {
   const res = await apiFetch(`${adapterUrl()}/api/v1/ui/profile/${operation}`, {
@@ -1143,11 +1147,17 @@ async function userProfileCall(
     profile: j.profile as AdapterUserProfile,
     filled: typeof j.filled === "boolean" ? j.filled : undefined,
     owner: typeof j.owner === "string" ? j.owner : undefined,
+    snoozed: typeof j.snoozed === "boolean" ? j.snoozed : undefined,
   };
 }
 
 export function adapterGetUserProfile(): Promise<AdapterUserProfileState> {
   return userProfileCall("get", {});
+}
+
+/** The "Later" of the profile reminder: the box keeps it quiet for this user. */
+export function adapterSnoozeProfileReminder(): Promise<AdapterUserProfileState> {
+  return userProfileCall("snooze", {});
 }
 
 export function adapterSaveUserProfile(

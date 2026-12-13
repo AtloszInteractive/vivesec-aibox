@@ -304,6 +304,8 @@ type Citation = {
   score?: number;
   /** Recognised (OCR) text: its quality, 0-100. */
   ocrQuality?: number;
+  /** A passage of a secondary source (presentation, summary, guide, description). */
+  sourceKind?: string;
   /** "company-profile": the approved company fields (E32 S7), not a file;
    *  "user-profile": the asking user's own profile (test 8, X19). */
   origin?: string;
@@ -2305,6 +2307,7 @@ function ViveSecAppInner() {
       score: c.score,
       terms: [],
       ocrQuality: c.ocrQuality,
+      sourceKind: c.sourceKind,
       origin: c.origin,
     }));
     const { body, audit } = splitAuditFooter(res.answer);
@@ -8203,6 +8206,16 @@ function SearchCard({
                           className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] ${c.ocrQuality < 70 ? "border-amber-300/40 text-amber-800/90 dark:text-amber-200/90" : "border-ink/15 text-ink/60"}`}
                         >
                           OCR {c.ocrQuality}%
+                        </span>
+                      )}
+                      {c.sourceKind && (
+                        <span
+                          title={tm(
+                            "Secondary source: it describes or restates other documents; the documents themselves are authoritative",
+                          )}
+                          className="shrink-0 rounded-full border border-ink/15 px-1.5 py-0.5 text-[10px] text-ink/60"
+                        >
+                          {tm("Secondary source")}
                         </span>
                       )}
                       {citationDrive(c.fileId) && (
