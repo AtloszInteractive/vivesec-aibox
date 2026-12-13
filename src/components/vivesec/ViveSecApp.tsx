@@ -588,6 +588,8 @@ function useDrive() {
 
 /* Answer cards open the Relationships view on an investigation subgraph. */
 const GraphOpenContext = createContext<(view: GraphInvestigationView) => void>(() => {});
+/* Brings the task list into view (on a narrow tile it sits behind a pane switch). */
+const TasksOpenContext = createContext<() => void>(() => {});
 
 /* The box probe (adapter drive_probe.py) confirms a drive only by a synced
    file of it: an empty drive is not offered until it has one. */
@@ -679,6 +681,7 @@ function AppContexts({
   drive,
   driveScope,
   openGraph,
+  openTasks,
   office,
   conversationTitle,
   reveal,
@@ -687,6 +690,7 @@ function AppContexts({
   drive: string;
   driveScope: DriveScopeValue;
   openGraph: (view: GraphInvestigationView) => void;
+  openTasks: () => void;
   office: OfficeContextValue;
   conversationTitle?: string;
   reveal: (path: string) => void;
@@ -696,7 +700,9 @@ function AppContexts({
     <DriveContext.Provider value={{ drive, conversationTitle, reveal }}>
       <DriveScopeProvider value={driveScope}>
         <GraphOpenContext.Provider value={openGraph}>
-          <OfficeProvider value={office}>{children}</OfficeProvider>
+          <TasksOpenContext.Provider value={openTasks}>
+            <OfficeProvider value={office}>{children}</OfficeProvider>
+          </TasksOpenContext.Provider>
         </GraphOpenContext.Provider>
       </DriveScopeProvider>
     </DriveContext.Provider>
@@ -3906,6 +3912,10 @@ function ViveSecAppInner() {
       drive={drive}
       driveScope={driveScope}
       openGraph={openInvestigationGraph}
+      openTasks={() => {
+        setSelectedJobId(null);
+        setMobilePane("results");
+      }}
       office={officeContext}
       conversationTitle={
         conversationId ? conversations.find((c) => c.id === conversationId)?.title : undefined
@@ -8597,8 +8607,10 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
   const { tm, lang } = useLang();
   const { drive } = useDrive();
   const openGraph = useContext(GraphOpenContext);
+  const openTasks = useContext(TasksOpenContext);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [started, setStarted] = useState(false);
   const list = meta.investigations ?? [];
   if (!list.length) return null;
 
@@ -8634,6 +8646,7 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
   async function summarize(inv: AdapterInvestigation) {
     setBusy(`${inv.start}|summaries`);
     setNote(null);
+    setStarted(false);
     try {
       const res = await graphApi.investigationSummaries(drive, {
         start: inv.start,
@@ -8644,20 +8657,23 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
         lang: lang.toLowerCase(),
       });
       toast.success(tm("Summaries started as a background task."));
-      if (res.summarised < res.people) {
-        setNote(
-          `${tm("Summaries are made for the first people of the table only.")} ${res.summarised} / ${res.people}`,
-        );
-      }
+      // The toast is brief and the task list may sit behind a pane switch: keep
+      // the confirmation, and a way to the list, next to the button.
+      setStarted(true);
+      setNote(
+        res.summarised < res.people
+          ? `${tm("Summaries are made for the first people of the table only.")} ${res.summarised} / ${res.people}`
+          : "",
+      );
     } catch (err) {
       const status = err instanceof AdapterGraphError ? err.status : 0;
-      toast.error(
-        tm(
-          status === 429
-            ? "Too many background tasks are waiting; try again later."
-            : (EXPORT_FAILURE[status] ?? "The summaries could not be started."),
-        ),
+      const message = tm(
+        status === 429
+          ? "Too many background tasks are waiting; try again later."
+          : (EXPORT_FAILURE[status] ?? "The summaries could not be started."),
       );
+      toast.error(message);
+      setNote(message);
     } finally {
       setBusy(null);
     }
@@ -8783,6 +8799,18 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
           </button>
         </div>
       ))}
+      {started && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink/70">
+          <span>{tm("Summaries started as a background task.")}</span>
+          <button
+            type="button"
+            onClick={openTasks}
+            className="rounded-full border border-ink/15 px-2 py-0.5 font-semibold text-ink/75 hover:border-ink/30 hover:text-ink"
+          >
+            {tm("Show the task list")}
+          </button>
+        </div>
+      )}
       {note && <div className="text-[11px] text-ink/60">{note}</div>}
     </div>
   );

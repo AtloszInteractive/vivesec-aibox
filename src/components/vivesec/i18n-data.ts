@@ -4012,6 +4012,7 @@ const M: Record<string, Tri> = {
     "Opsummeringerne er startet som baggrundsopgave.",
     "Die Zusammenfassungen wurden als Hintergrundaufgabe gestartet.",
   ],
+  "Show the task list": ["A feladatlista megnyitása", "Vis opgavelisten", "Aufgabenliste anzeigen"],
   "Summaries are made for the first people of the table only.": [
     "Összefoglaló csak a táblázat első személyeiről készül.",
     "Der laves kun opsummeringer for tabellens første personer.",
