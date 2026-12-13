@@ -4841,7 +4841,7 @@ def _task_job(job_id, user, drive, cancel_event=None):
                 ask=ask or (office_agent.ASK_ASSUME if capped else stop),
                 background=background, prose=bool(_prose_kind(request, query, sample)),
                 before=_refined_tables(user, drive, request) if groups is None else None,
-                figures=_task_figures(query, built, req_scope, access))
+                figures=_task_figures(query, built, req_scope, access), today=_case_day())
             running[:] = [task]
             return built, opened, task.run(), found
 

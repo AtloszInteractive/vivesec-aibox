@@ -1,3 +1,4 @@
+import datetime
 import io
 import json
 import os
@@ -2816,6 +2817,75 @@ class ComplianceGuardTest(unittest.TestCase):
         self.assertIn("2 hiányzó sor került be a mátrixból: K07, K10", rule)
         self.assertIn("A(z) „Megfelelési mátrix” mátrix ítéletei a sorai alapján: eltérés 3: "
                       "K03, K07, K10; teljesül 1: K04", result["plan"]["assumptions"])
+
+
+class DatesTest(StoreCase):
+    """AJ7 (test 20: 36 documents of 12 driver data sheets): the analyst rebuilt the
+    sheets' dates by hand, the ones it got wrong fell out of the 90-day filter, and the
+    period counted from the date the sheets were filled in, not from the box's date."""
+
+    def setUp(self):
+        super().setUp()
+        self.store.load("adatlap", ["Okmány", "Érvényes"],
+                        [["Jogosítvány", "20/12/2026"], ["GKI-kártya", "15/01/2027"],
+                         ["Orvosi", "határozatlan"]], source={"file": "adatlap.docx"})
+
+    def test_a_step_passing_unread_dates_is_asked_again_with_them(self):
+        by_hand = ("SELECT okmany, substr(ervenyes, 7, 4) || '-' || substr(ervenyes, 1, 2) || "
+                   "'-' || substr(ervenyes, 4, 2) AS lejarat FROM adatlap WHERE "
+                   "days_between('2026-12-13', lejarat) BETWEEN 0 AND 90")
+        read = ("SELECT okmany, to_date(ervenyes) AS lejarat FROM adatlap WHERE "
+                "days_between('2026-12-13', to_date(ervenyes)) BETWEEN 0 AND 90")
+        model = ScriptedModel(plan(step("lejaro", uses=["adatlap"], output=True)),
+                              sql(by_hand), sql(read))
+        result = self.run_task(model)
+        self.assertEqual(result["status"], office_agent.DONE)
+        done = result["steps"][0]
+        self.assertEqual((done["rows"], done["attempts"]), (2, 2))
+        again = model.calls[2]["user"]
+        self.assertIn("'2026-20-12', '2027-15-01'", again)
+        self.assertIn("to_date(column)", again)
+        self.assertEqual(result["tables"][0]["rows"],
+                         [["Jogosítvány", "2026-12-20"], ["GKI-kártya", "2027-01-15"]])
+
+    def test_the_box_date_is_in_the_prompts_and_checked_as_a_parameter(self):
+        parameters = [{"name": "today", "value": "2026-12-13", "source": "box"},
+                      {"name": "kitoltes", "value": "2026.11.30.", "source": "box"}]
+        model = ScriptedModel(
+            plan(step("lejaro", uses=["adatlap"], output=True), parameters=parameters),
+            sql("SELECT okmany FROM adatlap WHERE days_between((SELECT value_text FROM "
+                "task_parameters WHERE name = 'today'), ervenyes) BETWEEN 0 AND 90"))
+        result = self.run_task(model, today=datetime.date(2026, 12, 13))
+        self.assertIn("TODAY: 2026-12-13 (the box's date)", model.calls[0]["user"])
+        self.assertIn("TODAY: 2026-12-13", model.calls[1]["user"])
+        self.assertEqual([(p["name"], p["value_text"], p["source"])
+                          for p in result["parameters"]],
+                         [("today", "2026-12-13", "box"), ("kitoltes", "2026.11.30.",
+                                                           "unverified")])
+        self.assertEqual(result["tables"][0]["rows"], [["Jogosítvány"], ["GKI-kártya"]])
+    def test_a_join_repeating_rows_is_asked_again_and_a_confirmation_kept(self):
+        fanned = "SELECT a.okmany, b.ervenyes FROM adatlap a JOIN adatlap b ON 1 = 1"
+        model = ScriptedModel(plan(step("lista", uses=["adatlap"], output=True)),
+                              sql(fanned), sql(fanned))
+        result = self.run_task(model)
+        self.assertIn("returns 9 rows, more than its 1 source tables hold together (3 rows)",
+                      model.calls[2]["user"])
+        self.assertEqual((result["steps"][0]["rows"], result["steps"][0]["attempts"]), (9, 2))
+
+    def test_one_row_per_file_of_several_items_is_asked_again(self):
+        for code in ("KP-01", "NZ-02", "SG-03"):
+            self.store.load("lap_" + code, ["Okmány", "Érvényes"],
+                            [["Jogosítvány", "2027-01-20"], ["GKI", "2027-02-14"]],
+                            source={"file": "Sofor_%s.docx" % code})
+        first = " UNION ALL ".join("SELECT okmany, ervenyes FROM %s WHERE _row = 2" % name
+                                   for name in ("lap_kp_01", "lap_nz_02", "lap_sg_03"))
+        every = first.replace(" WHERE _row = 2", "")
+        model = ScriptedModel(plan(step("lista", uses=["lap_kp_01"], output=True)),
+                              sql(first), sql(every))
+        result = self.run_task(model)
+        self.assertIn("returns 3 rows, one for each of its 3 files, though the files' tables "
+                      "hold 6 rows", model.calls[2]["user"])
+        self.assertEqual(result["steps"][0]["rows"], 6)
 
 
 class BoxFiguresTest(StoreCase):

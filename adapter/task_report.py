@@ -1188,6 +1188,7 @@ PARAM_SOURCES = {
     "default": ("default", "alapértelmezés", "standard", "Standard"),
     "assumption": ("assumption", "feltételezés", "antagelse", "Annahme"),
     "unverified": ("not verified", "nem igazolt", "ikke bekræftet", "nicht bestätigt"),
+    "box": ("the box's date", "a box dátuma", "boksens dato", "Datum der Box"),
 }
 
 
