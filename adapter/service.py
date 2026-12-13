@@ -1873,10 +1873,16 @@ def _acl_resync_now():
 
 
 def _upload_view(record):
-    """What the uploader sees of one upload record."""
-    return {key: record.get(key) for key in (
+    """What the uploader sees of one upload record. A record of an own output
+    that an earlier version indexed (its status is kept on disk) reads as
+    stored, not a source: the start-up sweep has dropped it from the index."""
+    view = {key: record.get(key) for key in (
         "id", "path", "size", "sha256", "status", "scan", "signature", "reason",
         "chunks", "created", "updated")}
+    if (view["status"] in (drivestore.INDEXED, drivestore.INDEX_PENDING, drivestore.INDEXING)
+            and not _own_outputs_indexed() and _own_output(view["path"] or "")):
+        view.update(status=drivestore.STORED, reason=OWN_OUTPUT_REASON, chunks=None)
+    return view
 
 
 def _content_disposition(disposition, name):

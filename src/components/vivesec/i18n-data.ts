@@ -3934,6 +3934,17 @@ const M: Record<string, Tri> = {
   Dossier: ["Dosszié", "Dossier", "Dossier"],
   // ---- E26b: investigation table export (BV 1.5 / 2.5) ----
   "Export to Excel": ["Exportálás Excelbe", "Eksportér til Excel", "Nach Excel exportieren"],
+  "Save table to drive": [
+    "Tábla mentése a meghajtóra",
+    "Gem tabellen på drevet",
+    "Tabelle auf Laufwerk speichern",
+  ],
+  "Saves the investigation table as an XLSX file on the drive": [
+    "A vizsgálati táblát XLSX-fájlként menti a meghajtóra",
+    "Gemmer undersøgelsestabellen som XLSX-fil på drevet",
+    "Speichert die Untersuchungstabelle als XLSX-Datei auf dem Laufwerk",
+  ],
+  "Downloaded {name}.": ["Letöltve: {name}.", "Downloadet: {name}.", "Heruntergeladen: {name}."],
   "The investigation table as a spreadsheet, rebuilt from the documents you may see now": [
     "A vizsgálati tábla táblázatként, az Ön számára most látható dokumentumokból újra összeállítva",
     "Undersøgelsestabellen som regneark, genopbygget ud fra de dokumenter, du har adgang til nu",

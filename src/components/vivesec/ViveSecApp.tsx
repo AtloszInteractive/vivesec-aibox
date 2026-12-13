@@ -8673,6 +8673,7 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
         a.download = res.name;
         a.click();
         URL.revokeObjectURL(url);
+        toast.success(tm("Downloaded {name}.").replace("{name}", res.name));
       } else if (res.transferred) {
         toast.success(
           tm("Saved to {path}.").replace("{path}", savedWhere(res.path ?? "", undefined, drive)),
@@ -8758,13 +8759,14 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
             disabled={!!busy}
             onClick={() => void exportTable(inv, "drive")}
             className={button}
+            title={tm("Saves the investigation table as an XLSX file on the drive")}
           >
             {busy === `${inv.start}|drive` ? (
               <Loader2 className="h-3 w-3 animate-spin" />
             ) : (
               <Save className="h-3 w-3" style={{ color: ACCENT_TEXT }} />
             )}
-            {tm("Save to drive")}
+            {tm("Save table to drive")}
           </button>
         </div>
       ))}
