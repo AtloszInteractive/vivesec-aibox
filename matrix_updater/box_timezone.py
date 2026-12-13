@@ -89,16 +89,16 @@ class System:
             return False
 
     def host_zone(self):
-        """The host's zone as spark_install.host_timezone reads it, or None."""
+        """The host's zone as spark_install.host_timezone reads it (/etc/localtime first), or None."""
         names = []
-        try:
-            names.append((self.etc / "timezone").read_text(encoding="utf-8").strip())
-        except (OSError, UnicodeDecodeError):
-            pass
         target = os.path.realpath(str(self.etc / "localtime")).replace(os.sep, "/")
         if "/zoneinfo/" in target:
             name = target.split("/zoneinfo/", 1)[1]
             names.append(name.split("/", 1)[1] if name.startswith(("posix/", "right/")) else name)
+        try:
+            names.append((self.etc / "timezone").read_text(encoding="utf-8").strip())
+        except (OSError, UnicodeDecodeError):
+            pass
         for name in names:
             if zone_form(name):
                 return name
@@ -265,7 +265,14 @@ def _handle_request(settings, system, conf_path, acquired):
     before = read_conf(conf_path)
     conf_zone = updater.parse_conf(before).get(CONF_KEY, "").strip()
     confirm = {"zone": zone, "by": request["by"], "instance": instance, "at": updater.utcnow()}
-    if conf_zone == zone and system.host_zone() == zone:
+    if conf_zone in ("", zone) and system.host_zone() == zone:
+        # Without MATRIX_TIMEZONE the containers already run in the host's zone: record it, no restart.
+        if not conf_zone:
+            try:
+                write_conf(conf_path, set_conf_value(before, CONF_KEY, zone))
+            except OSError as e:
+                print("timezone: matrix.conf not written: %s" % e, file=sys.stderr)
+                return finish("failed", "apply_failed")
         return finish("applied", confirmed=confirm)
     save_state(settings, state, conf_path, system, zones)
     try:

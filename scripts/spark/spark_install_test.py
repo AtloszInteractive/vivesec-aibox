@@ -460,6 +460,9 @@ class ContainerArgsTest(unittest.TestCase):
             etc.mkdir()
             (etc / "localtime").symlink_to(zone)
             self.assertEqual(si.host_timezone(etc), "America/Argentina/Cordoba")
+            # timedatectl set-timezone moves only the link: an old /etc/timezone must not win.
+            (etc / "timezone").write_text("Europe/Budapest\n", encoding="utf-8")
+            self.assertEqual(si.host_timezone(etc), "America/Argentina/Cordoba")
 
 
 OFFICE = "MATRIX_RAG_PORT=8190\nMATRIX_ADAPTER_PORT=8188\nMATRIX_UI_PORT=8180\nADAPTER_APP_MODE=workspace\n"

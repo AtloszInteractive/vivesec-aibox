@@ -2033,16 +2033,17 @@ def phase_timezone(conf):
 def host_timezone(etc=Path("/etc")):
     """The host's IANA time zone ('Europe/Budapest'), or None. A container runs in UTC without
     TZ, and the adapter names the files it saves by its local time (a result saved at 00:16 must
-    not say 23:16 of the day before)."""
+    not say 23:16 of the day before). /etc/localtime first: timedatectl set-timezone moves that link but
+    leaves an old /etc/timezone behind."""
     names = []
-    try:
-        names.append((etc / "timezone").read_text(encoding="utf-8").strip())
-    except (OSError, UnicodeDecodeError):
-        pass
     target = os.path.realpath(str(etc / "localtime")).replace(os.sep, "/")
     if "/zoneinfo/" in target:
         name = target.split("/zoneinfo/", 1)[1]
         names.append(name.split("/", 1)[1] if name.startswith(("posix/", "right/")) else name)
+    try:
+        names.append((etc / "timezone").read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeDecodeError):
+        pass
     for name in names:
         if len(name) <= 64 and _ZONE_NAME.match(name):
             return name

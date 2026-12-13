@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import unittest
 from unittest import mock
@@ -98,6 +99,23 @@ class BoxTimezoneTest(unittest.TestCase):
         system.host = "Asia/Tokyo"
         state = box_timezone.save_state(self.settings, box_timezone.read_state(self.settings), self.conf, system)
         self.assertEqual((state["zone"], state["confirmed"]), ("Asia/Tokyo", False))
+
+    def test_a_box_without_a_configured_zone_confirms_the_host_zone_without_a_restart(self):
+        self.conf.write_text("# box\nMATRIX_INSTANCES=office\nMATRIX_X=1\n", encoding="utf-8")
+        system = self.system()
+        self.request("Europe/Budapest")
+        state = self.run_request(system)
+        self.assertEqual((system.applied, state["confirmed"], state["restarted"]), ([], True, False))
+        self.assertIn("MATRIX_TIMEZONE=Europe/Budapest\n", self.conf.read_text(encoding="utf-8"))
+
+    @unittest.skipIf(os.name == "nt", "symlinks")
+    def test_the_host_zone_follows_the_localtime_link_over_an_old_etc_timezone(self):
+        etc = Path(self.tmp.name) / "etc"
+        etc.mkdir()
+        (etc / "timezone").write_text("Europe/Budapest\n", encoding="utf-8")
+        (etc / "localtime").symlink_to(self.zoneinfo / "Europe" / "Berlin")
+        self.assertEqual(box_timezone.System(self.settings, zoneinfo=self.zoneinfo, etc=etc).host_zone(),
+                         "Europe/Berlin")
 
     def test_hostile_or_unknown_zones_change_nothing(self):
         before = self.conf.read_text(encoding="utf-8")
