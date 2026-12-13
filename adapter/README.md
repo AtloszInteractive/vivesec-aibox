@@ -3529,8 +3529,10 @@ reason.
   403 `out_of_scope` when the caller can no longer see its files.
 - **Approve and save**: nothing is saved without
   `POST /api/v1/ui/task/approve {job_id}` (409 `not_approved`). Then
-  `POST /api/v1/ui/task/save {job_id, format: "docx"|"xlsx"|"pptx", utc_offset?}` renders the draft
-  (DOCX in the organisation's frame, see `ADAPTER_TEMPLATES_DIR`; PPTX on the default slide
+  `POST /api/v1/ui/task/save {job_id, format: "docx"|"xlsx"|"pptx"|"pdf", utc_offset?}` renders the draft
+  (DOCX in the organisation's frame, see `ADAPTER_TEMPLATES_DIR`; PDF (AJ6) the same content
+  set in that frame as `docgen.render_pdf` does for a chat answer (AH1), a table the DOCX
+  leaves to the workbook as its extract; PPTX on the default slide
   master when the library has one, else the built-in look; a task with a filled sample
   saves that, see "The sample of a task" below). In a local room
   the file is uploaded as the caller's into `<room>/<ADAPTER_TASK_RESULT_FOLDER>/`

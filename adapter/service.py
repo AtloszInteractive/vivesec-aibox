@@ -19,6 +19,8 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/ask                       {query,top_k}  -> {job_id}  (async)
     POST /api/v1/ui/poll                      {job_id,timeout}  (long-poll result)
     POST /api/v1/ui/save                      {name,text|content_b64[,format,sources]}
+                                              (format xlsx from text: the tables of the answer,
+                                              answer_xlsx.py)
     POST /api/v1/ui/feedback                  {audit_id,rating[,reason,comment]}
     POST /api/v1/ui/client-log                {kind: frame-channel, app, events}  (one log line)
     GET  /api/v1/ui/files                     (session-stored generated files)
@@ -47,7 +49,7 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
     POST /api/v1/ui/task/refine               {job_id,query[,profile]} -> {job_id}: the
                                               result refined, read with the conversation
                                               (R-M9)
-    POST /api/v1/ui/task/save                 {job_id,format: docx|xlsx}
+    POST /api/v1/ui/task/save                 {job_id,format: docx|xlsx|pptx|pdf}
     POST /api/v1/ui/task/suggest              {query[,conversation_id,force,drives]} (A8b:
                                               recognition and a stored file proposal)
     POST /api/v1/ui/task/proposal | dismiss   {proposal_id}
@@ -224,6 +226,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import acl  # noqa: E402
 import acl_admin  # noqa: E402
 import aggregate  # noqa: E402
+import answer_xlsx  # noqa: E402
 import analysis_checkpoint  # noqa: E402
 import asked_amounts  # noqa: E402
 import authlink  # noqa: E402
@@ -6878,7 +6881,7 @@ def _task_content(job, output, fmt, offset, current, access, box_user, master, n
     if notice:
         report = dict(report, notice=notice)
     return office_task.render(report, fmt,
-                              TEMPLATES.docx_frame() if fmt in ("docx", "xlsx") else None,
+                              TEMPLATES.docx_frame() if fmt in ("docx", "xlsx", "pdf") else None,
                               offset=offset, master=master() if fmt == "pptx" else None,
                               logo=_company_logo())
 
@@ -8722,6 +8725,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"ok": False, "error": "invalid content_b64"})
                 return
             fmt = docgen.stored_format(requested) or ""
+        elif payload.get("text") is not None and docgen.stored_format(requested) == "xlsx":
+            # AJ6: the answer's tables as a workbook (a plain sheet when it has none)
+            fmt = "xlsx"
+            content = answer_xlsx.render(
+                str(payload["text"]),
+                title=str(payload.get("title") or "") or docgen.name_title(name),
+                lang=docgen.normalize_lang(payload.get("lang")), logo=_company_logo(),
+                frame=TEMPLATES.docx_frame(), answer=payload.get("kind") == "answer")
+            name = docgen.with_extension(name, fmt)
         elif payload.get("text") is not None:
             if requested and docgen.normalize_format(requested) is None:
                 self._send(400, {"ok": False, "error": "format %s needs content_b64"

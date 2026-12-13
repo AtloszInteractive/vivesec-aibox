@@ -3979,6 +3979,129 @@ def render_docx(report, frame=None, now=None, offset=None, logo=None):
     return frame.package(body, templates.frame_core(report["title"]), last=last)
 
 
+# -- PDF ---------------------------------------------------------------------------------
+
+def _md_cell(value):
+    return " ".join(str(value).replace("|", "/").split())
+
+
+def _md_table(header, rows, align=None):
+    """A markdown pipe table (cells without a pipe or a line break)."""
+    align = align or [None] * len(header)
+    lines = ["| " + " | ".join(_md_cell(cell) for cell in header) + " |",
+             "|" + "|".join(" ---: " if a == "right" else " --- " for a in align) + "|"]
+    lines += ["| " + " | ".join(_md_cell(cell) for cell in row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def _md_bullets(items):
+    return "\n".join("- " + _md_cell(item) for item in items if item)
+
+
+def _md_report_table(table, report, place, sheet):
+    """A result table of the PDF: as in the DOCX, but what a workbook would hold goes in
+    as far as the DOCX's own extract goes (a PDF has no workbook)."""
+    lang = report["lang"]
+    out = ["### " + _md_cell(table["name"]), ""]
+    if place == EMPTY:
+        return out + [phrase("no_rows", lang), ""]
+    formats = column_formats(table, report["codes"])
+    columns, _ = word_columns(table)
+    long = len(table["rows"]) > WORD_ROWS
+    indexes, spec = extract_rows(table) if long else (range(len(table["rows"])), None)
+    shown = [[display(row[c] if c < len(row) else None, formats[c], lang, report["codes"])
+              for c in columns] for row in (table["rows"][index] for index in indexes)]
+    align = ["right" if formats[c].startswith(("number:", "percent:", "points:")) else None
+             for c in columns]
+    out += [_md_table([table["columns"][c] for c in columns], shown, align), ""]
+    notes = []
+    if long:
+        notes.append(_extract_note(table, spec, len(shown), lang))
+    if len(columns) < len(filled_columns(table)):
+        notes.append(phrase("columns_cut", lang, shown=len(columns),
+                            n=len(table["columns"]), sheet=sheet))
+    return out + ["> *%s*" % " ".join(notes), ""] if notes else out
+
+
+def render_pdf(report, frame=None, now=None, offset=None, logo=None):
+    """The report as a .pdf (bytes) in the organisation's Word `frame` (AH1; the built-in
+    look without one, with the `logo`): the DOCX's content as text, tables and lists. A table
+    the DOCX leaves to the workbook is shown here as its extract."""
+    lang = report["lang"]
+    tables = {table["id"]: table for table in report["tables"]}
+    place = placements(report)
+    sheets = sheet_names(report)
+    lines = ["# " + _md_cell(report["title"]), ""]
+    if report.get("notice"):
+        lines += ["> *%s*" % _md_cell(report["notice"]), ""]
+    if report["status"] != DONE:
+        lines += [_md_cell(report["status_line"]), ""]
+    if report["summary"] and not report.get("letter"):
+        lines += ["## " + phrase("summary", lang), "", report["summary"], ""]
+    shown_ids = set()
+    for section in report["sections"]:
+        keys = [key for key in section["tables"] if key in tables]
+        if not (section["text"] or keys):
+            continue
+        if section["heading"]:
+            lines += ["## " + _md_cell(section["heading"]), ""]
+        if section["text"]:
+            lines += [section["text"], ""]
+        for key in keys:
+            shown_ids.add(key)
+            lines += _md_report_table(tables[key], report, place[key], sheets[key])
+    rest = [table for table in report["tables"] if table["id"] not in shown_ids
+            and place[table["id"]] != EMPTY and table.get("role") == ROLE_DETAIL]
+    if rest:
+        lines += ["## " + phrase("details", lang), ""]
+        for table in rest:
+            lines += _md_report_table(table, report, place[table["id"]], sheets[table["id"]])
+    for key, items in (("assumptions", report["assumptions"]),
+                       ("open_questions", [question_line(item, lang)
+                                           for item in report["open_questions"]]),
+                       ("not_covered", report["not_covered"])):
+        if items:
+            lines += ["## " + phrase(key, lang), "", _md_bullets(items), ""]
+    lines += ["## " + phrase("appendix", lang), "", _md_cell(report["status_line"]), ""]
+    if report["stopped"] or report.get("stop_code"):
+        lines += ["### " + phrase("stop_reason", lang), "", _md_cell(_stop_reason(report)), ""]
+    if report["not_computed"]:
+        lines += ["### " + phrase("not_computed", lang), "",
+                  _md_bullets(_not_computed_lines(report)), ""]
+    if report["tables"]:
+        lines += ["### " + phrase("origins", lang), "", _md_bullets(
+            ["%s: %s" % (table["name"], _origin_note(
+                table, lang, phrase("rows", lang, n=len(table["rows"])), report))
+             for table in report["tables"]]), ""]
+    if report["parameters"]:
+        lines += ["### " + phrase("parameters", lang), "", _md_table(
+            [phrase(key, lang) for key in ("name", "value", "unit", "source")],
+            [[row.get("label") or row.get("name"), param_value(row, lang),
+              row.get("unit_label", param_unit(row)) or "",
+              PARAM_SOURCES.get(row.get("source"), (row.get("source") or "",) * 4)[
+                  LANGS.index(lang)]] for row in report["parameters"]],
+            [None, "right", None, None]), ""]
+    if report["controls"]:
+        lines += ["### " + phrase("controls", lang), "", _md_table(
+            [phrase(key, lang) for key in ("control", "kind", "result")],
+            [[control["rule"], phrase("method_check" if control["kind"] == "method"
+                                      else "task_control", lang), _control_state(control, lang)]
+             for control in report["controls"]]), ""]
+    for key, items in (("methods", [phrase("method_tested" if method["tested"] else
+                                           "method_guide", lang,
+                                           title=_method_title(report, method["id"]),
+                                           version=method["version"])
+                                    for method in report["methods"]]),
+                       ("sources", _source_lines(report))):
+        if items:
+            lines += ["### " + phrase(key, lang), "", _md_bullets(items), ""]
+    lines += ["> *%s*" % phrase("trace_note", lang)]
+    stamp = time.strftime("%Y-%m-%d", local_time(now, offset))
+    return docgen.render_pdf("\n".join(lines), title=report["title"],
+                             footer="%s, %s" % (report["title"], stamp), lang=lang,
+                             logo=logo, frame=frame)
+
+
 # -- XLSX --------------------------------------------------------------------------------
 
 def _xlsx_cell(value, fmt, report):

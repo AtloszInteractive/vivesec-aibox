@@ -135,7 +135,7 @@ class ScheduleManageTest(ScheduleHttpCase):
                                                                    "time"))
         status, body = self.task("schedule/create", job_id, recurrence=DAILY, target=OTHER)
         self.assertEqual((status, body["error"]), (403, "out_of_scope"))
-        status, body = self.task("schedule/create", job_id, recurrence=DAILY, format="pdf")
+        status, body = self.task("schedule/create", job_id, recurrence=DAILY, format="txt")
         self.assertEqual(status, 400)
         with patch.object(self.service, "SCHEDULE", dict(self.service.SCHEDULE,
                                                          max_per_user=1)):

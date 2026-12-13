@@ -143,6 +143,7 @@ import { useVoice } from "./use-voice";
 import { AccountMenu } from "./AccountMenu";
 import { AppSwitcher } from "./AppSwitcher";
 import { appKey, currentApp } from "@/lib/app-switch";
+import { hasMarkdownTable, requestedFormat } from "@/lib/requested-format";
 import { MatrixMark } from "./MatrixMark";
 import { DocumentStoreModal } from "./DocumentStoreModal";
 import { CaseDialog } from "./CaseDialog";
@@ -7722,6 +7723,7 @@ function SaveToDriveButton({
   variant = "subtle",
   formats = ["pdf", "docx", "md"],
   defaultFormat,
+  requested,
   title,
   answer = false,
   sources,
@@ -7732,6 +7734,8 @@ function SaveToDriveButton({
   /** Offered output formats; the adapter (docgen.py) renders them. */
   formats?: SaveFormat[];
   defaultFormat?: SaveFormat;
+  /** The format the request names: preselected, and said so in the dialog. */
+  requested?: SaveFormat;
   title?: string;
   /** A chat answer: the adapter drops its opening courtesy line. */
   answer?: boolean;
@@ -7749,6 +7753,7 @@ function SaveToDriveButton({
     where?: string;
     name: string;
     downloaded: boolean;
+    format: SaveFormat;
   } | null>(null);
 
   async function handleSave() {
@@ -7769,8 +7774,12 @@ function SaveToDriveButton({
       if (!res.ok) throw new Error(res.error || "save failed");
       if (res.transferred) {
         const where = savedWhere(res.path ?? res.name, res, drive);
-        toast.success(tm("Saved to {path}.").replace("{path}", where));
-        setResult({ path: res.path, where, name: res.name, downloaded: false });
+        toast.success(
+          tm("Saved to {path} as {format}.")
+            .replace("{path}", where)
+            .replace("{format}", FORMAT_NAME[fmt]),
+        );
+        setResult({ path: res.path, where, name: res.name, downloaded: false, format: fmt });
       } else if (res.canDownload) {
         toast.info(
           res.reason === "permission"
@@ -7784,7 +7793,7 @@ function SaveToDriveButton({
                 : `${saveReasonText(res.reason || "", tm)} ${tm("The file can be downloaded here.")}`,
         );
         await downloadStoredFile(res.name, drive);
-        setResult({ name: res.name, downloaded: true });
+        setResult({ name: res.name, downloaded: true, format: fmt });
       } else {
         toast.error(`${tm("Save failed")}: ${res.reason || res.error || "?"}`);
       }
@@ -7806,7 +7815,8 @@ function SaveToDriveButton({
     <>
       <button
         onClick={() => {
-          const initial = defaultFormat ?? formats[0];
+          const initial =
+            requested && formats.includes(requested) ? requested : (defaultFormat ?? formats[0]);
           setFmt(initial);
           setName(withExtension(defaultName, initial));
           setOpen(true);
@@ -7829,7 +7839,9 @@ function SaveToDriveButton({
           <span className="truncate">
             {result.downloaded
               ? `${tm("Downloaded from the AI Box")}: ${result.name}`
-              : tm("Saved to {path}.").replace("{path}", result.where ?? result.name)}
+              : tm("Saved to {path} as {format}.")
+                  .replace("{path}", result.where ?? result.name)
+                  .replace("{format}", FORMAT_NAME[result.format])}
           </span>
           {result.path && reveal && (
             <button
@@ -7853,6 +7865,7 @@ function SaveToDriveButton({
             setName((n) => withExtension(n, f));
           }}
           formats={formats}
+          requested={requested && formats.includes(requested) ? requested : undefined}
           saving={saving}
           onCancel={() => setOpen(false)}
           onSave={() => void handleSave()}
@@ -7866,14 +7879,26 @@ const FORMAT_LABEL: Record<SaveFormat, string> = {
   pdf: "PDF",
   docx: "Word (.docx)",
   pptx: "PowerPoint (.pptx)",
+  xlsx: "Excel (.xlsx)",
   md: "Markdown (.md)",
   txt: "Plain text (.txt)",
+};
+
+/** The short name of a format, for the confirmation of a save. */
+const FORMAT_NAME: Record<SaveFormat, string> = {
+  pdf: "PDF",
+  docx: "DOCX",
+  pptx: "PPTX",
+  xlsx: "XLSX",
+  md: "MD",
+  txt: "TXT",
 };
 
 const FORMAT_EXT: Record<SaveFormat, string> = {
   pdf: ".pdf",
   docx: ".docx",
   pptx: ".pptx",
+  xlsx: ".xlsx",
   md: ".md",
   txt: ".txt",
 };
@@ -7897,6 +7922,7 @@ function SaveDialog({
   fmt,
   setFmt,
   formats,
+  requested,
   saving,
   onCancel,
   onSave,
@@ -7906,6 +7932,7 @@ function SaveDialog({
   fmt: SaveFormat;
   setFmt: (f: SaveFormat) => void;
   formats: SaveFormat[];
+  requested?: SaveFormat;
   saving: boolean;
   onCancel: () => void;
   onSave: () => void;
@@ -7941,6 +7968,11 @@ function SaveDialog({
         />
 
         <div className="mb-1 text-[11px] uppercase tracking-wider text-ink/45">{tm("Format")}</div>
+        {requested && (
+          <div className="mb-1.5 text-[11.5px] text-ink/60">
+            {tm("Asked for in the request: {format}").replace("{format}", FORMAT_NAME[requested])}
+          </div>
+        )}
         <div className="mb-4 flex flex-wrap gap-1.5">
           {formats.map((f) => (
             <button
@@ -8286,7 +8318,12 @@ function SearchCard({
         <SaveToDriveButton
           text={msg.answer}
           defaultName={saveName("ai-answer", msg.question, conversationTitle)}
-          formats={["pdf", "docx", "pptx", "md"]}
+          formats={
+            hasMarkdownTable(msg.answer)
+              ? ["pdf", "docx", "xlsx", "pptx", "md"]
+              : ["pdf", "docx", "pptx", "md"]
+          }
+          requested={requestedFormat(msg.question) ?? undefined}
           answer
           sources={saveSources}
         />

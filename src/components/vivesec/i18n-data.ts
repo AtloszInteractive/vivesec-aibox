@@ -7248,6 +7248,17 @@ const M: Record<string, Tri> = {
   "Approved.": ["Jóváhagyva.", "Godkendt.", "Freigegeben."],
   "Save as DOCX": ["Mentés DOCX-ként", "Gem som DOCX", "Als DOCX speichern"],
   "Save as XLSX": ["Mentés XLSX-ként", "Gem som XLSX", "Als XLSX speichern"],
+  "Save as PDF": ["Mentés PDF-ként", "Gem som PDF", "Als PDF speichern"],
+  "Saved to {path} as {format}.": [
+    "Mentve ide: {path}, {format} formátumban.",
+    "Gemt i {path} som {format}.",
+    "Gespeichert unter {path} als {format}.",
+  ],
+  "Asked for in the request: {format}": [
+    "A kérésben kért formátum: {format}",
+    "Format, der er bedt om i forespørgslen: {format}",
+    "In der Anfrage gewünschtes Format: {format}",
+  ],
   "Not read by the task": [
     "A feladat nem olvasta be",
     "Ikke læst af opgaven",
