@@ -1535,10 +1535,11 @@ def secondary_rules(contexts):
             "files it describes are among the other passages. Answer from the described "
             "files' passages: take every fact, clause, figure and quote from them and cite "
             "those; do not build the answer or its table from the description. Use a "
-            "description passage only for a point no file passage covers, and then say so "
-            "in the answer, in its language, with the words 'from a secondary source' "
-            "(Hungarian: 'másodlagos forrásból: ...'), naming the document. Where the "
-            "description differs from a file, the file is authoritative.\n\n"
+            "description passage only for a point no file passage covers, and whenever you "
+            "cite or rely on one, say so in the answer, in its language, with the words "
+            "'from a secondary source' (Hungarian: 'másodlagos forrásból: ...'), naming the "
+            "document. Where the description differs from a file, the file is "
+            "authoritative.\n\n"
             % ", ".join(described))
     if marked:
         out += (

@@ -1411,6 +1411,13 @@ const M: Record<string, Tri> = {
     "Fortsætter analysen; de allerede læste dele læses ikke igen",
     "Setzt die Analyse fort; bereits gelesene Teile werden nicht erneut gelesen",
   ],
+  "Secondary source": ["Másodlagos forrás", "Sekundær kilde", "Sekundärquelle"],
+  "Secondary source: it describes or restates other documents; the documents themselves are authoritative":
+    [
+      "Másodlagos forrás: más dokumentumokat ír le vagy foglal össze; a döntő maguk a dokumentumok",
+      "Sekundær kilde: den beskriver eller gengiver andre dokumenter; dokumenterne selv er afgørende",
+      "Sekundärquelle: beschreibt oder fasst andere Dokumente zusammen; maßgeblich sind die Dokumente selbst",
+    ],
   "Recognised text (OCR) — may contain recognition errors": [
     "Felismert szöveg (OCR) – felismerési hibákat tartalmazhat",
     "Genkendt tekst (OCR) – kan indeholde genkendelsesfejl",

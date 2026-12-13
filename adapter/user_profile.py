@@ -53,6 +53,9 @@ FIELDS = tuple(name for name, _ in TEXT_FIELDS) + ("tasks",) + tuple(CHOICES) + 
     "language_always",)
 # The largest request body the endpoints read.
 MAX_BODY = 16384
+# F1 "Later": how long the reminder to fill in the profile stays quiet (a fixed
+# choice, not configuration).
+NUDGE_SNOOZE_DAYS = 14
 MAX_PROMPT_CHARS = 2400
 
 LANG_NAMES = {"hu": "Hungarian", "en": "English", "de": "German", "da": "Danish"}
@@ -361,10 +364,35 @@ class UserProfiles:
             return {"revision": 0, "profile": empty(), "updated_at": None}
         return {"revision": int(data.get("revision") or 0),
                 "profile": clean_or_empty(data.get("profile")),
-                "updated_at": data.get("updated_at")}
+                "updated_at": data.get("updated_at"),
+                "nudge_until": int(data.get("nudge_until") or 0)}
 
     def profile(self, user):
         return self.get(user)["profile"]
+
+    def now(self):
+        return self._clock()
+
+    def snooze(self, user, days=NUDGE_SNOOZE_DAYS):
+        """Put the reminder off for `days` days (F1 "Later"). Kept next to the profile,
+        so it holds across reloads and devices; the revision stays, so it never makes a
+        save conflict."""
+        if not user:
+            raise ProfileInvalid("user", "no user")
+        with self._lock:
+            current = self.get(user)
+            if current.get("error"):
+                raise ProfileInvalid("profile", "the stored profile cannot be read")
+            data = {"user": user, "revision": current["revision"],
+                    "profile": current["profile"], "updated_at": current["updated_at"],
+                    "nudge_until": int(self._clock() + days * 86400)}
+            if not self.root:
+                self._memory[user] = copy.deepcopy(data)
+            else:
+                os.makedirs(self.root, mode=0o700, exist_ok=True)
+                _atomic_write(self._path(user),
+                              (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))
+        return data["nudge_until"]
 
     def save(self, user, raw, base):
         """Store the cleaned `raw` as the profile of `user` when it is still at
@@ -388,7 +416,7 @@ class UserProfiles:
                 _atomic_write(self._path(user),
                               (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8"))
         return {"revision": data["revision"], "profile": profile,
-                "updated_at": data["updated_at"]}
+                "updated_at": data["updated_at"], "nudge_until": 0}
 
     def forget(self, users):
         """Remove the profiles of `users` (a deleted user). Returns how many."""

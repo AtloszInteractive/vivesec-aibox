@@ -148,6 +148,7 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
                                               draining {action: cancel|now}  (202; the host acts)
     POST /api/v1/ui/profile/get               (F1 user_profile.py: the caller's own profile)
     POST /api/v1/ui/profile/save              {profile, base}  (409 profile_changed)
+    POST /api/v1/ui/profile/snooze            {}  (the "Later" of the profile reminder, kept 14 days)
 The VVS-Drive header is urlsafe base64 of the UTF-8 drive path (corpus.py).
 The status response carries ui-ready / fs-ready / features so the ViVeSecBox
 knows when it may forward user queries (ui-ready) and start sync (fs-ready).
@@ -7609,6 +7610,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/link/status": self._link_status,
                 "/api/v1/ui/profile/get": self._user_profile_get,
                 "/api/v1/ui/profile/save": self._user_profile_save,
+                "/api/v1/ui/profile/snooze": self._user_profile_snooze,
             }.get(path.rstrip("/"))
             if route is None:
                 self._send(404, {"ok": False, "error": "Not found: %s" % path})
@@ -12005,7 +12007,8 @@ class Handler(BaseHTTPRequestHandler):
     def _user_profile_answer(self, state, user=None):
         body = {"ok": True, "revision": state["revision"], "profile": state["profile"],
                 "updated_at": state.get("updated_at"),
-                "filled": user_profile.is_filled(state["profile"])}
+                "filled": user_profile.is_filled(state["profile"]),
+                "snoozed": state.get("nudge_until", 0) > USER_PROFILES.now()}
         if user:
             body["owner"] = user_profile.owner_key(user)
         # An unreadable stored profile is not "empty": the page must not nag.
@@ -12021,6 +12024,21 @@ class Handler(BaseHTTPRequestHandler):
         if state.get("error"):
             sys.stderr.write("[adapter] user profile of %r: %s\n" % (call[0].user, state["error"]))
         self._user_profile_answer(state, call[0].user)
+
+    def _user_profile_snooze(self):
+        call = self._user_profile_call()
+        if call is None:
+            return
+        try:
+            USER_PROFILES.snooze(call[0].user)
+        except user_profile.ProfileInvalid:
+            self._send(409, {"ok": False, "error": "profile_unreadable"})
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] user profile reminder not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "profile_unavailable"})
+            return
+        self._user_profile_answer(USER_PROFILES.get(call[0].user), call[0].user)
 
     def _user_profile_save(self):
         call = self._user_profile_call()

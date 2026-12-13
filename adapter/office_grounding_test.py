@@ -248,6 +248,13 @@ class ReasonTest(unittest.TestCase):
                      "Összesen (2 db) [#1].", "", None):
             self.assertEqual(og.bare_citations(text), text)
 
+    def test_markers_parted_by_a_comma_are_written_together(self):
+        # 50/15 (E02): a table's Source column "[#1], [#2]" read ", " once the markers went
+        self.assertEqual(og.bare_citations("| Plan | [#1], [#2] |\n| Seats | [#3]; [#4] |"),
+                         "| Plan | [#1][#2] |\n| Seats | [#3][#4] |")
+        for text in ("Lásd [#1], majd a szöveg [#2].", "[#1], és [#2]"):
+            self.assertEqual(og.bare_citations(text), text)
+
     def test_the_passage_an_unmarked_figure_came_from_is_named(self):
         # test 10 (Z6, UC07): the 341 Ft came from the October lines, only September was marked
         passages = ["2026-09 számlasorok: 1 200,00 Ft; 15%", "Módszertan: átlag, 15%",

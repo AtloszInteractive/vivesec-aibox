@@ -5,6 +5,7 @@ language rule, and the endpoints (only the caller's own profile)."""
 import json
 import os
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -216,6 +217,23 @@ class ProfileHttpTest(StandaloneHttpCase):
             handle.write("{broken")
         status, body = self.post("get", {}, user="anna")
         self.assertEqual((status, body["filled"]), (200, True))
+
+    def test_later_of_the_reminder_is_kept_by_the_box_per_user(self):
+        anna = self.post("get", {}, user="anna")[1]
+        self.assertFalse(anna["snoozed"])
+        status, body = self.post("snooze", {}, user="anna")
+        self.assertEqual((status, body["snoozed"], body["revision"]), (200, True, 0))
+        self.assertTrue(self.post("get", {}, user="anna")[1]["snoozed"])
+        self.assertFalse(self.post("get", {}, user="bob")[1]["snoozed"])
+        # a snooze is no revision: the save made on revision 0 still goes through
+        status, body = self.post("save", {"base": 0, "profile": full()}, user="anna")
+        self.assertEqual((status, body["revision"]), (200, 1))
+        # it ends after the snooze period
+        self.profiles._clock = lambda: time.time() + (up.NUDGE_SNOOZE_DAYS + 1) * 86400
+        self.post("snooze", {}, user="bob")
+        self.assertTrue(self.post("get", {}, user="bob")[1]["snoozed"])
+        self.profiles._clock = lambda: time.time() + 3 * (up.NUDGE_SNOOZE_DAYS + 1) * 86400
+        self.assertFalse(self.post("get", {}, user="bob")[1]["snoozed"])
 
     def test_conflicts_limits_and_size(self):
         self.post("save", {"base": 0, "profile": full()})

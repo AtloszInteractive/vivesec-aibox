@@ -44,6 +44,7 @@ import {
   adapterCompanyLogo,
   adapterGetUserProfile,
   adapterSaveUserProfile,
+  adapterSnoozeProfileReminder,
   adapterSpeak,
   adapterStatus,
   adapterSubmitJob,
@@ -204,6 +205,8 @@ export type RagCitation = {
   snippet: string;
   /** Recognised (OCR) text and its quality, 0-100. */
   ocrQuality?: number;
+  /** A passage of a secondary source (presentation, summary, guide, description). */
+  sourceKind?: string;
   /** "company-profile": the approved company fields (E32 S7), not a file;
    *  "user-profile": the asking user's own profile (test 8, X19). */
   origin?: string;
@@ -402,6 +405,7 @@ function ragResultFromAdapter(result: AdapterAnswer): RagAskResult {
     snippet: c.snippet,
     ...(c.origin ? { origin: c.origin } : {}),
     ...(typeof c.ocr_quality === "number" ? { ocrQuality: c.ocr_quality } : {}),
+    ...(c.source_kind ? { sourceKind: c.source_kind } : {}),
   }));
   const sources = Array.from(new Set(citations.map((c) => c.label)));
   const answer = result.answer?.trim() ? result.answer : (result.hits[0]?.snippet ?? "");
@@ -1023,6 +1027,11 @@ export function getMyProfile(): Promise<UserProfileState> {
 /** Saves the caller's own profile on the revision it was read at. */
 export function saveMyProfile(profile: UserProfile, base: number): Promise<UserProfileState> {
   return adapterSaveUserProfile(profile, base);
+}
+
+/** "Later" of the profile reminder: the box keeps it quiet for this user for a while. */
+export function snoozeProfileReminder(): Promise<UserProfileState> {
+  return adapterSnoozeProfileReminder();
 }
 
 export async function listDrives(): Promise<DriveList> {
