@@ -793,6 +793,38 @@ TEXT = {
         "{table}: et element, der udløber i perioden, kaldes ikke udløbet ({items})",
         "{table}: ein im Zeitraum ablaufendes Element wird nicht als abgelaufen bezeichnet "
         "({items})"),
+    "control_item_latest": (
+        "{table}: an item with more dated records is judged by its latest record "
+        "(taken from an earlier one: {items})",
+        "{table}: a több dátumozott irattal rendelkező tételt a legutolsó irata alapján "
+        "ítéli meg (korábbi iratból vett dátum: {items})",
+        "{table}: et element med flere daterede dokumenter vurderes efter det seneste "
+        "(taget fra et tidligere: {items})",
+        "{table}: ein Element mit mehreren datierten Unterlagen wird nach der neuesten "
+        "beurteilt (aus einer früheren übernommen: {items})"),
+    "control_compare_verdict": (
+        "{table}: the column \u201c{column}\u201d agrees with the compared values written "
+        "in one form (contradicting rows: {items})",
+        "{table}: a(z) \u201e{column}\u201d oszlop egyezik az egységes formára hozott "
+        "összevetett értékekkel (ellentmondó sorok: {items})",
+        "{table}: kolonnen \u00bb{column}\u00ab stemmer med de sammenlignede værdier skrevet "
+        "ens (modstridende rækker: {items})",
+        "{table}: die Spalte \u201e{column}\u201c stimmt mit den einheitlich geschriebenen "
+        "verglichenen Werten überein (widersprüchliche Zeilen: {items})"),
+    "control_compare_all_differ": (
+        "{table}: a difference marked in every row of the column \u201c{column}\u201d "
+        "({n} rows) is backed by comparable values",
+        "{table}: a(z) \u201e{column}\u201d oszlop minden sorában ({n} sor) jelölt eltérést "
+        "összevethető értékek támasztják alá",
+        "{table}: en forskel markeret i alle rækker i kolonnen \u00bb{column}\u00ab "
+        "({n} rækker) understøttes af sammenlignelige værdier",
+        "{table}: eine in jeder Zeile der Spalte \u201e{column}\u201c ({n} Zeilen) markierte "
+        "Abweichung ist durch vergleichbare Werte belegt"),
+    "control_header_cells": (
+        "{table}: the cells hold values, not a header or a heading ({items})",
+        "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",
+        "{table}: cellerne indeholder værdier, ikke en overskrift ({items})",
+        "{table}: die Zellen enthalten Werte, keine Überschrift ({items})"),
     "control_item_missing": (
         "{table}: every item of the sources' numbered list has its row (missing: {items})",
         "{table}: a források számozott listájának minden tételéhez van sor (hiányzik: "

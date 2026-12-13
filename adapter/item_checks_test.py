@@ -48,6 +48,15 @@ class ValidityTest(StoreCase):
         self.assertFalse(re.search(r"\b[A-Z]{4,}\b", "\n".join(lines)), lines)
         self.assertIn("never quoting this heading or its English words", lines[-1])
 
+    def test_a_renewed_certificate_decides(self):
+        # AJ8 (.64): the earlier of two validities of one item was taken as its expiry
+        texts = [("/d/regi.pdf", "TAN-0630 tanúsítvány, érvényes 2026-10-31-ig"),
+                 ("/d/uj.pdf", "TAN-0630 tanúsítvány, érvényes 2029-10-31-ig"),
+                 ("/d/masik.pdf", "TAN-0577 tanúsítvány, érvényes 2026-10-31-ig")]
+        found = item_checks.validity(self.store, texts, "Mátrix, beadás: 2026-11-25.")
+        self.assertEqual([(item["label"], item["status"]) for item in found["items"]],
+                         [("TAN-0577", "expired")])
+
     def test_a_standard_in_a_document_line_and_the_reference_date_of_the_request(self):
         texts = [("/d/tanusitvany.pdf",
                   "ISO 13485:2016 tanúsítvány, kiállítva 2023-11-01, hatály: 2026. 10. 31.\n"

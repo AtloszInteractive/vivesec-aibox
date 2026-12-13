@@ -339,15 +339,17 @@ def validity(store, texts, request, skip=()):
     items = {}
 
     def take(tokens, until, source, context=()):
-        status = _status(until, start, end)
+        # AJ8: a renewed certificate (a later validity of the same item) decides, so the
+        # item's latest validity is kept, with or without a status
         tokens = sorted({_norm(token) for token in tokens})
-        if status and tokens:
-            key = tuple(tokens)
-            if key not in items or until < items[key]["until"]:
-                items[key] = {"label": ", ".join(tokens), "tokens": tokens, "until": until,
-                              "status": status, "source": source,
-                              "context": sorted({_norm(token) for token in context}
-                                                - set(tokens))}
+        if not tokens:
+            return
+        key = tuple(tokens)
+        if key not in items or until > items[key]["until"]:
+            items[key] = {"label": ", ".join(tokens), "tokens": tokens, "until": until,
+                          "status": _status(until, start, end), "source": source,
+                          "context": sorted({_norm(token) for token in context}
+                                            - set(tokens))}
 
     for name, headers, rows in tables:
         dated = [index for index, header in enumerate(headers)
@@ -380,6 +382,7 @@ def validity(store, texts, request, skip=()):
         found = after or [day for _, day in _dates(line)]
         if len(found) == 1 or after:
             take(_ITEM.findall(line), found[0], path)
+    items = {key: item for key, item in items.items() if item["status"]}
     if not items:
         return None
     ordered = sorted(items.values(), key=lambda item: (item["until"], item["label"]))
