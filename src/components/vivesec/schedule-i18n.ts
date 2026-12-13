@@ -328,6 +328,11 @@ export const SCHEDULE_TEXT: Record<string, Tri> = {
     "Der Arbeitskalender ist auf dieser Box nicht eingerichtet und kann hier nicht geändert werden.",
   ],
   "Decree checked": ["Rendelet ellenőrizve", "Bekendtgørelse kontrolleret", "Verordnung geprüft"],
+  "version in force {range}": [
+    "hatályos változat: {range}",
+    "gældende version: {range}",
+    "geltende Fassung: {range}",
+  ],
   "Decree not published yet": [
     "A rendelet még nem jelent meg",
     "Bekendtgørelsen er ikke udgivet endnu",

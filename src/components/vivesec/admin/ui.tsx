@@ -143,6 +143,8 @@ const ERROR_TEXT: Record<string, string> = {
   checked_recently: "The AI Box checked for updates a moment ago. Try again in a minute.",
   check_unavailable: "No update check can run now.",
   defs_unavailable: "Virus definitions cannot be updated from here on this AI Box.",
+  timezone_unavailable: "The time zone cannot be set from here on this AI Box.",
+  unknown_zone: "The AI Box does not know this time zone.",
   running: "The AI Box is still working on the previous request.",
   online_off: "Downloading definitions is switched off on this AI Box (MATRIX_CLAMAV_ONLINE).",
   downloaded_recently: "The definitions were downloaded less than an hour ago. Try again later.",
@@ -429,10 +431,12 @@ export function Dialog({
     return () => document.removeEventListener("keydown", onKey);
   }, []);
   // On document.body: inside a panel (the task list) the panel's stacking context
-  // would let the drive side panel paint over the dialog.
+  // would let the drive side panel paint over the dialog. Above every overlay that
+  // is itself portalled to the body (the embedded administration is z-[100], the
+  // link dialog z-[120]), or the dialog opens unseen behind it.
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 py-6"
+      className="fixed inset-0 z-[130] flex items-center justify-center bg-black/60 px-4 py-6"
       role="presentation"
     >
       <div

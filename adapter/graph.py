@@ -128,6 +128,9 @@ class Forwarder:
         self.counts = collections.Counter()
         self.dropped = collections.deque(maxlen=RECENT)
         self.last_error = None
+        # `path -> bool`: files that never go to the graph (the box's own
+        # outputs, own_outputs.is_own_output); one sent earlier is dropped.
+        self.exclude = None
         self._thread = None
         if autostart:
             self.start()
@@ -148,6 +151,10 @@ class Forwarder:
     def file(self, path, corpus_id, doc_id, raw):
         """Queue a committed file. False when it is not forwarded (and why is counted)."""
         if not self.client.enabled:
+            return False
+        if self.exclude is not None and self.exclude(path):
+            self.counts["skipped_own_output"] += 1
+            self.drop_tree(path, corpus_id, False)
             return False
         ext = os.path.splitext(path)[1].lower()
         if ext not in GRAPH_EXTS:

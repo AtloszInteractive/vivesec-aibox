@@ -754,6 +754,14 @@ UPPER_PART_DISTANCE = 2
 _GLUED_COMMA = re.compile(r"(?<=[^\W\d_]{2}),(?=[^\W\d_]{2})")
 
 
+# 50/10 (Matrix "készítettSuspicious"): a Hungarian word (lower case, an accented letter,
+# four letters or more) with a capitalised word run on to it takes its space.
+_HU_LOWER = "a-záéíóöőúüű"
+_GLUED_CAPITAL = re.compile(
+    r"(?<![\w./\\@#-])((?=[%s]{4})[%s]*[áéíóöőúüű][%s]*)([A-ZÁÉÍÓÖŐÚÜŰ][%s]{2,})(?![\w-])"
+    % ((_HU_LOWER,) * 4))
+
+
 def _outside(text, pattern, one):
     """`text` with `pattern` replaced by `one` outside fenced code, quotes, inline code,
     links and addresses (_SKIP_SPANS)."""
@@ -844,6 +852,8 @@ def _own_fixes(texts, code, fix, allowed=""):
     if names:
         rules.append(rule(_UPPER_COMPOUND, lambda m: _upper_name(m.group(0), names), True))
     rules.append(rule(_GLUED_COMMA, lambda m: ", "))
+    if code == "hu":
+        rules.append(rule(_GLUED_CAPITAL, lambda m: m.group(1) + " " + m.group(2), True))
     for apply in rules:
         texts = [apply(text) for text in texts]
     return texts, found
@@ -1123,6 +1133,22 @@ def unknown_words(words, lang):
         return set()
     try:
         return set(_rag_spell(code, words, accept=("en",)))
+    except Unavailable:
+        return None
+
+
+def rejected(words, lang):
+    """The words of `words` the dictionary of `lang` rejects, English ones too (a word of
+    another language in a text of `lang`), or None when it cannot tell. Not tied to the
+    guard's mode: it only asks the dictionary."""
+    code = lang_code(lang)
+    words = [word for word in dict.fromkeys(words or ()) if word][:MAX_WORDS]
+    if not code:
+        return None
+    if not words:
+        return set()
+    try:
+        return set(_rag_call(code, words)["unknown"])
     except Unavailable:
         return None
 

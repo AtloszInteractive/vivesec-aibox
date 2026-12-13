@@ -244,8 +244,10 @@ class ChatAnswerPptxSaveTest(TaskHttpCase):
         z = zipfile.ZipFile(io.BytesIO(kept["content"]))
         self.assertIsNone(z.testzip())
         slides = [n for n in z.namelist() if n.endswith(".xml") and n.startswith("ppt/slides/slide")]
-        self.assertEqual(2, len(slides))
+        # the cover is named by the file (50/5, AI6)
+        self.assertEqual(3, len(slides))
         text = "".join(z.read(n).decode("utf-8") for n in slides)
+        self.assertIn("<a:t>answer</a:t>", text)
         self.assertIn("<a:t>C\u00e9lok</a:t>", text)
         for gone in ("\u00cdme a k\u00e9rt", "Audit", "Adatkontroll"):
             self.assertNotIn(gone, text)
@@ -520,6 +522,19 @@ class TaskRunTest(TaskHttpCase):
         restarted = jobstore.JobStore(self.jobs_dir.name, interrupt_cause=channel.interrupt_cause)
         job = restarted.get("u", "/d", "j1")
         self.assertEqual((job["status"], job["error"]), ("interrupted", "box_shutdown"))
+
+    def test_the_status_names_the_shutdown_under_way_without_who_asked(self):
+        import box_power
+        boot = "a1cae9ab-cefd-428a-8947-163eb5088a23"
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.assertIsNone(self.service.status_payload(False, False)["shutdown"])
+        with open(os.path.join(folder.name, "state.json"), "w", encoding="utf-8") as handle:
+            json.dump({"phase": "draining", "boot_id": boot, "action": "reboot", "mode": "wait",
+                       "by": "admin"}, handle)
+        with patch.object(self.service, "POWER", box_power.PowerChannel(folder.name, boot_id=boot)):
+            shutdown = self.service.status_payload(False, False)["shutdown"]
+        self.assertEqual(shutdown, {"phase": "draining", "action": "reboot"})
 
     def test_a_running_task_stops_after_its_model_call(self):
         self.model.hold = threading.Event()
@@ -826,7 +841,9 @@ class TaskSaveTest(TaskHttpCase):
         status, docx = self.task("save", job_id, format="docx")
         self.assertEqual(status, 200, docx)
         self.assertTrue(docx["transferred"])
-        self.assertRegex(docx["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d\d-\d\d "
+        # AH9: the reply names the drive the result went to (the server decides)
+        self.assertEqual((docx["drive"], docx["drive_name"]), (ROOM, ROOM.rsplit("/", 1)[-1]))
+        self.assertRegex(docx["path"], r"^%s/agent_outputs/anna/\d{4}-\d\d-\d\d \d\d-\d\d "
                                        r"Koltseg csoportonkent\.docx$" % ROOM)
         status, again = self.task("save", job_id, format="docx")
         self.assertTrue(again["path"].endswith("Koltseg csoportonkent (2).docx"), again)
@@ -837,8 +854,9 @@ class TaskSaveTest(TaskHttpCase):
             data = self.store.read_bytes(saved["path"])
             zipfile.ZipFile(io.BytesIO(data)).testzip()
             self.assertEqual(saved["upload"]["status"], "queued")
-        self.assertEqual(self.store.record(docx["upload"]["id"])["status"], "indexed")
-        self.assertIn(docx["path"], self.rag.paths("/index/upsert/file/check"))
+        # AH6: a standalone box keeps its own outputs out of the search.
+        self.assertEqual(self.store.record(docx["upload"]["id"])["status"], "stored")
+        self.assertNotIn(docx["path"], self.rag.paths("/index/upsert/file/check"))
         self.assertEqual([(e["path"], e["job"], e["transferred"], e["sha256"])
                           for e in self.saved_events()],
                          [(docx["path"], job_id, True, docx["sha256"]),
@@ -1029,7 +1047,7 @@ class TaskSampleTest(TaskHttpCase):
         status, saved = self.task("save", job_id, utc_offset=60)
         self.assertEqual(status, 200, saved)
         self.assertEqual(saved["output"], "template")
-        self.assertRegex(saved["path"], r"^%s/agent_outputs/\d{4}-\d\d-\d\d \d\d-\d\d "
+        self.assertRegex(saved["path"], r"^%s/agent_outputs/anna/\d{4}-\d\d-\d\d \d\d-\d\d "
                                         r"Heti jelentés\.xlsx$" % ROOM)
         self.worker.drain()
         score = self.score(self.store.read_bytes(saved["path"]))

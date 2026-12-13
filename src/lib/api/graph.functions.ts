@@ -701,6 +701,9 @@ export const SOURCE_ROLES = [
   "phone",
   "email",
   "address",
+  "vehicle",
+  "bank_account",
+  "other_identifier",
   "start_date",
   "end_date",
   "relation_label",
@@ -716,9 +719,11 @@ export type GraphDraftColumn = {
   role: GraphSourceRole;
   /** person: its role (a person subtype of the profile). */
   subtype: string;
-  /** Properties, phone, e-mail, address: the person column they belong to. */
+  /** Properties, phone, e-mail, address: the person column they belong to. A
+   *  vehicle, bank account or other identifier without one is linked to every
+   *  person of the row. */
   of: string;
-  /** phone, e-mail, address: the relation linking the person to it. */
+  /** phone, e-mail, address, identifiers: the relation linking the person to it. */
   relation?: string;
   kind: "empty" | "date" | "number" | "email" | "phone" | "text";
   source: "model" | "rule";

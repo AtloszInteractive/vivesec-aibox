@@ -453,6 +453,75 @@ class LayoutLibraryTest(unittest.TestCase):
         plain = pptx_master.Template(ooxml_guard.check(sample(), "pptx", name="s.potx"))
         self.assertEqual((plain.section, plain.two, plain.compare), (None, None, None))
 
+    @staticmethod
+    def content_layouts(two=False):
+        """AH2: a master like the customer's sample deck: besides the usual ones a layout of
+        two text columns (numCol), a chart beside its highlights and three cards, all
+        of the type "obj" (and, `two`, a "Two Content" one)."""
+        title = ("title", None, 502920, 300000, 11186160, 900000)
+        layouts = template_set.LAYOUTS + (
+            ("slideLayout4.xml", "obj", "K\u00e9thas\u00e1bos sz\u00f6veg", (
+                title, ("body", 1, 502920, 1500000, 11186160, 4500000))),
+            ("slideLayout5.xml", "obj", "Diagram \u00e9s kiemel\u00e9sek", (
+                title, ("chart", 1, 502920, 1500000, 6935419, 4500000),
+                ("body", 2, 7818339, 1680000, 3690741, 4150000))),
+            ("slideLayout6.xml", "obj", "H\u00e1rom k\u00e1rtya", (
+                title, ("body", 1, 722920, 2500000, 3115387, 3250000),
+                ("body", 2, 4538307, 2500000, 3115387, 3250000),
+                ("body", 3, 8353694, 2500000, 3115387, 3250000)))) + ((
+                    ("slideLayout7.xml", "twoObj", "K\u00e9t tartalom", (
+                        title, ("obj", 1, 502920, 1500000, 5443080, 4500000),
+                        ("obj", 2, 6246000, 1500000, 5443080, 4500000))),) if two else ())
+        parts = unzip(template_set.pptx([], "Northern Light", template=True, layouts=layouts))
+        name = "ppt/slideLayouts/slideLayout4.xml"
+        parts[name] = re.sub(rb'(idx="1"/>.*?)<a:bodyPr/>', rb'\1<a:bodyPr numCol="2"/>',
+                             parts[name], count=1, flags=re.S)
+        return zipped(parts)
+
+    def test_the_content_picks_the_masters_layout_of_its_kind(self):
+        raw = self.content_layouts()
+        template = pptx_master.Template(ooxml_guard.check(raw, "pptx", name="c.potx"))
+        self.assertEqual(template.content.name, "C\u00edm \u00e9s tartalom")
+        self.assertEqual(template.text_columns.name, "K\u00e9thas\u00e1bos sz\u00f6veg")
+        self.assertEqual(template.chart_layout.name, "Diagram \u00e9s kiemel\u00e9sek")
+        self.assertEqual(template.cards[0].name, "H\u00e1rom k\u00e1rtya")
+        chart = DECK[3]["chart"]
+        deck = [{"title": "Levels", "bullets": ["Red: partner only", "Yellow: lead lawyer",
+                                                "Green: any lawyer"]},
+                {"title": "Steps", "bullets": ["First", "Second", "Third", "Fourth", "Fifth"]},
+                {"title": "Trend", "bullets": ["Q4 is the highest"], "chart": chart},
+                {"title": "Prose", "bullets": ["One sentence.", "Another one.", "A third."]},
+                {"title": "Regions", "table": DECK[2]["table"]}]
+        out = unzip(build(deck, raw=raw))
+        names = [re.search(rb"slideLayout\d+", out["ppt/slides/_rels/slide%d.xml.rels" % n])
+                 .group(0) for n in range(1, 6)]
+        self.assertEqual(names, [b"slideLayout6", b"slideLayout4", b"slideLayout5",
+                                 b"slideLayout2", b"slideLayout3"])
+        cards = out["ppt/slides/slide1.xml"].decode("utf-8")
+        for idx in (1, 2, 3):
+            self.assertIn('<p:ph type="body" idx="%d"/>' % idx, cards)
+        self.assertIn('b="1" dirty="0"/><a:t>Red</a:t>', cards)
+        self.assertIn("<a:t>Partner only</a:t>", cards)
+        trend = out["ppt/slides/slide3.xml"].decode("utf-8")
+        self.assertIn('<p:ph type="body" idx="2"/>', trend)
+        self.assertIn('<a:off x="502920" y="1500000"/><a:ext cx="6935419" cy="4500000"/>', trend)
+        # a slide that needs a chart layout stays out on a master without one
+        needs = dict(deck[2], needs="chart_layout")
+        self.assertEqual(len([n for n in unzip(build([needs, deck[0]], raw=raw))
+                              if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]), 2)
+        plain = unzip(build([needs, deck[0], deck[1]]))
+        self.assertEqual(len([n for n in plain if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]),
+                         2)
+        self.assertTrue(all(b"slideLayout2" in plain["ppt/slides/_rels/slide%d.xml.rels" % n]
+                            for n in (1, 2)))
+        # with a "Two Content" layout a short list is its two halves side by side
+        both = unzip(build([deck[1]], raw=self.content_layouts(two=True)))
+        self.assertIn(b"slideLayout7", both["ppt/slides/_rels/slide1.xml.rels"])
+        xml = both["ppt/slides/slide1.xml"].decode("utf-8")
+        self.assertLess(xml.index('idx="1"'), xml.index(">Third<"))
+        self.assertLess(xml.index('idx="2"'), xml.index(">Fourth<"))
+        self.assertLess(xml.index(">Third<"), xml.index('idx="2"'))
+
 
 def long_table(rows, columns=3, text="Summary"):
     return {"title": text, "bullets": ["Two lines of text", "above the table"],

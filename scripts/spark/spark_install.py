@@ -144,7 +144,7 @@ VAULT_UNIT = "aibox-vault.service"
 VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", WEB_UNIT,
                     "vivesec-matrix-pki-sync.service", "vivesec-matrix-updater-check.service",
                     "vivesec-matrix-updater-request.service", "vivesec-matrix-clamav-defs.service",
-                    "vivesec-matrix-power-request.service", "vivesec-matrix-power-status.service",
+                    "vivesec-matrix-timezone.service", "vivesec-matrix-power-request.service", "vivesec-matrix-power-status.service",
                     "vivesec-matrix-power-boot.service", "vivesec-matrix-power-watch.service")
 # Their timers and path unit only start those services, so they need no drop-in, and must not get
 # one: timers.target and paths.target come before basic.target, every service (aibox-vault too)
@@ -153,11 +153,12 @@ VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.servi
 # Dokumentum AI's containers then die uncleanly). They are only stopped while the data moves.
 VAULT_TRIGGERS = ("vivesec-matrix-pki-sync.timer", "vivesec-matrix-updater-check.timer",
                   "vivesec-matrix-updater-request.path", "vivesec-matrix-clamav-defs.path",
-                  "vivesec-matrix-power-status.timer", "vivesec-matrix-power-request.path")
+                  "vivesec-matrix-timezone.path", "vivesec-matrix-power-status.timer",
+                  "vivesec-matrix-power-request.path")
 # A path unit started at boot, before the volume opened, watches the folder below the mount point
 # and never sees the requests written on the volume: vault.py restarts it once mounted.
 VAULT_REARM = ("vivesec-matrix-updater-request.path", "vivesec-matrix-clamav-defs.path",
-               "vivesec-matrix-power-request.path")
+               "vivesec-matrix-power-request.path", "vivesec-matrix-timezone.path")
 VAULT_DROPIN = "vivesec-matrix-vault.conf"
 PARTNER_PKI = Path("/run/vivetech-vivesec-adapter/pki")
 PARTNER_ADAPTER_UNIT = "vivetech-vivesec-adapter.service"
@@ -232,6 +233,8 @@ DEFAULTS = {
     "MATRIX_CLAMAV_ONLINE": "on",
     "MATRIX_DECK_RENDER": "on",
     "MATRIX_DECK_RENDER_PORT": "8086",
+    # IANA zone of the box ("Europe/Berlin"). Empty: the host's zone stays (no guess; UTC is warned about).
+    "MATRIX_TIMEZONE": "",
     "MATRIX_GATEWAY_PORT": "18476",
     "MATRIX_TUNNEL_PORT": "7476",
     "MATRIX_TUNNEL_PKI": "off",
@@ -600,6 +603,11 @@ def settings(conf_text="", env=None, read_instance=None):
     values.update(ports)
     if not values["MATRIX_NUM_CTX"].isdigit():
         raise InstallError("MATRIX_NUM_CTX must be a number")
+    # No fallback to UTC for a typo: a wrong zone would run every schedule at the wrong hour.
+    values["MATRIX_TIMEZONE"] = values["MATRIX_TIMEZONE"].strip()
+    if values["MATRIX_TIMEZONE"] and not zone_known(values["MATRIX_TIMEZONE"]):
+        raise InstallError("MATRIX_TIMEZONE must be an IANA time zone name such as Europe/Berlin "
+                           "(timedatectl list-timezones), not %r" % values["MATRIX_TIMEZONE"])
     # The GPU gate has no safe fallback: a wrong limit stops the installation (P5).
     for key, low in (("MATRIX_GPU_GATE_GRACE", 0), ("MATRIX_GPU_GATE_MAX_WAIT", 1)):
         raw = str(values[key]).strip()
@@ -1971,21 +1979,71 @@ def is_workspace(instance):
 
 
 _ZONE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,2}$")
+ZONEINFO = Path("/usr/share/zoneinfo")
+
+
+def zone_known(name, zoneinfo=None):
+    """Is `name` an IANA zone name this machine knows? Where there is no zone database (a build
+    machine) only the form is checked; the Spark checks it against /usr/share/zoneinfo."""
+    zoneinfo = zoneinfo or ZONEINFO
+    if len(name) > 64 or not _ZONE_NAME.match(name):
+        return False
+    return not zoneinfo.is_dir() or (zoneinfo / name).is_file()
+
+
+def box_timezone(conf, etc=Path("/etc")):
+    """The zone the containers (TZ) and the host run in: MATRIX_TIMEZONE, else the host's own."""
+    return conf.get("MATRIX_TIMEZONE") or host_timezone(etc)
+
+
+UTC_ZONES = frozenset(("UTC", "Etc/UTC", "UCT", "Etc/UCT", "Zulu", "Etc/Zulu", "Universal", "Etc/Universal"))
+
+
+def timezone_warnings(conf, instances, host=None, container_zone=None):
+    """What the verify phase says about the box's time zone (never a failure: a box may be
+    meant for UTC). `host`: the host's zone (None: not known); `container_zone(instance)`: the TZ of
+    the instance's adapter container (None: unset)."""
+    asked = conf.get("MATRIX_TIMEZONE")
+    warnings = []
+    if asked and host and host != asked:
+        warnings.append("the host runs in %s but MATRIX_TIMEZONE=%s (rerun the core phase)" % (host, asked))
+    shown = host or asked
+    if shown in UTC_ZONES and not asked:
+        warnings.append("the box runs in UTC: schedules, case numbers and document stamps follow UTC, not "
+                        "the customer's clock; set MATRIX_TIMEZONE=<Area/City> in matrix.conf and rerun "
+                        "--only core")
+    for instance in instances:
+        zone = container_zone(instance) if container_zone else None
+        if host and (zone or "UTC") != host and not ({zone or "UTC", host} <= UTC_ZONES):
+            warnings.append("%s runs in %s but the host in %s (rerun --only core)"
+                            % (container_name(instance, "adapter"), zone or "UTC", host))
+    return warnings
+
+
+def phase_timezone(conf):
+    """MATRIX_TIMEZONE on the host as well, so a shell on the box and the containers read the
+    same clock. Empty: the host is left as it is."""
+    zone = conf.get("MATRIX_TIMEZONE")
+    if not zone or host_timezone() == zone:
+        return
+    run("timedatectl", "set-timezone", zone)
+    log("TIMEZONE_SET host %s" % zone)
 
 
 def host_timezone(etc=Path("/etc")):
     """The host's IANA time zone ('Europe/Budapest'), or None. A container runs in UTC without
     TZ, and the adapter names the files it saves by its local time (a result saved at 00:16 must
-    not say 23:16 of the day before)."""
+    not say 23:16 of the day before). /etc/localtime first: timedatectl set-timezone moves that link but
+    leaves an old /etc/timezone behind."""
     names = []
-    try:
-        names.append((etc / "timezone").read_text(encoding="utf-8").strip())
-    except (OSError, UnicodeDecodeError):
-        pass
     target = os.path.realpath(str(etc / "localtime")).replace(os.sep, "/")
     if "/zoneinfo/" in target:
         name = target.split("/zoneinfo/", 1)[1]
         names.append(name.split("/", 1)[1] if name.startswith(("posix/", "right/")) else name)
+    try:
+        names.append((etc / "timezone").read_text(encoding="utf-8").strip())
+    except (OSError, UnicodeDecodeError):
+        pass
     for name in names:
         if len(name) <= 64 and _ZONE_NAME.match(name):
             return name
@@ -2036,9 +2094,9 @@ def adapter_args(conf, rag_key, instance=None):
         env["ADAPTER_MAX_CONTEXT_TOKENS"] = profile["max_context_tokens"]
     if profile["spellcheck"]:
         env["ADAPTER_SPELLCHECK"] = profile["spellcheck"]
-    zone = host_timezone()
+    zone = box_timezone(conf)
     if zone:
-        # Saved file names and the office agent's result names carry the host's local time.
+        # Schedules, work calendar, case numbers and document stamps run in the box's zone.
         env["TZ"] = zone
     if instance["id"] != MAIN:
         # Its own update folder in its own data folder (/data/updates); the updater watches every
@@ -2352,6 +2410,7 @@ def phase_core(conf):
             raise InstallError("the sign-in service does not serve %s yet: run the auth phase first (--only auth)"
                                % ", ".join(missing or extra))
     prepare_company(conf)
+    phase_timezone(conf)
     for instance in selected_instances(conf):
         root = instance_root(instance)
         if not (root / "secrets" / "rag-api-key").is_file():
@@ -2383,6 +2442,9 @@ def phase_core(conf):
         log("CORE_OK %srag=:%d adapter=:%d ui=127.0.0.1:%d%s" % (
             "" if instance["id"] == MAIN else "instance %s " % instance["id"], instance["MATRIX_RAG_PORT"],
             instance["MATRIX_ADAPTER_PORT"], instance["MATRIX_UI_PORT"], paired))
+    if (UNIT_DIR / TIMEZONE_PATH).is_file():
+        # MATRIX_TIMEZONE may have changed by hand: the pages show the zone the containers now run in.
+        publish_timezone()
 
 
 def prepare_company(conf):
@@ -3484,6 +3546,8 @@ def watch_instance_updates(conf):
         texts["vivesec-matrix-updater-request.path"] = updater_units(conf)["vivesec-matrix-updater-request.path"]
     if (UNIT_DIR / CLAMAV_DEFS_PATH).is_file():
         texts[CLAMAV_DEFS_PATH] = clamav_defs_units(conf)[CLAMAV_DEFS_PATH]
+    if (UNIT_DIR / TIMEZONE_PATH).is_file():
+        texts[TIMEZONE_PATH] = timezone_units(conf)[TIMEZONE_PATH]
     if not texts:
         return
     for share in updater_shares(conf):
@@ -3493,6 +3557,8 @@ def watch_instance_updates(conf):
     run("systemctl", "daemon-reload")
     for name in texts:
         run("systemctl", "restart", name)
+    if TIMEZONE_PATH in texts:
+        publish_timezone()
     log("UPDATER_WATCH %s" % " ".join(share.as_posix() for share in updater_shares(conf)))
 
 
@@ -3540,10 +3606,60 @@ def install_clamav_defs(conf):
     log("CLAMAV_DEFS_OK online=%s" % conf["MATRIX_CLAMAV_ONLINE"])
 
 
+TIMEZONE_PATH = "vivesec-matrix-timezone.path"
+TIMEZONE_TOOL = "matrix_updater/box_timezone.py"
+
+
+def timezone_units(conf):
+    """AI26: the box's time zone on an administrator's request (any instance's page),
+    matrix_updater/box_timezone.py as root: matrix.conf MATRIX_TIMEZONE, then this kit's core phase.
+    Set up whether or not MATRIX_UPDATE is on."""
+    command = "/usr/bin/python3 -S -B %s/src/%s" % (INSTALLED_KIT.as_posix(), TIMEZONE_TOOL)
+    return {
+        "vivesec-matrix-timezone.service": """[Unit]
+Description=Matrix AI time zone of the box on an administrator's request
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=%s request
+# The core phase twice (the new zone, and back when it failed).
+TimeoutStartSec=2h
+""" % command,
+        TIMEZONE_PATH: """[Unit]
+Description=Matrix AI time zone requests from the administration pages
+
+[Path]
+%sMakeDirectory=yes
+DirectoryMode=0755
+
+[Install]
+WantedBy=multi-user.target
+""" % "".join("PathExists=%s/timezone-request.json\n" % share.as_posix() for share in updater_shares(conf)),
+    }
+
+
+def publish_timezone():
+    """Every page learns the box's zone and whether an administrator confirmed it."""
+    run(sys.executable, "-S", "-B", str(SRC / TIMEZONE_TOOL), "publish", check=False)
+
+
+def install_timezone(conf):
+    for name, text in timezone_units(conf).items():
+        write_file(UNIT_DIR / name, text)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", TIMEZONE_PATH)
+    run("systemctl", "restart", TIMEZONE_PATH)
+    publish_timezone()
+    log("TIMEZONE_REQUESTS_OK (the administration pages may set the box's zone)")
+
+
 def phase_updater(conf):
     for share in updater_shares(conf):
         prepare_update_share(share)
     install_clamav_defs(conf)
+    install_timezone(conf)
     if conf["MATRIX_UPDATE"] == "off":
         for unit in UPDATER_UNITS:
             run("systemctl", "disable", "--now", unit, check=False)
@@ -3731,6 +3847,10 @@ def phase_verify(conf):
         log("%s %s%s" % ("PASS" if ok else "FAIL", name, (" (%s)" % detail) if detail else ""))
 
     selected = selected_instances(conf)
+    for warning in timezone_warnings(
+            conf, selected, host_timezone(),
+            lambda instance: container_env(container_name(instance, "adapter"), "TZ")):
+        log("WARNING time zone: " + warning)
     if conf["MATRIX_PARTNER"] == "absent":
         left = partner_units_left()
         check("no Dokumentum AI unit runs or starts at boot (MATRIX_PARTNER=absent)", not left, ", ".join(left))
@@ -3853,6 +3973,8 @@ def phase_verify(conf):
     verify_firewall(conf, check)
     if (UNIT_DIR / CLAMAV_DEFS_PATH).is_file():
         check("%s active" % CLAMAV_DEFS_PATH, unit_active(CLAMAV_DEFS_PATH))
+    if (UNIT_DIR / TIMEZONE_PATH).is_file():
+        check("%s active" % TIMEZONE_PATH, unit_active(TIMEZONE_PATH))
     if conf["MATRIX_UPDATE"] == "on":
         for unit in UPDATER_UNITS:
             check("%s active" % unit, unit_active(unit))
@@ -3926,6 +4048,8 @@ def status(conf):
         conf["MATRIX_GPU_GATE_MAX_BACKGROUND"], conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"],
         conf["MATRIX_HEAVY_WORKERS"]))
     print("dokumentum ai: %s" % conf["MATRIX_PARTNER"])
+    print("time zone: %s (MATRIX_TIMEZONE=%s, host %s)" % (
+        box_timezone(conf) or "UTC", conf.get("MATRIX_TIMEZONE") or "-", host_timezone() or "?"))
     for instance in all_instances(conf):
         paired = ""
         if instance["integration"] == PAIRED:

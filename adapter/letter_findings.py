@@ -298,13 +298,41 @@ def _windows(text):
     return [" ".join(sentences[i:i + 2]) for i in range(len(sentences) - 1)]
 
 
+MIN_SUBJECT_FINDINGS = 3
+
+
+def subject_keys(findings):
+    """48/7 (AH5): the identifiers the findings share (folded): one the model gave to most
+    of them, e.g. the number of the contract all the findings are about, names the subject
+    of the letter, not where a finding is stated. A key is shared when at least 3
+    findings, and more than half of them, hold it."""
+    counts = {}
+    for finding in findings:
+        for key in {fold(key) for key in finding["keys"]}:
+            counts[key] = counts.get(key, 0) + 1
+    return {key for key, count in counts.items()
+            if count >= MIN_SUBJECT_FINDINGS and count * 2 > len(findings)}
+
+
 def missing(findings, sections):
     """The findings the letter's sections ({"text"}) do not state: one whose identifiers
-    no sentence of the letter, with the one after it, writes all."""
+    no sentence of the letter, with the one after it, writes all. The identifiers the
+    findings share (subject_keys) need only be written somewhere in the letter, and a
+    finding is never held to them alone."""
     text = "\n".join(str(section.get("text") or "") for section in sections or ())
     windows = _windows(text)
-    return [finding for finding in findings if finding["keys"] and
-            not any(covered(finding, window) for window in windows)]
+    subject = subject_keys(findings)
+    folded = fold(text)
+    subject = {key for key in subject if _written(key, folded)}
+    out = []
+    for finding in findings:
+        if not finding["keys"]:
+            continue
+        own = [key for key in finding["keys"] if fold(key) not in subject]
+        probe = dict(finding, keys=own) if own else finding
+        if not any(covered(probe, window) for window in windows):
+            out.append(finding)
+    return out
 
 
 def ask_again(findings):

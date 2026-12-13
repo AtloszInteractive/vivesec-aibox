@@ -146,8 +146,13 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
                                               under way and the last one; the caller's instance jobs)
     POST /api/v1/ui/admin/power/request       {action: poweroff|reboot, mode: wait|now}, while
                                               draining {action: cancel|now}  (202; the host acts)
+    GET|POST /api/v1/ui/admin/timezone        (AI26 box_timezone.py: the machine's zone, whether an
+                                              administrator confirmed it, the zones the host accepts)
+    POST /api/v1/ui/admin/timezone/set        {zone}  (confirm or change it; 202, the host recreates
+                                              every instance's containers when it changes)
     POST /api/v1/ui/profile/get               (F1 user_profile.py: the caller's own profile)
     POST /api/v1/ui/profile/save              {profile, base}  (409 profile_changed)
+    POST /api/v1/ui/profile/snooze            {}  (the "Later" of the profile reminder, kept 14 days)
 The VVS-Drive header is urlsafe base64 of the UTF-8 drive path (corpus.py).
 The status response carries ui-ready / fs-ready / features so the ViVeSecBox
 knows when it may forward user queries (ui-ready) and start sync (fs-ready).
@@ -222,6 +227,7 @@ import aggregate  # noqa: E402
 import analysis_checkpoint  # noqa: E402
 import asked_amounts  # noqa: E402
 import authlink  # noqa: E402
+import box_timezone  # noqa: E402
 import build_info  # noqa: E402
 import clamd  # noqa: E402
 import clamav_defs  # noqa: E402
@@ -270,6 +276,8 @@ import office_inventory  # noqa: E402
 import office_task  # noqa: E402
 import office_suggest  # noqa: E402
 import orchestrator  # noqa: E402
+import own_outputs  # noqa: E402
+import people  # noqa: E402
 import company_extract  # noqa: E402
 import client_log  # noqa: E402
 import company_logo  # noqa: E402
@@ -642,10 +650,24 @@ def _actor_label(caller):
     account = _vvs_account(caller)
     name = str((account or {}).get("display_name") or getattr(caller, "name", "") or "").strip()
     if name:
+        PEOPLE.remember(caller.user, name)
         return name[:120]
     user = str(caller.user or "")
     return user[len(identity.LOCAL_USER_PREFIX):] if user.startswith(identity.LOCAL_USER_PREFIX) \
         else user
+
+
+def _named_events(events):
+    """AI13: the event log shows people by name: the actor and the owner an entry names,
+    read-time, so older entries (written with the id) and a renamed person follow."""
+    out = []
+    for entry in events:
+        entry = dict(entry)
+        for key in ("user", "owner"):
+            if isinstance(entry.get(key), str):
+                entry[key] = PEOPLE.display(entry[key])
+        out.append(entry)
+    return out
 
 
 def _linked_rooms(caller):
@@ -1017,6 +1039,8 @@ def _graph_absent(known, req_scope, visible, prefix=""):
         if prefix and not _under_path(path, prefix):
             continue
         if os.path.splitext(path)[1].lower() not in graph.GRAPH_EXTS:
+            continue
+        if _own_output(path):
             continue
         size = item.get("size")
         if size is not None and (size <= 0 or size > GRAPH_FORWARD.max_file_bytes):
@@ -1509,6 +1533,8 @@ WATCHES = watch.WatchStore.from_env()
 FILES = filestore.FileStore(
     (os.environ.get("ADAPTER_FILES_DIR", "/data/generated") or "").strip() or None)
 WSFS = wsfs.FsChannelHub()
+# AI13: the readable name of a user id, and the folder name of a user's outputs.
+PEOPLE = people.People.from_env()
 
 # Answer-rating capture (customer pilot testing): POST /api/v1/ui/feedback
 # appends the rating joined with the server-side answer trace to JSONL under
@@ -1603,6 +1629,14 @@ def _index_content(path, data, size, mtime):
     """The sync's file/check and content steps for bytes the box holds or has
     fetched, then the graph; the same path a ViVeSecBox sync takes."""
     corpus_id = corpus.corpus_id_of_path(path)
+    if _own_output(path) and not _own_outputs_indexed():
+        # AH6: listed and readable as before, but neither searched nor in the
+        # graph; a copy indexed before is dropped from both.
+        rag_post_json("/index/drop/tree", {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                                           "path": path, "keep_exact": False})
+        MIRROR.upsert(path, file=True, mtime=mtime, size=size)
+        GRAPH_FORWARD.drop_tree(path, corpus_id, False)
+        return {"status": drivestore.STORED, "reason": OWN_OUTPUT_REASON}
     head = base64.b64encode(data[:256]).decode("ascii")
     flat = _flat_acl(path)
     res = rag_post_json("/index/upsert/file/check",
@@ -1845,10 +1879,16 @@ def _acl_resync_now():
 
 
 def _upload_view(record):
-    """What the uploader sees of one upload record."""
-    return {key: record.get(key) for key in (
+    """What the uploader sees of one upload record. A record of an own output
+    that an earlier version indexed (its status is kept on disk) reads as
+    stored, not a source: the start-up sweep has dropped it from the index."""
+    view = {key: record.get(key) for key in (
         "id", "path", "size", "sha256", "status", "scan", "signature", "reason",
         "chunks", "created", "updated")}
+    if (view["status"] in (drivestore.INDEXED, drivestore.INDEX_PENDING, drivestore.INDEXING)
+            and not _own_outputs_indexed() and _own_output(view["path"] or "")):
+        view.update(status=drivestore.STORED, reason=OWN_OUTPUT_REASON, chunks=None)
+    return view
 
 
 def _content_disposition(disposition, name):
@@ -1896,6 +1936,15 @@ WARMUP = model_warmup.Warmup(llm.OLLAMA_URL, llm.GEN_MODEL, llm.NUM_CTX,
 # E10a: the parts of a whole-document analysis read so far, so that one that
 # stopped before its end continues where it stopped.
 ANALYSIS_CHECKPOINTS = analysis_checkpoint.CheckpointStore.from_env()
+
+
+def shutdown_block():
+    """The shutdown or restart under way (E70), as the UI's header and refusals
+    need it: {phase, action}, or None. Nothing about who asked for it."""
+    if not POWER.draining():
+        return None
+    state = POWER.state()
+    return {"phase": state["phase"], "action": state["action"]}
 
 
 def status_payload(trusted=True, presence=True):
@@ -1956,6 +2005,7 @@ def status_payload(trusted=True, presence=True):
             "identity": identity_settings(),
             "version": version_block(rag_build),
             "paired": PROVISIONER.is_initialized(),
+            "shutdown": shutdown_block(),
             "acl": ACL.settings(),
             **({"mirror": MIRROR.stats(), "index": index} if trusted else {})}
 
@@ -3630,18 +3680,22 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                 conf["band"] = confidence.AMBER
             conf["degraded"] = list(conf.get("degraded") or []) + ["negative_claim"]
     _, citations = llm.build_context(contexts)
+    # 51/2 (AI21): a marker of the box's own note (the full review's coverage, a graph
+    # note) has no source to show: "[#11]" stood alone under the answer
+    valid_refs = office_grounding.sourced_refs(citations)
+    if answer:
+        answer = office_grounding.drop_markers(
+            office_grounding.hash_markers(answer, len(citations)), valid_refs)
     if gen_profile == "hybrid" and answer:
-        valid_refs = {str(citation["ref"]) for citation in citations}
-        answer = office_grounding.bare_citations(re.sub(
-            r"[ \t]*\[#(\d+)\]", lambda match: match.group(0)
-            if match.group(1) in valid_refs else "", answer))
+        answer = office_grounding.bare_citations(answer)
         used_refs = set(re.findall(r"\[#(\d+)\]", answer))
         if withheld_text and answer == withheld_text:
             used_refs = withheld_refs & valid_refs
         if used_refs:
             used_refs |= set(office_grounding.figure_refs(
                 answer, [context.get("text") for context in contexts or []], used_refs))
-        citations = [citation for citation in citations if str(citation["ref"]) in used_refs]
+        citations = [citation for citation in citations
+                     if str(citation["ref"]) in used_refs & valid_refs]
     # Only completed exchanges go into the conversation memory (an empty answer
     # from a disabled/unreachable model is not a turn worth remembering). The
     # history stays footer-free so audit blocks never leak into later prompts.
@@ -4036,7 +4090,8 @@ def _doc_questions_docs(drive):
     metas = [m for m in MIRROR.find(drive, "", files_only=True, limit=5000,
                                     visible=lambda p: _open_to_drive(p, cache))
              if not workpack.is_hidden(m.get("path") or "")
-             and not source_exclude.is_excluded(m.get("path") or "")]
+             and not source_exclude.is_excluded(m.get("path") or "")
+             and not _own_output(m.get("path") or "")]
     metas.sort(key=lambda m: (-(m.get("mtime") or 0), m.get("path") or ""))
     baseline = ACL.access_for(None, None, None)
     corpus_id = corpus.corpus_id_of_path(drive)
@@ -4093,7 +4148,8 @@ def _doc_questions_worker(drive, cancel_event=None):
             DOC_QUESTIONS.put(drive, [], "empty")
             return
         system, user = doc_questions.prompt(docs, titles, _doc_questions_vocabulary())
-        questions = doc_questions.parse(DOC_QUESTIONS_MODEL(system, user), docs)
+        questions = doc_questions.parse(DOC_QUESTIONS_MODEL(system, user), docs,
+                                        spelling.rejected)
         DOC_QUESTIONS.put(drive, questions, "ok" if questions else "empty")
         sys.stderr.write("[adapter] doc questions: %d for a drive from %d documents\n"
                          % (len(questions), len(docs)))
@@ -4253,6 +4309,65 @@ def _summary_worker(job_id, user, drive, cancel_event=None):
 # (one task at a time). Each model call waits for the heavy slot and holds it only
 # for that call (office_task.SlotModel). Workspace mode only, off by default.
 OFFICE_TASK = office_task.settings()
+# AH6 (own_outputs.py): the box's own outputs are never a source. The graph never
+# gets one; a standalone box (Matrix) keeps them out of the RAG too and saves each
+# user's into a folder only they and the administrators read. A paired box (Office)
+# still indexes them: a user may name or select one (R-M8), every other retrieval
+# leaves them out (workpack.not_a_source).
+OWN_OUTPUT_REASON = "own_output"
+
+
+def _own_outputs_private():
+    return INTEGRATION == integration.MODE_STANDALONE
+
+
+def _own_outputs_indexed():
+    return not _own_outputs_private()
+
+
+def _own_output(path):
+    return own_outputs.is_own_output(path, OFFICE_TASK["result_folder"])
+
+
+GRAPH_FORWARD.exclude = _own_output
+ACL.private_rule = own_outputs.private_rule(OFFICE_TASK["result_folder"],
+                                            holds=lambda root: _own_outputs_private(),
+                                            assigned=PEOPLE.owner_of_folder)
+OWN_OUTPUTS_RETRY = 30.0
+
+
+def _own_outputs_sweep():
+    """AH6, once at start-up: the box's own outputs the index knows are dropped
+    from the graph and, where they are not indexed (standalone), from the RAG --
+    those an earlier version sent there. Only the index entries go: the files
+    stay on the disk, in the listing and in the mirror. The number of paths."""
+    paths = sorted({corpus.norm(item.get("path") or "") for item in MIRROR.files()
+                    if item.get("path") and _own_output(item["path"])})
+    for path in paths:
+        try:
+            corpus_id = corpus.corpus_id_of_path(path)
+        except ValueError:
+            continue
+        GRAPH_FORWARD.drop_tree(path, corpus_id, False)
+        if not _own_outputs_indexed():
+            rag_post_json("/index/drop/tree", {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
+                                               "path": path, "keep_exact": False})
+    return len(paths)
+
+
+def _own_outputs_loop(sleep=time.sleep):
+    """Retry the sweep until the RAG is reachable."""
+    while True:
+        if not (STORAGE.is_locked() or _PRESENCE_LOST[0]):
+            try:
+                count = _own_outputs_sweep()
+                if count:
+                    sys.stderr.write("[adapter] own outputs: %d kept out of the %s\n" % (
+                        count, "graph" if _own_outputs_indexed() else "index and the graph"))
+                return count
+            except Exception as e:  # noqa: BLE001
+                sys.stderr.write("[adapter] own outputs sweep failed: %s\n" % e)
+        sleep(OWN_OUTPUTS_RETRY)
 # E32: the filling of a task's sample (ADAPTER_TEMPLATE_FILL, ADAPTER_TEMPLATE_MAX_ROWS).
 TEMPLATE_FILL = sample_fill.settings()
 # The model of the tasks (the tests replace it).
@@ -4954,6 +5069,8 @@ SCHEDULES = schedstore.ScheduleStore.from_env()
 WORK_CALENDAR = workcalendar.AdminStore.from_env()
 workcalendar.reload(WORK_CALENDAR)
 BOX_TZ, BOX_TZ_NAME = recurrence.box_zone()
+# The machine's zone set from the administration page (AI26 box_timezone.py): the host acts.
+BOX_TIMEZONE = box_timezone.ZoneChannel.from_env(BOX_TZ_NAME)
 _ADDED_INSTRUCTIONS = {"Hungarian": "Kiegészítő utasítások:", "Danish": "Yderligere instruktioner:",
                        "German": "Zusätzliche Anweisungen:"}
 # What a scheduled run takes over from the approved task's request: never the
@@ -5715,7 +5832,7 @@ def _schedule_view(record, lang=None):
             "name_template": record.get("name_template") or "",
             "notify": _schedule_notify(record),
             "case_run": record.get("case_run"), "case_ref": record.get("case_ref"),
-            "paused_by": record.get("paused_by")}
+            "paused_by": PEOPLE.display(record.get("paused_by"))}
 
 
 # -- the output, the case number and the notice of a run (Office and Matrix) --------
@@ -6760,7 +6877,8 @@ def _task_content(job, output, fmt, offset, current, access, box_user, master, n
     report = result.get("report") or {}
     if notice:
         report = dict(report, notice=notice)
-    return office_task.render(report, fmt, TEMPLATES.docx_frame() if fmt == "docx" else None,
+    return office_task.render(report, fmt,
+                              TEMPLATES.docx_frame() if fmt in ("docx", "xlsx") else None,
                               offset=offset, master=master() if fmt == "pptx" else None,
                               logo=_company_logo())
 
@@ -6860,9 +6978,19 @@ def _deliver_file(user, drive, name, content, fmt, box_user, promoted, target=No
     if reply.get("path"):
         # Delivered to the drive: the session copy is no longer needed.
         FILES.delete(user, drive, stored)
-        return {"ok": True, "transferred": True, "name": stored,
-                "format": fmt, "size": len(content), "path": reply["path"]}
+        return dict({"ok": True, "transferred": True, "name": stored,
+                     "format": fmt, "size": len(content), "path": reply["path"]},
+                    **_saved_drive(target))
     return dict(kept, reason=reply.get("error") or "unknown")
+
+
+def _saved_drive(target):
+    """The drive a result went to, as the save reply names it: its root and its
+    display name (the same name /ui/scope lists). The server decides it, the UI
+    only shows it: a result goes to the room the app was opened from, which need
+    not be the drive the question ran on."""
+    root = corpus.norm(target).rstrip("/")
+    return {"drive": root, "drive_name": root.rsplit("/", 1)[-1]}
 
 
 def _put_to_drive(box_user, target, name, content):
@@ -6876,8 +7004,10 @@ def _put_to_drive(box_user, target, name, content):
 def _store_save(user, drive, target, name, content, fmt, writer, req_scope, access, folder=None):
     """A result into the local room `target`, `<room>/<result folder>/` (or `<room>/<folder>/`,
     a schedule's folder, schedule_output.clean_folder), as an upload
-    of the user's (scanned, then indexed). The copy is stored first under (user,
-    drive); it stays for download when the room cannot take the file."""
+    of the user's (scanned, then indexed). On a standalone box the result folder
+    is the user's own, `<room>/<result folder>/<owner key>/` (AH6). The copy is
+    stored first under (user, drive); it stays for download when the room cannot
+    take the file."""
     stored = FILES.save(user, drive, name, content)
     kept = {"ok": True, "transferred": False, "stored": True, "name": stored,
             "format": fmt, "size": len(content),
@@ -6889,6 +7019,14 @@ def _store_save(user, drive, target, name, content, fmt, writer, req_scope, acce
             drivestore.extension_of(stored) not in STORE.extensions:
         return dict(kept, reason="type_not_allowed")
     visible = _visible(access)
+    if not folder and _own_outputs_private():
+        # AH6: a user's outputs go into their own folder, which only they and the
+        # administrators read (own_outputs.private_rule). AI13: named after the user.
+        folder = own_outputs.user_folder_named(OFFICE_TASK["result_folder"],
+                                               PEOPLE.folder_for(user)) \
+            or own_outputs.user_folder(OFFICE_TASK["result_folder"], user)
+        if folder is None:
+            return dict(kept, reason="invalid_path")
     try:
         folder = STORE.canonical("%s/%s" % (STORE.room_root(corpus.norm(target)),
                                             folder or OFFICE_TASK["result_folder"]))
@@ -6915,16 +7053,17 @@ def _store_save(user, drive, target, name, content, fmt, writer, req_scope, acce
         return dict(kept, reason=e.code)
     UPLOADS.submit(record["id"])
     FILES.delete(user, drive, stored)
-    return {"ok": True, "transferred": True, "name": path.rsplit("/", 1)[-1],
-            "format": fmt, "size": len(content), "path": path,
-            "upload": _upload_view(record)}
+    return dict({"ok": True, "transferred": True, "name": path.rsplit("/", 1)[-1],
+                 "format": fmt, "size": len(content), "path": path,
+                 "upload": _upload_view(record)}, **_saved_drive(target))
 
 
 def _save_entry(user, out, fmt, output, digest, **extra):
     """A save as the task keeps it (`task_saves`)."""
     return dict({"at": time.time(), "by": user, "format": fmt, "output": output,
                  "sha256": digest, "name": out.get("name"), "path": out.get("path"),
-                 "transferred": bool(out.get("transferred")), "reason": out.get("reason")},
+                 "transferred": bool(out.get("transferred")), "reason": out.get("reason"),
+                 "drive": out.get("drive"), "drive_name": out.get("drive_name")},
                 **extra)
 
 
@@ -7197,6 +7336,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, {"ok": False, "error": "user access locked"})
             return None
         self._caller = caller
+        PEOPLE.remember(caller.user, getattr(caller, "name", ""))
         return caller
 
     def _access(self):
@@ -7332,6 +7472,7 @@ class Handler(BaseHTTPRequestHandler):
                        "/api/v1/ui/admin/update": self._admin_update,
                        "/api/v1/ui/admin/clamav": self._admin_clamav,
                        "/api/v1/ui/admin/power": self._admin_power,
+                       "/api/v1/ui/admin/timezone": self._admin_timezone,
                        "/api/v1/ui/admin/company/documents": self._admin_company_documents}.get(path)
         if admin_route is not None:
             try:
@@ -7501,6 +7642,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/clamav/download": self._admin_clamav_download,
                 "/api/v1/ui/admin/clamav/install": self._admin_clamav_install,
                 "/api/v1/ui/admin/power/request": self._admin_power_request,
+                "/api/v1/ui/admin/timezone": self._admin_timezone,
+                "/api/v1/ui/admin/timezone/set": self._admin_timezone_set,
                 "/api/v1/ui/admin/questions/list": self._admin_questions_list,
                 "/api/v1/ui/admin/questions/hide": self._admin_questions_hide,
                 "/api/v1/ui/admin/questions/regenerate": self._admin_questions_regenerate,
@@ -7519,6 +7662,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/link/status": self._link_status,
                 "/api/v1/ui/profile/get": self._user_profile_get,
                 "/api/v1/ui/profile/save": self._user_profile_save,
+                "/api/v1/ui/profile/snooze": self._user_profile_snooze,
             }.get(path.rstrip("/"))
             if route is None:
                 self._send(404, {"ok": False, "error": "Not found: %s" % path})
@@ -8584,7 +8728,10 @@ class Handler(BaseHTTPRequestHandler):
                                                        % requested})
                 return
             content, fmt = docgen.render(str(payload["text"]), requested,
-                                         title=str(payload.get("title") or ""),
+                                         title=str(payload.get("title") or "") or (
+                                             docgen.name_title(name)
+                                             if docgen.normalize_format(requested) == "pptx"
+                                             else ""),
                                          frame=TEMPLATES.docx_frame(),
                                          lang=docgen.normalize_lang(payload.get("lang")),
                                          answer=payload.get("kind") == "answer",
@@ -10773,7 +10920,8 @@ class Handler(BaseHTTPRequestHandler):
         docs = _graph_absent(known, req_scope, visible, prefix) + [
             d for d in res.get("stale") or []
             if req_scope.contains_path(d.get("source_path") or "")
-            and visible(d.get("source_path") or "")]
+            and visible(d.get("source_path") or "")
+            and not _own_output(d.get("source_path") or "")]
         try:
             run = REPROCESS.start(user, docs, res.get("current"), prefix)
         except reprocess.ReprocessError as e:
@@ -11109,7 +11257,8 @@ class Handler(BaseHTTPRequestHandler):
             built = dossier.build(
                 GRAPH, scope_body, lambda p: req_scope.contains_path(p) and check(p),
                 str(payload.get("id") or ""), str(payload.get("lang") or "en").lower(),
-                user, [root.rstrip("/").rsplit("/", 1)[-1] for root in req_scope.drive_roots])
+                _actor_label(self._caller) if self._caller is not None else user,
+                [root.rstrip("/").rsplit("/", 1)[-1] for root in req_scope.drive_roots])
         except graph.GraphError as e:
             self._send(e.status, e.body)
             return
@@ -11120,6 +11269,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._log_graph(ctx, "export:dossier", bound_id, []):
             return
         content, fmt = docgen.render(text, fmt, title=title, frame=TEMPLATES.docx_frame(),
+                                     lang=docgen.normalize_lang(payload.get("lang")),
                                      logo=_company_logo())
         safe = re.sub(r"[^\w\- ]+", "", title, flags=re.UNICODE).strip().replace(" ", "_")
         sys.stderr.write("[adapter] graph: dossier (%s) by %s\n" % (fmt, user))
@@ -11258,11 +11408,13 @@ class Handler(BaseHTTPRequestHandler):
             return
         content, name, _ = investigation_export.build(inv, lang, investigation_export.with_layout(
             INVESTIGATION_XLSX, TEMPLATES.layout()), {
-            "user": user, "drives": [r.rstrip("/").rsplit("/", 1)[-1]
+            "user": _actor_label(self._caller) if self._caller is not None else user,
+            "drives": [r.rstrip("/").rsplit("/", 1)[-1]
                                      for r in req_scope.drive_roots],
             "case_ref": self._bound.get("case_ref"),
             "legal_basis": self._bound.get("legal_basis"), "audit_id": audit_id,
-            "prof": domain, "config": cfg, "name_join": GRAPH_NAME_JOIN})
+            "prof": domain, "config": cfg, "name_join": GRAPH_NAME_JOIN,
+            "logo": _company_logo(), "frame": TEMPLATES.docx_frame()})
         name = docgen.with_extension(name, "xlsx")
         summary = {"rows": len(inv["rows"]), "truncated": bool(inv.get("truncated")),
                    "levels": levels}
@@ -11624,7 +11776,9 @@ class Handler(BaseHTTPRequestHandler):
             if not visible(entry["path"]):
                 continue
             entry["stored"] = True
-            entry["indexed"] = entry["path"] in indexed
+            entry["own_output"] = bool(entry.get("file")) and _own_output(entry["path"])
+            entry["indexed"] = entry["path"] in indexed and not (
+                entry["own_output"] and not _own_outputs_indexed())
             entries.append(entry)
         on_disk = {entry["path"] for entry in entries}
         # Indexed but not held here (a corpus synced before standalone mode):
@@ -11905,9 +12059,17 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return caller, payload
 
-    def _user_profile_answer(self, state):
-        self._send(200, {"ok": True, "revision": state["revision"], "profile": state["profile"],
-                         "updated_at": state.get("updated_at")})
+    def _user_profile_answer(self, state, user=None):
+        body = {"ok": True, "revision": state["revision"], "profile": state["profile"],
+                "updated_at": state.get("updated_at"),
+                "filled": user_profile.is_filled(state["profile"]),
+                "snoozed": state.get("nudge_until", 0) > USER_PROFILES.now()}
+        if user:
+            body["owner"] = user_profile.owner_key(user)
+        # An unreadable stored profile is not "empty": the page must not nag.
+        if state.get("error"):
+            body["filled"] = True
+        self._send(200, body)
 
     def _user_profile_get(self):
         call = self._user_profile_call()
@@ -11916,7 +12078,22 @@ class Handler(BaseHTTPRequestHandler):
         state = USER_PROFILES.get(call[0].user)
         if state.get("error"):
             sys.stderr.write("[adapter] user profile of %r: %s\n" % (call[0].user, state["error"]))
-        self._user_profile_answer(state)
+        self._user_profile_answer(state, call[0].user)
+
+    def _user_profile_snooze(self):
+        call = self._user_profile_call()
+        if call is None:
+            return
+        try:
+            USER_PROFILES.snooze(call[0].user)
+        except user_profile.ProfileInvalid:
+            self._send(409, {"ok": False, "error": "profile_unreadable"})
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] user profile reminder not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "profile_unavailable"})
+            return
+        self._user_profile_answer(USER_PROFILES.get(call[0].user), call[0].user)
 
     def _user_profile_save(self):
         call = self._user_profile_call()
@@ -11942,7 +12119,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         sys.stderr.write("[adapter] user profile saved by %r (revision %d)\n"
                          % (caller.user, state["revision"]))
-        self._user_profile_answer(state)
+        self._user_profile_answer(state, caller.user)
 
     def _auth_admin(self, action):
         """The user administration of this app for a ViVeSecBox user whose local
@@ -12145,6 +12322,9 @@ class Handler(BaseHTTPRequestHandler):
     def _power_view(self):
         update = UPDATES.state() if UPDATES.enabled else None
         view = POWER.view(update)
+        view["by"] = PEOPLE.display(view.get("by"))
+        if isinstance(view.get("last"), dict):
+            view["last"] = dict(view["last"], by=PEOPLE.display(view["last"].get("by")))
         running, queued = _power_job_counts()
         view["jobs"] = {"running": running, "queued": queued}
         return view
@@ -12178,6 +12358,33 @@ class Handler(BaseHTTPRequestHandler):
         self._admin_event("power_" + body["action"], caller, body.get("mode") or "-")
         self._send(202, dict(self._power_view(), ok=True, enabled=True, request=body))
 
+    def _admin_timezone(self, _query=""):
+        """The machine's zone, whether an administrator confirmed it, the zones the host accepts (AI26)."""
+        if self._admin_caller() is None:
+            return
+        self._send(200, dict(BOX_TIMEZONE.view(), ok=True))
+
+    def _admin_timezone_set(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        payload = payload if isinstance(payload, dict) else {}
+        if POWER.draining():
+            self._send(409, {"ok": False, "error": "box_shutting_down"})
+            return
+        try:
+            body = BOX_TIMEZONE.request(payload.get("zone"), caller.user)
+        except box_timezone.ZoneRefused as e:
+            self._send(e.status, {"ok": False, "error": e.code})
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] time zone request not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "timezone_unavailable"})
+            return
+        self._admin_event("timezone_set", caller, body["zone"])
+        self._send(202, dict(BOX_TIMEZONE.view(), ok=True, request=body))
+
     def _admin_system(self, _query=""):
         """Virus scanner and definitions, the rules file, the box time."""
         if self._admin_caller() is None:
@@ -12195,6 +12402,7 @@ class Handler(BaseHTTPRequestHandler):
             scanner["stale"] = scanner["age_days"] > CLAMAV_MAX_AGE_DAYS
         self._send(200, {"ok": True, "now": now, "scan": UPLOAD_SCAN, "clamd": scanner,
                          "max_age_days": CLAMAV_MAX_AGE_DAYS, "store": STORE.enabled,
+                         "timezone": BOX_TIMEZONE.summary(),
                          "acl": dict(ACL.settings(), configured=bool(ACL.rules_path))})
 
     def _admin_rooms(self, _query=""):
@@ -12413,6 +12621,7 @@ class Handler(BaseHTTPRequestHandler):
         view = _schedule_view(record)
         last = record.get("last") or {}
         return {"schedule_id": view["schedule_id"], "owner": record.get("user"),
+                "owner_name": PEOPLE.name_of(record.get("user")),
                 "drive": record.get("drive"), "kind": view["kind"], "title": view["title"],
                 "recurrence": view["recurrence"], "state": view["state"],
                 "paused_reason": view["paused_reason"], "paused_by": view["paused_by"],
@@ -12502,7 +12711,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = int((params.get("limit") or ["200"])[0])
         except ValueError:
             limit = 200
-        events = STORE.tail_events(limit) if STORE.enabled else []
+        events = _named_events(STORE.tail_events(limit) if STORE.enabled else [])
         self._send(200, {"ok": True, "events": events})
 
     def _admin_events_post(self):
@@ -12515,7 +12724,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = int(payload.get("limit") or 200) if isinstance(payload, dict) else 200
         except (TypeError, ValueError):
             limit = 200
-        events = STORE.tail_events(limit) if STORE.enabled else []
+        events = _named_events(STORE.tail_events(limit) if STORE.enabled else [])
         self._send(200, {"ok": True, "events": events})
 
     # -- organisation templates (E18, templates.py) ------------------------------
@@ -12605,7 +12814,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(refused[0], {"ok": False, "error": refused[1]})
             return
         try:
-            meta = TEMPLATES.add_docx(raw, name, caller.user)
+            meta = TEMPLATES.add_docx(raw, name, _actor_label(caller))
         except templates.TemplateInvalid as e:
             self._admin_event("template_rejected", caller, "templates/docx", reason=e.code,
                               sha256=hashlib.sha256(raw).hexdigest())
@@ -12844,7 +13053,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(refused[0], {"ok": False, "error": refused[1]})
             return
         try:
-            entry = TEMPLATE_LIBRARY.add(raw, name, caller.user, all_rooms, rooms)
+            entry = TEMPLATE_LIBRARY.add(raw, name, _actor_label(caller), all_rooms, rooms)
         except template_library.LibraryError as e:
             self._admin_event("template_rejected", caller, "templates/library", reason=e.code,
                               sha256=sha256)
@@ -13856,6 +14065,7 @@ def main():
     threading.Thread(target=_maintenance_loop, daemon=True).start()
     threading.Thread(target=_schedule_loop, name="task-schedule", daemon=True).start()
     threading.Thread(target=_acl_loop, daemon=True).start()
+    threading.Thread(target=_own_outputs_loop, name="own-outputs", daemon=True).start()
     if POWER.enabled:
         threading.Thread(target=_power_loop, name="box-power", daemon=True).start()
     print("  Power       :", "shutdown from the admin page via %s" % POWER.directory

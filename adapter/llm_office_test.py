@@ -571,9 +571,13 @@ class AnswerGuardTest(unittest.TestCase):
                                            question=rct.QUESTION)
         self.assertNotIn("H-3 hűtőhöz társítja", answer)
         self.assertNotIn("Vesefunkció panel", answer)
-        self.assertIn("(M-26-04419, M-26-04414) a doboz törölte", answer)
+        self.assertIn("(M-26-04419, M-26-04417, M-26-04414) a doboz törölte", answer)
         self.assertNotRegex(answer, r"(?m)^#+ \d+\.\s*$")
         self.assertNotIn("csak a beérkezés szerepel (07:44)", answer)
+        # 51/2 (AI21): the sentence under the heading naming M-26-04417 goes, its finding stays
+        self.assertNotIn("a centrifugálás eseménye hiányzik", answer)
+        self.assertIn("### 4. M-26-04417 – SOP-4.1 sérelem (120 perces határidő)\n\nA LIMS "
+                      "szerint a beérkezés 08:23, a centrifugálás 11:08", answer)
         self.assertIn("### 2. M-26-04423 – ellentmondó beérkezési időpont", answer)
         self.assertIn("**A doboz összevetése**", answer)
         self.assertIn(register_claims.FIXED_LABEL, backend)
@@ -771,6 +775,17 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertIn("hibásan tagolt szám szerepel (226 00)", answer)
         self.assertIn(llm.GROUPING_NOTED_LABEL, backend)
         self.assertNotIn(llm.GROUPING_FIXED_LABEL, backend)
+
+    def test_the_broken_figure_note_is_in_the_answer_s_language(self):
+        # 50/10: a Hungarian mail asked for in English got the English note
+        contexts = [{"text": "T-200 többlet: 100 000 Ft. T-220 többlet: 125 000 Ft.",
+                     "source_path": "/d/a.txt"}]
+        first = "A két tétel többlete összesen 226 00 Ft [#1], ezt jelentjük a vezetőnek."
+        answer, _, _ = self.generate([first], lang="English", office=OFFICE,
+                                     contexts=contexts)
+        self.assertIn("hibásan tagolt szám szerepel (226 00)", answer)
+        self.assertNotIn("wrongly grouped", answer)
+
     def test_the_rules_name_organisations_only_as_the_sources_do(self):
         # test 9 (X32, Matrix M5-4): a made-up authority name
         self.assertIn("only as CONTEXT writes its name", llm._build_guard("Hungarian"))
@@ -1109,6 +1124,22 @@ class NotFoundWordingTest(unittest.TestCase):
                       'stelle ich keine Behauptung auf."', llm.office_block(["D"], lang="German"))
         self.assertIn('"The search found no relevant passage for this question, so I make no '
                       'claim about it."', llm.office_hybrid_rule(None))
+
+
+class TitleWordsTest(unittest.TestCase):
+    """50/13 (AI14): a thread title written with a word form nobody wrote."""
+
+    def test_an_unwritten_word_form_takes_its_twin_from_the_texts(self):
+        text = "USER: Hasonlítsd össze a szerződés változatait\nASSISTANT: A szerződések eltérnek"
+        self.assertEqual(llm._title_in_words_of("Szerződő változatok összevetése", text),
+                         "Szerződés változatok összevetése")
+        # a word the texts write, a word with no twin and a short word stay
+        for kept in ("Szerződések összevetése", "Kötbér áttekintése", "Az ügy"):
+            self.assertEqual(llm._title_in_words_of(kept, text), kept)
+        # two twins: no guess
+        both = text + " szerződők szerződés"
+        self.assertEqual(llm._title_in_words_of("Szerződő lista", both + " szerződőt"),
+                         "Szerződő lista")
 
 
 class SamplingTest(unittest.TestCase):

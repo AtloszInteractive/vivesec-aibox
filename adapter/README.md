@@ -675,6 +675,8 @@ not grant is still refused.
 | `GET /api/v1/ui/admin/clamav` | Virus definitions (Y1, `clamav_defs.py`): `available` only when the host's root service published `clamav-state.json` in `ADAPTER_UPDATES_DIR` (Spark); the host state (versions, last action, error, `online`), a waiting request, the uploaded files. |
 | `POST /api/v1/ui/admin/clamav/upload {name, offset, total, data}` | One base64 chunk (at most 4 MiB) of `main.cvd`, `daily.cvd` or `bytecode.cvd` (at most 256 MiB), appended at `offset` (`409 offset_mismatch` otherwise); a complete file must start with a ClamAV header (`not_cvd`). Nothing is checked or installed here. |
 | `POST /api/v1/ui/admin/clamav/discard`, `.../download`, `.../install` | Drop the uploads; ask the host to download the definitions (`403 online_off`, `429 downloaded_recently`) or to check and install the uploads (`no_upload`). `409 request_pending` / `running` while one is in progress. Audited. |
+| `GET\|POST /api/v1/ui/admin/timezone` | The machine's time zone (AI26, `box_timezone.py`): `available` only when the host's root service (`matrix_updater/box_timezone.py`) published `timezone-state.json` in `ADAPTER_UPDATES_DIR` (Spark); then `zone`, whether an administrator `confirmed` it (by whom, when), the last request's outcome, a waiting request and `zones` (what the host accepts). Without it only `zone`, the adapter's own (`TZ`). The same reduced summary (no `zones`) is in `admin/system` as `timezone`: unconfirmed, the pages warn and offer the browser's zone. |
+| `POST /api/v1/ui/admin/timezone/set {zone}` | Confirm the zone or ask for another one: writes `timezone-request.json` (`202`); the host writes it into `matrix.conf` and recreates every instance's containers with the new `TZ` (one zone per machine). `400 unknown_zone` (not in the host's list), `404 timezone_unavailable`, `409 request_pending` / `running` / `box_shutting_down`. Admin role only. Audited (`timezone_set`). |
 | `GET /api/v1/ui/admin/rooms` | Every room: on disk in the store and/or in the index (a corpus synced before standalone mode), with its number of indexed files. |
 | `POST /api/v1/ui/admin/rooms/create {name}` | One strict path segment (the store's rules, NFC). Creates the room folder and indexes it; `409 exists` when the store or the index has it. |
 | `POST /api/v1/ui/admin/rooms/delete {path}` | An **empty** room only (folders at most): `409 not_empty` with a file on disk or in the index, `409 busy` with an unfinished upload. Removes it from the index, the disk and the rules file. Users and roles that list it keep it until changed. |
@@ -712,7 +714,18 @@ numbering (`numbering.xml`). The PDF embeds DejaVu Sans as a Unicode subset
 text stays searchable; without the font files it falls back to the standard
 PDF fonts, where ő/ű may not show. `lang` (`en|hu|da|de`, the UI language,
 unknown: `en`) sets the PDF page footer ("Oldal 1 / 2") and the DOCX spelling
-language. `kind: "answer"` marks a saved chat answer: its first line goes when
+language. With an active Word frame (see "Organisation templates") the PDF takes
+the same frame as the DOCX (`pdf_frame.py`, AH1): page size and margins, the
+frame's headers and footers (their text, `PAGE`/`NUMPAGES` fields, tabs, borders,
+simple tables and pictures), body, heading, list and quote colours, and its own
+table style (borders, header row, banding; the DOCX tables take it too). The text
+is set in a metric-compatible, embeddable stand-in of the frame's font
+(`pdffont.FAMILIES`: Liberation Sans for Arial, Liberation Serif for Times New
+Roman, Carlito for Calibri, SIL OFL; the image installs `fonts-liberation2`,
+`fonts-crosextra-carlito`), any other font in DejaVu Sans. Where the frame has no
+page header the company logo, where it has no footer the built-in footer line in
+`lang` stays; a frame the PDF cannot read gives the built-in look. The dossier
+export (`/ui/graph/dossier`) passes its `lang` to the footer too. `kind: "answer"` marks a saved chat answer: its first line goes when
 it is a single courtesy sentence ending in a colon ("Íme a kért
 összefoglaló:", "Here is the summary:") and more text follows; anything else
 stays. A PPTX has one slide per `## ` heading on the built-in look, or on the
@@ -744,6 +757,35 @@ investigation export with `deliver: "drive"` takes the same way. Until the
 scan of a just-saved file has finished, `/api/v1/ui/file` answers it with
 409 `scanning` (the viewer asks again) instead of 404.
 
+**The box's own outputs (AH6, `own_outputs.py`).** What the box saved -- answers,
+dossiers, investigation exports, task results: a file in a result folder or in the
+box's save folder (`workpack.is_ai_output`) -- is never a source of the graph
+(`graph.Forwarder.exclude`; the reprocessing run leaves them out too). On a
+standalone box (Matrix) it is not indexed in the RAG either: the upload ends as
+`stored` with `reason: own_output`, the store listing marks it `own_output: true`,
+`indexed: false`, and it stays listed, readable and previewable. A paired box
+(Office) still indexes it, so a user can name or select one (R-M8); every other
+retrieval leaves it out. At start-up the adapter drops the own outputs the mirror
+knows from the graph (and, standalone, from the RAG); files are never deleted.
+On a standalone box each user's saves go to `<room>/<result folder>/<folder>/`, the
+folder being the user's display name made safe for a file name (`agent_outputs/Kiss Anna/`;
+AI13). Another user holding the name (or the name reading as another user's old id folder)
+gets it extended with the id (`Kiss Anna (vvs-ca36bf52e9)`); a user without a known name keeps
+the id-named folder (the user id, case folded, other characters than `a-z 0-9 _ - @ .` as `~xx`
+per UTF-8 byte, e.g. `agent_outputs/vvs-ca36bf52e9/`), and so do existing id-named folders,
+which stay readable by their owner. The folder given to a user is kept in `people.json`
+beside `ADAPTER_JOBS_DIR` and never changes (a rename moves nothing); without that file only
+id-named folders are used. The same file maps a user id to the last display name seen, which
+the schedule lists (owner, who paused it), the restart request ("Requested by") and the event
+log show instead of the id. The ACL policy gives that folder
+its own allow list -- the owner and `role:admin`, not inherited
+(`acl.Policy.private_rule`) -- so listing, download, search, the RAG and the graph
+all keep it from the other users of the room; a rules-file ACL on the same folder
+can only narrow it, denies still apply. A file directly in the result folder (saved
+there before AH6; its owner cannot be told from the path) is readable by the
+administrators only: they can download it and hand it on. A schedule's own target
+folder (`folder`) is the scheduler's choice and is not made private.
+
 ### Office document preview (`/ui/file/preview`)
 
 `POST /api/v1/ui/file/preview {path}` shows an office document the browser
@@ -774,17 +816,19 @@ else uploads vanish with the container. The endpoints follow the administration 
 | --- | --- |
 | `GET /api/v1/ui/admin/templates` | The Word frames (versions, the active one), the spreadsheet layout, the known columns and the limits. |
 | `POST /api/v1/ui/admin/templates/docx` | Raw `.docx`/`.dotx` body (at most 10 MiB, `X-Template-Name` percent-encoded), or -- what passes the ViVeSecBox tile, which relays no `X-` headers -- `Content-Type: application/json` `{name, content_b64}`. Scanned by clamd as `ADAPTER_UPLOAD_SCAN` says, then the frame is taken and stored as a new, **inactive** version (the newest 10 and the active one are kept). The answer's `version.notices` tells what the frame dropped (`attached_template_removed`). |
-| `POST /api/v1/ui/admin/templates/docx/activate {id\|null}` | Every DOCX the box writes from now on (`/ui/save`, the graph dossier) uses this frame; `null` is the built-in look. |
+| `POST /api/v1/ui/admin/templates/docx/activate {id\|null}` | Every DOCX and PDF the box writes from now on (`/ui/save`, the graph dossier, Matrix schedule saves) uses this frame (the PDF: `pdf_frame.py`, AH1); `null` is the built-in look. |
 | `POST /api/v1/ui/admin/templates/docx/preview {id?, text, title}` | A sample DOCX in a version's frame (default: the active one), base64 JSON. |
 | `POST /api/v1/ui/admin/templates/xlsx/read` | Raw `.xlsx` body: the first row with text on the first sheet, each header matched to a column of the investigation export (its labels in the four languages and a few common variants), widths kept. Only read, never stored. |
-| `POST /api/v1/ui/admin/templates/xlsx {columns\|null}` | Saves the layout `[{column, label, width}]`: order, the organisation's header texts, widths, and empty columns (`column: null`) kept for entry by hand. `name` and `source` are required. It only arranges columns: which personal data a row carries is still `ADAPTER_INVESTIGATION_XLSX_BIRTH_DATA_EXCEPT`. Without a layout the `ADAPTER_INVESTIGATION_XLSX_COLUMNS` order applies. |
+| `POST /api/v1/ui/admin/templates/xlsx {columns\|null}` | Saves the layout `[{column, label, width}]`: order, the organisation's header texts, widths, and empty columns (`column: null`) kept for entry by hand. `name` and `source` are required. It only arranges columns: which personal data a row carries is still `ADAPTER_INVESTIGATION_XLSX_BIRTH_DATA_EXCEPT`. Without a layout the `ADAPTER_INVESTIGATION_XLSX_COLUMNS` order applies. With neither, and a profile other than BV's, the table is arranged from its rows (48/5): each kind of other identifier (bank account, plate number...) is a column of its own (at most 8), and a column empty in every row is left out. The export and the task workbook carry the company logo and the colours and font of the active Word frame (`xlsx_look.py`); without them the built-in look stays. |
 
 **The Word frame.** From the upload the box keeps the styles, theme, list
 numbering, page size and margins, and the headers and footers with their
 pictures and hyperlinks; the body text, settings, fonts table, glossary and
 everything else are dropped. Heading and bullet styles are found by their
 built-in names (`heading 1`, `List Bullet`), because Word localises the style
-ids (`Cmsor1` in Hungarian Word); a missing heading style is added. The upload
+ids (`Cmsor1` in Hungarian Word); a missing heading style is added. The frame's
+own table style (not the default one, with borders or a header row; a quick
+style first) styles the tables of the DOCX and the PDF. The upload
 is refused as a whole (`422` with a code) for macros (`macros`), a picture or
 link pointing outside the file, VML `src`/`href`, file or UNC paths
 (`linked_content`), embedded objects, charts or a DTD (`unsupported_content`),
@@ -1019,8 +1063,21 @@ was found is replaced by the profile's lines, cited (X29).
 
 | Endpoint | What it does |
 | --- | --- |
-| `POST /api/v1/ui/profile/get {}` | The caller's own profile and its revision. |
-| `POST /api/v1/ui/profile/save {base, profile}` | Saves it; `409 profile_changed` when another window saved since `base`, `400 invalid_profile` with the `field`. |
+| `POST /api/v1/ui/profile/get {}` | The caller's own profile and its revision, plus `filled`, `owner` and `snoozed` (below). |
+| `POST /api/v1/ui/profile/snooze {}` | The "Later" of the profile reminder: the box keeps it quiet for this user for 14 days (`snoozed`), without a new revision; a save of a profile ends it. Answers like `get`. |
+| `POST /api/v1/ui/profile/save {base, profile}` | Saves it; `409 profile_changed` when another window saved since `base`, `400 invalid_profile` with the `field`. Answers like `get`. |
+
+**Fill-in reminder (test 48-11, AH11).** The box decides whether the profile counts
+as filled in (`user_profile.is_filled`, answered as `filled`): at least one of
+name, role, organisational unit, responsibilities, a frequent task, answer
+style, form of address or base language is set (`language_always` alone does
+not count). The app, on load, shows a non-blocking notice ("Fill in your
+profile" with *Fill in now* / *Later*) while `filled` is false; the client
+does not judge. *Later* silences it until the end of the browser session
+(sessionStorage, keyed by the app and `owner`, a short hash of the caller that
+carries no user id). A failed or unreadable profile (`filled: true` is then
+answered for an unreadable file; a failed request shows nothing) never
+nags.
 
 The profile is always the authenticated caller's (the user id the
 conversation history is kept under); the endpoints take no user, and a body
@@ -1496,8 +1553,10 @@ extension, beside those files in the candidates, is marked `source_kind` `descri
 (it replaces a presentation mark; a guide stays a guide). Its passages give their slots to
 primary candidates within four times `RAG_SECONDARY_MARGIN`; the chat's focus checks pass
 them over; the adapter labels them `[description]` and a `DESCRIPTION PASSAGES` rule tells
-the model to answer from the files and, where a point is only in the description, to say
-"from a secondary source" (Hungarian: "másodlagos forrásból: ..."). In the task mode a
+the model to answer from the files and to say "from a secondary source" (Hungarian:
+"másodlagos forrásból: ...") whenever it cites or relies on a description passage; the UI
+marks such a source in the source list with a "Secondary source" badge (4 languages), so the
+mark does not depend on the model's wording. In the task mode a
 whole file describing the others is a secondary file (`secondary: description`). Alone
 (no other file among the candidates) nothing changes. The switches are the same as above.
 
@@ -2400,7 +2459,8 @@ B3); while the index is down that answers 503.
   draft of a new source: per column a role (record id, person name with its
   role = person subtype, birth date and place, mother's name, personal ID and
   registry number of a person, phone / e-mail / address with the relation
-  linking them to the person, start and end date, nature of the relation,
+  linking them to the person, vehicle (licence plate) / bank account / other
+  identifier, start and end date, nature of the relation,
   deleted mark, free text, not used) and the relations every row states. The
   local model (`GRAPH_LLM_URL`, behind the GPU broker) sees the header and the
   first 6 rows; when it is off or fails, name rules (HU/EN/DE/DA wording) and
@@ -2411,6 +2471,16 @@ B3); while the index is down that answers 503.
   kept as text columns, `person_key` when name and the three birth fields are
   there) and returns the next profile version, validated but unsaved; the UI
   then saves it through `/ui/graph/profile/set`, which validates it again.
+  A vehicle, bank account or other identifier column is a node of its own
+  (the profile's `vehicle_plate` / `bank_account` or `iban` subtype, else
+  `other`), linked to the chosen person or, without one, to every person of
+  the row; it is never a person's key (AH12). A refused draft answers 400
+  with `code` (`choose_person`, `attribute_twice`, `owner_not_person`,
+  `bad_link`, `bad_relation`, `record_id`, `no_entity`, `deleted_twice`,
+  `bad_name`, `bad_draft`) and `column`, which the UI words in the user's
+  language. A registry number several differently named people share
+  joins none of them: each keeps its own node, the shared number is a review
+  pair at most.
 - **Renamed columns (E28b).** A source's `column_aliases` (`{column: [other
   names]}`) match an export that renamed a column; the record text keeps the
   profile's column name, so the records do not change.
@@ -2713,7 +2783,10 @@ No environment variable: the settings live in the company profile
 `settings.case_numbering.<app>`, recorded in its history), the counter and the
 register next to it (`case_counters.json`, `case_register.jsonl`,
 `cases.lock`). Without a company folder (no `ADAPTER_TEMPLATES_DIR` /
-`ADAPTER_COMPANY_DIR`) there is no numbering.
+`ADAPTER_COMPANY_DIR`) there is no numbering: users type the case number freely.
+In the UI the settings are on the administration page's **Case numbers** tab
+(a short note there explains the missing folder; an administrator also sees a
+tip in the free case-number dialog).
 
 **Mode** (`off | optional | required`) over the configuration
 (`purpose.effective`): never chosen -- the configuration as before (a BV box
@@ -2985,6 +3058,26 @@ close to its total row's figure but not that figure, is sent back to the editor 
 with the right figure, and a sentence still wrong is left out
 (`editor.period_claims`).
 
+Years named only as previous / current (50/2, AI2). An SAP report may write no year
+at all, only "VJ" (Vorjahr) and "LJ" (laufendes Jahr) beside its measure ("Mod. Száml
+Ért, VJ HUF"); PY / CY, LY / TY and AJ read the same way. Their year comes from the
+sheet's name or the table's title ("COM 2023"), else from the date of the file
+("Forgalom 20231203.xlsx"); when the names give two years, or nothing gives one, the
+year cannot be told: the planner is told never to write one, and a result giving such
+a sheet a year's figure stays partial (`control_period_unsure`). A previous year beside
+the current one, neither naming its period and no full-year column beside them, is
+taken for the same months (a stated assumption in the planner's note). A sheet's
+figures to check are those of its main measure: the columns pair up by their header
+without the period ("MNTE … HUF" with "MNTE … HUF", not "M2"), and of the measures with
+a current and a same-period column the one with the largest current figure counts (the
+amount, not the quantity before it); a figure of another measure of the right year
+still passes. When all the sheets of a file resolve, the pack gives the planner the
+total of the sheets over the same periods, sheet by sheet (`period_checks.file_totals`).
+A result row giving a year to a sheet whose columns name none, where several of its
+total row's figures could be it, is unchecked and stays partial too. A report sentence
+writing after a sheet's year the figure of its other year (the years swapped) goes back
+to the editor like the other claims (`kind` `year`).
+
 What "done" means (R-K6): `done` is a result whose every step ran, whose plan
 controls passed and whose content the engine's own checks (`task_checks.py`, no
 model) found complete; anything else is `partial`, with the reason in the report's
@@ -3017,7 +3110,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   commitment is empty or says there is none becomes "missing" (the column's own
   wording, or "No commitment"); a marketing claim becomes "Not verified". A
   commitment must match its requirement in content: a subject word (stems, acronyms
-  such as SMS or WCAG, the synonym groups of `SYNONYMS`: availability / uptime,
+  such as SMS or WCAG, designations of capitals and digits such as IP68 or DN400,
+  which match only themselves (51/3: UC20 K04 "IP68" fell as off-subject), the
+  synonym groups of `SYNONYMS`: availability / uptime,
   repair / fix, WCAG / accessibility…) and its figures (a figure below "at least",
   above "at most" or "within" is a deviation, "Eltérés"). A commitment of another
   subject (the .49 run: the technical description's points laid next to the
@@ -3205,11 +3300,23 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   "met" brings its "computed by the system" note there, and its at-hand yes/no column
   ("igazolás előkészítve") turns "nem" for an open item and "igen" for a met one whose
   source the matrix names.
-  A commitment column headed only "állítás" (statement) is a commitment too; a
+  A commitment column headed only "állítás" (statement) is a commitment too, but not
+  one that names the person answering for the row ("Felelős (nem igazolható
+  állítás)", empty on the met rows; 51/3); a
   commitment naming no subject but the requirement itself ("standard 6 hét (100 db-ig),
   a kérdés 8 hétben 85 db-ot kér") is its own requirement's when its figures cover the
   requirement's units, and an inline verdict made met takes the column's own yes word
   ("Igen: ...").
+  50/9 (AI10): the tables of the items' own states (the matrix, a checklist, a table
+  whose rows hold the item's requirement) follow the list of deviations, the one source
+  of the deviations: an item it holds is open there even when the matrix said met (the
+  list named as the reason), an open state whose own row's source or value keeps the
+  requirement by the engine's comparison ("Standard vállalás: 100 db-ig 6 hét" for
+  "85 db 8 héten belül") turns met with the "computed by the system" note and leaves the
+  lists of exceptions, and no row stays without a state (the matrix's or a rule's
+  verdict, else "not verified"; the cell's own words such as "nem kötelező" stay beside
+  it). A short deviation word ("ELTÉR") is an open state, and a leading "szintén" /
+  "also" does not hide a verdict ("szintén teljesül").
   The planner's question about a code past the last one of a list the
   documents hold ("Van-e KOV-13?" beside KOV-01..KOV-12, `item_checks.beyond_lists`) is
   dropped with a note; a gap inside the list is still asked. A question whether to
@@ -4286,10 +4393,48 @@ numbered or bullet line with its sub-lines and continuation lines, or a paragrap
 by a bold code) naming one such record with the two codes in any of its sentences; the
 footnote only it carried goes too, the numbered items and headings after it count on
 without a gap, and a count of the list's items elsewhere ("4 eltérés") is set to what
-is left. This runs before `absence_check.repair`, which now
+is left. 50/8 (AI9, .63/.64: the item stayed in the text): a value of another record
+does not stop the check any more: in a sentence naming another record that holds it
+("M-26-04414 (KA-02)"), or in one naming neither the record nor any of its values ("Más
+minták H-2-t használnak"), it is about them; a list item whose body names other records
+takes its subject from its first line; an item that is only a bold title takes the
+paragraphs under it up to the next item; and a summary-table row naming only the record
+of a section or item taken out and calling it a contradiction goes with it. A third
+value given for the record itself still leaves the claim alone. Two of the record's
+values set against each other without the word ("a bejelentés H-3 hűtőhöz kapcsolja, de
+a LIMS KA-01-et jelez": an adversative, a source named after it) count as such a claim.
+Once a record's claim is out, what still calls it a contradiction with nothing of its
+own (no number, no value but the record's) goes too: a list item, a bold title left
+with nothing under it, the clause ("…, de ellentmond a LIMS-adatnak") or the piece of an
+enumeration ("M-26-04420 (műszer-azonosítási ellentmondás)"). This runs before
+`absence_check.repair`, which now
 takes a heading's whole section out when the heading named the record it wrongly called
 missing (it used to leave a bare "### 3." and the section's sentences). A claim the
 rows cannot decide (reasoning without two codes or times) stays.
+51/2 (AI21, the 50/8 local UC29 runs): `absence_check` also takes a missing claim in a
+list item for the item's own record: the clause naming no record ("- **M-26-04411** –
+csak átadás esemény van; beérkezés és centrifugálás hiányzik"), or naming only codes
+the compared tables do not key (a value "KA-01", a document "SOP-LAB-014"; a concessive
+"…, noha" is a clause of its own); a paragraph naming no record takes the record of the
+heading above ("### 4. M-26-04414 – hiányzó események"). `repair` then takes the whole
+item out (not only the clause, which left "csak átadás" standing), the line introducing
+a list whose items all went ("Az alábbi mintáknál hiányos a sorozat:") and a heading
+left with nothing under it; the numbered headings and items after them count on. The
+box's own comparison block is no claim of the answer (its "hiány-állítását (M-…)" under
+a heading naming an event was read as one, and noted). For a file the box did not compare,
+a claim that one entry of a record is missing ("a KA-02 aznapi QC-bejegyzése hiányzik")
+is contradicted when a passage of that file, or a row a file reading quotes, keyed by the
+record (of the day the claim names, if any) holds every word naming the entry ("napi QC"):
+asked again, then noted. `register_compare.settle` also takes out a reading's sentence
+saying something is missing when its line names the record (not only the sentence), a
+statement of which records have something ("csak 3 minta centrifugálási eseménye …
+szerepel", "csak az M-26-04411 és M-26-04413 esetén", "az egyetlen minta, amelynél …"),
+and of a finding
+("- M-26-04414-nek csak beérkezési eseménye van; … hiányzik. "idopont: …"") keeps only the
+quote. The answer's source markers of a passage with no source to show (the full
+review's coverage note, a graph note: no path, no profile) go, on both profiles, and a
+bare "[11]" in an answer citing with "[#n]" is read as the marker
+(`office_grounding.sourced_refs`, `drop_markers`, `hash_markers`).
 
 44/7 (AF1 UC39 .60: the same question as a task gave the surplus 206 100 in one run and
 31 500 closed as done in another): a task whose request asks for the unbilled surplus or
@@ -4297,12 +4442,59 @@ the margin gets the same pre-calculation over the files of its work pack
 (`service._task_figures`, the chat's `_cost_margin`, read whole from the index; a
 failure or nothing worked out leaves the task as before). `task_figures.py` loads it as
 the task table `box_precalculation` (client, figure, item, amount, currency: each
-client's surplus with its fee items, hours, cost, billed revenue, margin), puts the
+client's surplus with its fee items, hours, cost, billed revenue, margin; the figure and
+unit cells are written in the task's language, 50/10: "Fedezet", not `margin`), puts the
 pre-calculation's text into every prompt of the task with the instruction to SELECT the
 figures from that table and never work them out again, and an engine control
 (`control_box_surplus`, `control_box_margin`) holds the result to them: a result whose
 tables state no number within 1 of a client's surplus or margin is partial (incomplete),
 never "every step done".
+
+50/3 (AI3 .64: in the task's own workbook the 14.2 row held the 3rd version's text
+under "Régi szöveg", 6.3 and 9.1 had no old text, 1.4 held the 6.1 fee): a point-by-point
+comparison of document versions was put together from the extracted rules, the point
+guessed from each rule's name. `document_points.py` now reads the numbered points of the
+documents (a line starting "6.1", "**14.2**", "3.", "5. §"; its text verbatim, a sentence
+cut over lines or listed items running on) into the task table `document_points`
+(document_name, point_no as text, point_text; a document needs two points at least),
+and pairs two documents that share two point numbers or more (versions) in
+`document_point_pairs` (document_a, document_b, point_no, text_a, text_b, same_text; both
+orders), so a comparison only chooses the old and the new document: a live run joined
+the points itself with the documents' filters in a FULL JOIN's ON clause and listed
+every point three times. Every prompt shows a few rows of both and says to read the
+pairs, never the rules. An output step's aliases are quoted headers with their accents (`AS "Régi
+szöveg"`), and the workbook behind a letter (`data_tables`) gets the source headers and
+the accents of the sources as the report's tables do. `xlsx.sheet_names` shortens a name
+over 31 characters where it reads well: a trailing note in brackets first, else at a word
+boundary with "…".
+
+51/5 (AI24, the rest of 50/3): the matrix's approved position was typed by the model
+(1.4 "no approved position", 6.1 the payment's), its negotiation question was "Igen" or
+the clause again, and its rows came sorted by the point number as text ("14.2" before
+"6.3"). `point_matrix.py` links the points to the rows of the other documents' tables
+(a Markdown table of a document's text, a Word table or a sheet of the pack): `number`
+when a cell of the row is the point's number, `code` when the row's code carries the
+point's chapter ("JK-06" for 6.1–6.3), the table's codes are the compared documents'
+chapters (most codes hit one, most of those rows share words with their chapter) and the
+point is its chapter's only one or shares two informative words with the row, `chapter`
+for the chapter's other points (the model judges), `content` for a row with no such link
+that shares two words with the point (a guess). The links are the task table
+`point_references` (point_no, document_name, row_key, heading, value, link; every prompt
+shows a few rows). The guard reviews every step's result that has a column of point
+numbers: a column named as a heading of a linked table ("Jóváhagyott álláspont") gets
+the point's `number`/`code` rows verbatim ("JK-06: legalább 30 nap …": the key in the
+first column the table fills, none when the table's key column is shown); under a `chapter` link the
+model's cell stays when it says there is none or quotes a row of that table (written
+whole), else the chapter's row is written. An output's question column (kérdés,
+question, Frage, spørgsmål) needs a real question for every changed point: not empty,
+no bare yes/no, with a "?", not the clause text again; those that fail are written by one
+model call (role `question`, at most 12 points) and one still failing is the code's own,
+in the request's language ("Elfogadható-e az 1.4 pont módosítása (JK-01), vagy …?").
+The rows go in the documents' order (`document_point_pairs` now lists the new version's
+order, a dropped point where it stood); a grouping by a column the table's title names
+stays ("… szint szerint": the "Piros" rows, then the "Sárga" ones), the model's own
+grouping does not. The step's `points` log names the cells written,
+the questions (`written` or `template`) and the reordering.
 
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its
@@ -4599,6 +4791,22 @@ sample's old one.
   engine's). A master without a layout with a title and a body, or one whose XML
   prefixes cannot be kept, falls back to the own report
   (`template_fallback`, `no_layout` / `master_unsupported` / `master_invalid`).
+- **The deck of a letter or another text result, and of a saved chat answer** (50/5,
+  AI6). A letter's address block and salutation are the presenter's notes, not a slide;
+  a paragraph without a title of its own gets "Background" (then "Details"), never
+  "Result", and its sentences are whole bullets that go on over `Title (2/2)` slides, not
+  into the notes; a first sentence that is a noun phrase and a relative clause ("Red
+  deviations, which only the partner may allow.") titles the slide. The tables the task
+  calculated behind a text (`report.data_tables`, the workbook's sheets) follow the text
+  as native tables under their names (at most 6, a repeated one once, the columns as wide
+  as their text; the first with figures gets a chart slide). A saved chat answer always has
+  a cover (its title, else the file's name without the date stamp, `docgen.name_title`);
+  `###`..`######` headings start slides like `##`, numbered points are bullets, no
+  Markdown mark stays on a slide; the summary slide's lines are whole sentences (a table
+  alone: its row count and first items), a first slide with the cover's title is the
+  "overview", and a table whose first column of figures shares one unit gets a chart slide
+  (a master with a chart layout). Table cells and text boxes carry the deck's language
+  (`hu-HU`), not `en-US`.
 - **A deck on the requested outline** (E32b, `deck_outline.py`). When the request
   lists the slides (`1. dia: ..., 2. dia: ...`, `Slide 1: ...`, `Folie 1: ...`,
   `Dias 1: ...`, or a numbered/bulleted list after a word about slides), or a
@@ -5130,19 +5338,40 @@ silently (`office_batch.py`):
   document's net + VAT, else from its net and the single VAT rate it writes, at
   last from its net and the rate every other document with a net and a gross
   agrees on (`common_rate`, at least two, one rate), never from an assumed rate
-  (`gross_from`). A document without a currency counts in the single one the
+  (`gross_from`). AI1 (the real 292 PDFs): a VAT the document does not write is
+  its gross − net when both are its own and the difference is a VAT of the net (the
+  rate it writes, else a usual one; between its rates when it writes several; 0
+  when it writes none), `vat_from` says so (`document_vat` / `gross_minus_net`);
+  else the VAT stays empty, the row is marked as not agreeing, and the VAT total is
+  left empty rather than the VAT of a part of the documents. An amount written as
+  a minimum ("250 000 Ft -tól", "from 500 EUR", "ab 500 €", "fra 500 kr"), on its
+  label's line or in a block of values, is added to the document's net, VAT and
+  gross at its minimum (an offer's installation "from" after its product price);
+  the row's `minimum` column ("Of it, at least") holds the gross so added and the
+  totals count such documents (`open_totals`); minimum amounts that disagree leave
+  the row not agreeing. A date or a quantity "from" ("május 1-től", "min. 1 db")
+  is none. A document without a currency counts in the single one the
   others write. The documents' number, customer and date are read too, and a
   document is a duplicate of another (AF3) with the same number, the same
-  customer, date and amount, the same text, or (AG1: a calculation issued again
-  under a new number or date) the same net and gross, at least 1000, unless the
-  two name different customers; a file named as a copy ("x (1).pdf") is the
+  customer, date and amount, the same text, or (AG1) the same net and gross, at
+  least 1000, unless the two name different customers; AI20 (the real 292 PDFs:
+  colour variants of an offer with the same amounts were counted as duplicates):
+  only when it also says the same, the same amounts and one only adding to what the
+  other says (a retailer's block, a "copy" stamp), compared on their words and
+  identifiers, the amount labels ("BRUTTÓ/NETTÓ LISTAÁR"), currencies, month names
+  and plain numbers aside. Another colour or finish with the same amounts, the same
+  content under a number of its own (a calculation issued again as a new one) and the
+  same number with other amounts are documents of their own: counted, and listed in
+  `document_similar` ("Similar documents (not duplicates, counted)"). A file named as
+  a copy ("x (1).pdf") is the
   duplicate, not its original. When at least two documents and half of
   those with text write one, the merged result starts with the tables computed
   by the code: the count and totals per currency (also how many grosses were
   computed, the duplicates, and the totals without them), every document's
   amounts with the line they stand on, the duplicate documents
   (`document_duplicates`, when there are some, and whenever the request asks
-  about repeated documents: then a row says when none repeats another), and the
+  about repeated documents: then a row says when none repeats another), the similar
+  ones (`document_similar`, when there are some), and the
   files without a text or a labelled amount. A run
   whose batches all stopped (a model call past its time-out) is then `partial`
   with these tables instead of `failed` without any. Beside them, the tables of a
@@ -5171,7 +5400,12 @@ silently (`office_batch.py`):
   with an amount. Otherwise a failed control of the engine names the missing amount
   (`control_asked_gross` / `_net`, `…_part` with the documents without it) and a
   `done` result becomes `partial` (`incomplete`); a result without tables (a prose
-  task) is left alone. The chat's check of asked figures is `asked_figures.py`.
+  task) is left alone. AI1: beside the code's amount table, a control says whether
+  every document's net + VAT = gross (`control_amounts_agree`); a document that does
+  not agree makes a `done` result `partial` too, so a total contradicting itself is
+  never "done". The documents whose amounts were added at their minimum are said by
+  a passed control (`control_amounts_minimum`: the totals are at least these). The
+  chat's check of asked figures is `asked_figures.py`.
 - **The file inventory** (`office_inventory.py`). A question about the files
   themselves ("how many PDFs are there", "how many files in which folder", "list
   the files"; EN, HU, DA, DE), not about their content (an amount, a value, what

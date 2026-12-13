@@ -8,14 +8,17 @@ with the whole of 2022 halves every change; the file itself holds the right base
 same period of the earlier year.
 
     classify(header)              {year, relative, scope, end} of one header, or None
-    resolve(columns, context)     ([(name, kind with year and role)], end) of a table
-    describe(columns, context)    the planner's note lines for a table's columns
+    resolve(columns, context, names)  ([(name, kind with year and role)], end) of a table
+    describe(columns, context, names) the planner's note lines for a table's columns
                                   ([(name, header)]), when one of them is a same-period
                                   column; [] otherwise
+    unresolved(columns, context, names)  50/2: the columns naming only a previous or
+                                  current year ("VJ", "LJ") no year can be told for
+    measure(header)               50/2: the measure of a column without its period
 
 `context`: the texts around the table (file name, title, notes) that may name the
 current year or the period's last day ("Forgalmak 20231203.xlsx", "Időszak: 2023.01.01 -
-2023.12.03"). Stdlib only.
+2023.12.03"); `names`: the sheet's name and the table's title ("COM 2023"). Stdlib only.
 """
 import re
 import unicodedata
@@ -36,6 +39,13 @@ PREVIOUS_WORDS = ("elozo ev", "elozo evi", "tavaly", "previous year", "prior yea
                   "last year", "vorjahr", "forrige ar", "sidste ar")
 CURRENT_WORDS = ("targyev", "folyo ev", "current year", "this year", "berichtsjahr",
                  "aktuelles jahr", "laufendes jahr", "indevaerende ar")
+# 50/2 (AI2): the abbreviations a report writes beside a measure instead of a year: SAP's
+# VJ (Vorjahr) and LJ / AJ (laufendes / aktuelles Jahr), PY / CY, LY / TY
+PREVIOUS_ABBREVIATIONS = ("vj", "py", "ly")
+CURRENT_ABBREVIATIONS = ("lj", "aj", "cy", "ty")
+# words that only say a column holds a year's figure ("2022 Évérték"), not what it measures
+_YEAR_WORDS = ("evertek", "evi", "ev", "jahreswert", "jahr", "year", "annual", "arsvaerdi",
+               "ar")
 
 
 def _plain(text):
@@ -65,6 +75,13 @@ def classify(header):
     previous = any(word in plain for word in (" %s " % w for w in PREVIOUS_WORDS)) or \
         " vorjahr" in plain
     current = any(" %s " % word in plain for word in CURRENT_WORDS)
+    abbreviated_previous = any(" %s " % word in plain for word in PREVIOUS_ABBREVIATIONS)
+    abbreviated_current = any(" %s " % word in plain for word in CURRENT_ABBREVIATIONS)
+    if abbreviated_previous != abbreviated_current:
+        previous = previous or abbreviated_previous
+        current = current or abbreviated_current
+    if previous and current:
+        return None
     if len(years) > 1 or not (years or previous or current):
         return None
     scope, end = None, None
@@ -93,12 +110,39 @@ def _context_end(context):
     return max(dates) if dates else None
 
 
-def resolve(columns, context=()):
+def _named_year(names):
+    """50/2 (AI2): the one year the sheet's name or the table's title names ("COM 2023"),
+    None when they name none or several."""
+    years = set()
+    for text in names:
+        if text:
+            years |= {int(year) for year in _YEAR.findall(str(text))}
+    return years.pop() if len(years) == 1 else None
+
+
+def measure(header):
+    """The measure a period column holds, without its year or period: "MNTE
+    20220101 - 20221203 HUF" and "MNTE 20230101 - 20231203 HUF" give "mnte huf", "Mod.
+    Száml Ért, VJ HUF" and "Mod. Szaml. Ért. LJ. HUF" give "mod szaml ert huf"."""
+    plain = _plain(_COMPACT_DATE.sub(" ", _DATE.sub(" ", str(header or ""))))
+    plain = _YEAR.sub(" ", plain)
+    for word in SAME_WORDS + FULL_WORDS + PREVIOUS_WORDS + CURRENT_WORDS + \
+            PREVIOUS_ABBREVIATIONS + CURRENT_ABBREVIATIONS + _YEAR_WORDS:
+        plain = plain.replace(" %s " % word, " ")
+    words = [word for word in plain.split() if not word.isdigit() or len(word) < 2]
+    return " ".join(words)
+
+
+def resolve(columns, context=(), names=()):
     """([(name, kind)], end) of a table's period columns ((name, header) pairs), each
     kind with its year resolved and a `role`: "same" (the same period of an earlier
     year), "current" (the current part year) or "full" (a whole year); `end`: (year,
     month, day) the period runs to, or None. ([], None) unless one column holds the same
-    period of an earlier year beside another column of that year or of a later one."""
+    period of an earlier year beside another column of that year or of a later one.
+    `names`: the sheet's name and the table's title; a year they name is the current
+    year of columns that name none ("VJ", "LJ"), before the dates of `context`. A kind
+    whose same period is only assumed (50/2: a previous year beside the current one,
+    neither naming its period) has "assumed": True."""
     found = []
     for name, header in columns:
         kind = classify(header)
@@ -111,18 +155,34 @@ def resolve(columns, context=()):
         if kind["scope"] == "part" and kind["year"] and years_named and \
                 kind["year"] < max(years_named):
             kind["scope"] = "same"
+    if not any(kind["scope"] == "same" for _, kind in found) and \
+            any(kind["relative"] == "current" for _, kind in found) and \
+            not any(kind["scope"] == "full" for _, kind in found):
+        # 50/2 (AI2): "VJ" beside "LJ" (previous and current year, no period named): a
+        # report of the two years side by side compares the same months of both
+        for _, kind in found:
+            if kind["relative"] == "previous" and kind["scope"] is None:
+                kind["scope"], kind["assumed"] = "same", True
     if not any(kind["scope"] == "same" for _, kind in found):
         return [], None
     end = _context_end(context)
     explicit = [kind["year"] for _, kind in found if kind["year"]]
-    current = max(explicit + ([end[0]] if end else [])) if explicit or end else None
+    named = _named_year(names)
+    if explicit:
+        current = max(explicit + ([end[0]] if end else []))
+    elif any(names) and named is None and any(_YEAR.search(str(n)) for n in names if n):
+        current = None      # the sheet's name and title name different years
+    else:
+        current = named or (end[0] if end else None)
+    if end and current and end[0] != current:
+        end = None
     for _, kind in found:
         if kind["year"] is None and current is not None:
             kind["year"] = current - 1 if kind["relative"] == "previous" else current
         if kind["scope"] == "part" and kind["end"] and (end is None or end[0] < kind["year"]):
             end = (kind["year"],) + kind["end"]
     years = {kind["year"] for _, kind in found if kind["year"]}
-    if len(years) < 2:
+    if len(years) < 2 or any(kind["year"] is None for _, kind in found):
         return [], None
     latest = max(years)
     if end is None:
@@ -138,12 +198,30 @@ def resolve(columns, context=()):
     return found, end
 
 
-def describe(columns, context=()):
+def unresolved(columns, context=(), names=()):
+    """50/2 (AI2): the names of the columns that name only a previous or current year
+    ("VJ", "LJ") when no year can be told for them (the sheet's name, the title and the
+    dates around the table name none, or several); [] otherwise."""
+    relative = [name for name, header in columns
+                for kind in [classify(header)] if kind and kind["relative"] and not kind["year"]]
+    if not relative or resolve(columns, context, names)[0]:
+        return []
+    return relative
+
+
+def describe(columns, context=(), names=()):
     """The note lines on a table's period columns: (name, header) pairs; [] unless one
     column holds the same period of an earlier year beside another column of that year
-    or of a later one."""
-    found, end = resolve(columns, context)
+    or of a later one, or (50/2) columns name only a previous or current year that no
+    year can be told for."""
+    found, end = resolve(columns, context, names)
     if not found:
+        lost = unresolved(columns, context, names)
+        if lost:
+            return ["  period columns: %s name only a previous or current year, and neither "
+                    "the sheet's name nor the file names that year: which year each holds "
+                    "cannot be told; never write a year for them, say so in the result"
+                    % ", ".join(lost)]
         return []
     latest = max(kind["year"] for _, kind in found if kind["year"])
     same = [(name, kind) for name, kind in found if kind["role"] == "same"]
@@ -159,6 +237,11 @@ def describe(columns, context=()):
         else:
             text = "%s, full year" % year
             full_cols.append(name)
+        if kind["relative"] and not classify(dict(columns).get(name))["year"]:
+            # 50/2 (AI2): the header names no year ("VJ", "LJ"), the engine told it
+            text += " (its header says %s year%s)" % (
+                kind["relative"], ", the same months as the current one" if kind.get(
+                    "assumed") else "")
         labels.append("%s = %s" % (name, text))
     lines = ["  period columns: %s" % "; ".join(labels)]
     if current_cols:

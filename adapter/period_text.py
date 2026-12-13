@@ -82,6 +82,18 @@ _PATTERNS = [
 ]
 
 
+def date_text(date, lang=None):
+    """A date as the language writes it: 2026. december 13. / 13 December 2026 /
+    13. Dezember 2026 / 13. december 2026 (English when the language is not known)."""
+    names = _MONTHS.get(lang) or _MONTHS["en"]
+    month = names[date.month - 1]
+    if lang == "hu":
+        return "%d. %s %d." % (date.year, month, date.day)
+    if lang in ("de", "da"):
+        return "%d. %s %d" % (date.day, month, date.year)
+    return "%d %s %d" % (date.day, month, date.year)
+
+
 def _fold(text):
     flat = unicodedata.normalize("NFKD", str(text or ""))
     return "".join(ch for ch in flat if not unicodedata.combining(ch)).casefold()

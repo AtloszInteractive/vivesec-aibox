@@ -1092,10 +1092,28 @@ def implicit(text, sources, unverified, results=()):
     return found
 
 
+# 50/10 (the company's phone "+36 70 588 1234" noted as "wrongly grouped figure (36 70 588)"):
+# a run of digit groups is no figure when a plus sign or a phone word leads it, it starts
+# with a zero, or more digits follow it (the pattern stopped inside a longer chain).
+_PHONE_CUE = re.compile(r"(?i)(?:tel|telefon|mobil\w*|phone|fax|hívj\w*|ring|call|"
+                        r"tlf|telefonnummer)\W{0,3}$")
+_DIGIT_AFTER = re.compile(r"[ \u00a0\u202f\-/]?\d")
+
+
+def _phone_like(text, start, end):
+    first = re.split("[%s]" % _SPACE, text[start:end])[0]
+    return text[max(0, start - 1):start] in ("+", "(") or (len(first) > 1 and first.startswith("0")) \
+        or bool(_PHONE_CUE.search(text[max(0, start - 16):start])) \
+        or bool(_DIGIT_AFTER.match(text, end))
+
+
 def malformed(text):
     """[(figure, start, end)]: figures whose space grouping is broken ("2 340 00")."""
     out = []
-    for match in _GROUPED.finditer(_nfc(text)):
+    text = _nfc(text)
+    for match in _GROUPED.finditer(text):
+        if _phone_like(text, match.start(), match.end()):
+            continue
         groups = re.split("[%s]" % _SPACE, match.group(0))
         tail = groups[1:]
         if any(len(g) == 3 for g in tail) and any(len(g) != 3 for g in tail):

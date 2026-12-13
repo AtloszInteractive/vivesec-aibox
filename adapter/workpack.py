@@ -39,6 +39,7 @@ import time
 
 import corpus
 import drivestore
+import period_checks
 import period_columns
 import requirement_register
 import source_exclude
@@ -632,6 +633,7 @@ class WorkPack:
                 lines.extend(_table_notes(catalog.get(name) or {}))
                 lines.extend(_column_notes(catalog.get(name) or {}))
                 lines.extend(_summary_notes(store, catalog.get(name) or {}))
+            lines.extend(_file_total_notes(store, pack_file.path))
             if pack_file.text.strip():
                 lines.append("TEXT %d characters%s: %s" % (
                     len(pack_file.text), _ocr_note(pack_file.ocr), _excerpt(pack_file.text)))
@@ -705,10 +707,40 @@ def _column_notes(entry):
                        "ratio is computed from the sums of the columns it is made of"
                        % ", ".join(ratios))
     source = entry.get("source") or {}
-    context = [source.get(key) for key in ("file", "path", "title")] + \
-        [str(note) for note in source.get("notes") or [] if note]
+    context, names = period_checks._context(source)
     out.extend(period_columns.describe(
-        [(column["name"], column.get("original")) for column in columns], context))
+        [(column["name"], column.get("original")) for column in columns], context, names))
+    return out
+
+
+def _file_total_notes(store, path):
+    """50/2 (AI2): the total of a file's sheets over the same periods, from each sheet's
+    own total row, for the planner: a total over the sheets adds the current part years
+    and the same periods, never a sheet's full year or another year's column."""
+    out = []
+    for total in period_checks.file_totals(store):
+        if total["file"] != path:
+            continue
+        figures = {key: round(value, 2) for key, value in total["figures"].items()}
+        current = next(key for key in figures if key[0] == "current")
+        same = sorted((key for key in figures if key[0] == "same" and key[1] < current[1]),
+                      reverse=True)
+        if not same:
+            continue
+        same = same[0]
+        end = total["end"]
+        until = " to %02d-%02d" % end[1:] if end and end[1:] != (12, 31) else ""
+        parts = ["%s %s / %s" % (sheet, _figure(values[current]), _figure(values[same]))
+                 for sheet, values in total["sheets"]]
+        change = (figures[current] / figures[same] - 1) * 100 if figures[same] else None
+        out.append("  TOTAL OF THE SHEETS (each sheet's own total row, the same periods): "
+                   "%s%s = %s; %s, the same period%s = %s%s. Per sheet (%s / %s): %s. A "
+                   "total over the sheets adds exactly these columns; never a sheet's full "
+                   "year or another year's column, and never a SUM over the rows"
+                   % (current[1], until, _figure(figures[current]), same[1], until,
+                      _figure(figures[same]),
+                      "; change %+.2f%%" % change if change is not None else "",
+                      current[1], same[1], "; ".join(parts)))
     return out
 
 

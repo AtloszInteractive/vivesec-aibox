@@ -399,6 +399,49 @@ SETTLED = ("(The box compared this file with %s over every row; its REGISTER COM
            "decides which records are missing or contradict. What this reading said was "
            "missing came from parts of the file only and was left out: %d sentences.)")
 _SENTENCE = re.compile(r"(?<=[.!?;])\s+")
+# 51/2 (AI21): "csak 3 minta centrifugálási eseménye … szerepel", "… csak az M-26-04411 és
+# M-26-04413 esetén vannak", "ez az egyetlen minta, amelynél …": which records have
+# something, read from parts of the file
+_ONLY_COUNT = re.compile(r"\b(?:csak|kiz[aá]r[oó]lag|mind[oö]ssze|only|just|nur|lediglich|kun)"
+                         r"\s+(?:\d+|egy|k[eé]t|h[aá]rom|one|two|three|ein\w*|zwei|drei|en|et"
+                         r"|to|tre)\b", re.IGNORECASE)
+_ONLY = re.compile(r"\b(?:csak|kiz[aá]r[oó]lag|only|nur|kun)\s+(?:(?:az?|the|bei|for|ved)\s+)?",
+                   re.IGNORECASE)
+_ONLY_ONE = re.compile(r"\begyetlen\s+(?:olyan\s+)?[^\W\d_]+,?\s+amely|\bthe\s+only\s+\w+\s+"
+                       r"(?:that|which|with|where)\b|\bder\s+einzige|\bden\s+eneste", re.IGNORECASE)
+_ITEM = re.compile(r"\s*(?:[-*+\u2022]|\d{1,3}[.)])\s+")
+_QUOTE = re.compile(r"\"[^\"\n]+\"(?:\s*\(p\.[^)\n]*\))?")
+
+
+def _only_some(sentence):
+    """Whether a sentence says only some records have something (see _ONLY_COUNT)."""
+    if _ONLY_COUNT.search(sentence) or _ONLY_ONE.search(sentence):
+        return True
+    return any(absence_check.identifiers(sentence[m.end():m.end() + 40].split(" ")[0])
+               for m in _ONLY.finditer(sentence))
+
+
+def _settled_line(line):
+    """(the line without what it says is missing, sentences left out). A finding of the
+    reading ("- M-26-04414-nek csak beérkezési eseménye van; centrifugálás … hiányzik.
+    "idopont: …" (p.1)") keeps only its quote, the file's own words; another line loses
+    its sentences saying it, the record named in the sentence or in the line (51/2)."""
+    parts = _SENTENCE.split(line)
+    named = bool(absence_check.identifiers(line))
+
+    def missing(sentence):
+        return (absence_check.absent_claim(sentence) or _only_some(sentence)) \
+            and (named or bool(absence_check.identifiers(sentence)))
+
+    gone = [s for s in parts if missing(s)]
+    if not gone:
+        return line, 0
+    item = _ITEM.match(line)
+    if item:
+        quotes = _QUOTE.findall(line)
+        return (item.group(0) + " ".join(quotes) if quotes else ""), len(parts) - len(quotes)
+    kept = [s for s in parts if s not in gone]
+    return " ".join(kept), len(gone)
 
 
 def settle(contexts):
@@ -419,12 +462,10 @@ def settle(contexts):
             continue
         lines, dropped = [], 0
         for line in str(context.get("text") or "").split("\n"):
-            parts = _SENTENCE.split(line)
-            kept = [s for s in parts if not (absence_check.absent_claim(s)
-                                             and absence_check.identifiers(s))]
-            dropped += len(parts) - len(kept)
-            if kept:
-                lines.append(" ".join(kept))
+            kept, gone = _settled_line(line)
+            dropped += gone
+            if kept.strip():
+                lines.append(kept)
         if not dropped:
             out.append(context)
             continue

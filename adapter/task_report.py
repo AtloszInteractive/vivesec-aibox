@@ -91,13 +91,14 @@ import letter_findings
 import period_checks
 import pptx_master
 import rank_claims
+import recurrence
 import report_layout
 import source_instruction
 import spelling
 import task_figures
 import templates
 import xlsx
-
+import xlsx_look
 VERSION = 1
 LANGS = ("en", "hu", "da", "de")
 LANG_NAMES = {"en": "English", "hu": "Hungarian", "da": "Danish", "de": "German"}
@@ -501,6 +502,9 @@ TEXT = {
     "page": ("Page {page} of {pages}", "Oldal {page} / {pages}", "Side {page} af {pages}",
              "Seite {page} von {pages}"),
     "overview": ("Overview", "Áttekintés", "Oversigt", "Übersicht"),
+    "findings": ("Findings", "Megállapítások", "Konklusioner", "Feststellungen"),
+    "finding": ("Finding", "Megállapítás", "Konklusion", "Feststellung"),
+    "section": ("Section", "Szakasz", "Afsnit", "Abschnitt"),
     "request": ("Request", "Kérés", "Anmodning", "Anfrage"),
     "created": ("Created", "Készült", "Oprettet", "Erstellt"),
     "sheet": ("Sheet", "Munkalap", "Ark", "Blatt"),
@@ -536,6 +540,16 @@ TEXT = {
     "control": ("Control", "Kontroll", "Kontrol", "Kontrolle"),
     "kind": ("Kind", "Fajta", "Type", "Art"),
     "result": ("Result", "Eredmény", "Resultat", "Ergebnis"),
+    # AH2: the report's own deck
+    "deck_items": ("{title}: {n} items", "{title}: {n} tétel", "{title}: {n} punkter",
+                   "{title}: {n} Punkte"),
+    "deck_point": ("Item", "Pont", "Punkt", "Punkt"),
+    "deck_details": ("Details", "Részletek", "Detaljer", "Details"),
+    "deck_context": ("Background", "Háttér", "Baggrund", "Hintergrund"),
+    "chart_highest": ("Highest: {label} ({value})", "Legnagyobb: {label} ({value})",
+                      "Højest: {label} ({value})", "Höchster Wert: {label} ({value})"),
+    "chart_lowest": ("Lowest: {label} ({value})", "Legkisebb: {label} ({value})",
+                     "Lavest: {label} ({value})", "Niedrigster Wert: {label} ({value})"),
     "description": ("Description", "Leírás", "Beskrivelse", "Beschreibung"),
     "status": ("Status", "Állapot", "Status", "Status"),
     "query": ("Query", "Lekérdezés", "Forespørgsel", "Abfrage"),
@@ -682,6 +696,24 @@ TEXT = {
         "({n} af {of} dokumenter uden det)",
         "Das Ergebnis nennt den in der Anfrage verlangten Nettobetrag für jedes Dokument "
         "({n} von {of} Dokumenten ohne ihn)"),
+    # AI1 (asked_amounts.py): the code's amounts agree, and the ones added at their minimum
+    "control_amounts_agree": (
+        "Every document's net + VAT = gross ({n} of {of} documents differ)",
+        "Minden dokumentumnál nettó + ÁFA = bruttó ({of} dokumentumból {n} eltér)",
+        "For hvert dokument er netto + moms = brutto ({n} af {of} dokumenter afviger)",
+        "Bei jedem Dokument ist Netto + MwSt. = Brutto ({n} von {of} Dokumenten weichen "
+        "ab)"),
+    "control_amounts_minimum": (
+        "{n} document(s) write an amount as a minimum (\u201cfrom\u201d): the totals add it "
+        "at its minimum, so they are at least these (column \u201cOf it, at least\u201d)",
+        "{n} dokumentum minimumként (\u201e-tól\u201d) ír összeget: az összesítés a "
+        "minimummal számol, a végösszeg tehát legalább ennyi (\u201eEbből legalább\u201d "
+        "oszlop)",
+        "{n} dokument(er) angiver et beløb som minimum (\u00bbfra\u00ab): summerne medregner "
+        "det med minimum, de er altså mindst disse (kolonnen \u00bbHeraf mindst\u00ab)",
+        "{n} Dokument(e) nennen einen Betrag als Mindestbetrag (\u201eab\u201c): die Summen "
+        "zählen ihn mit dem Mindestbetrag, sie sind also mindestens so hoch (Spalte "
+        "\u201eDavon mindestens\u201c)"),
     # W2: a ranking, breakdown or summary left without a row
     "control_empty_result": (
         "{table}: the table has rows (the source tables have data, yet every row was "
@@ -1938,10 +1970,11 @@ def _source_headers(store):
     return {name: header for name, header in found.items() if name not in clash}
 
 
-def _readable_headers(report, heads, lang):
+def _readable_headers(report, heads, lang, tables=None):
     """The engine's own column (`_row`) as words, and a result column that only shows
-    its query alias ("ervenyes_ig") as the header of the source column it keeps."""
-    for table in report["tables"]:
+    its query alias ("ervenyes_ig") as the header of the source column it keeps.
+    `tables`: the tables to see to, the report's result tables by default."""
+    for table in report["tables"] if tables is None else tables:
         keys = table.get("keys") or []
         for index, label in enumerate(table["columns"]):
             key = str(keys[index]) if index < len(keys) else str(label)
@@ -1993,7 +2026,7 @@ def _accent_forms(store, texts, query):
     return forms
 
 
-def _accented_headers(report, store, texts, query, lang):
+def _accented_headers(report, store, texts, query, lang, tables=None):
     """Q8 (R-M4, 4th part): a column label written without accents ("Tanusitvany
     azonosito", "ervenyes ig": a query alias or an extracted field that names no source
     column exactly) gets the accents its words have in the sources ("Tanúsítvány
@@ -2001,14 +2034,16 @@ def _accented_headers(report, store, texts, query, lang):
     has an accent already, and an English report, stay as they are. A parameter's label
     gets them too: its name is an ASCII snake_case one ("elteresi_szintek"), shown as it
     is when no editor translated it (a failed task's report has none; UC04: "Elteresi
-    szintek")."""
+    szintek"). `tables`: the tables to see to, the report's result tables by default
+    (50/3: the workbook's tables behind a letter)."""
     if lang == "en":
         return
+    tables = report["tables"] if tables is None else tables
 
     def plain(label):
         return isinstance(label, str) and label.isascii() and _WORD.search(label)
 
-    labels = [label for table in report["tables"] for label in table["columns"]
+    labels = [label for table in tables for label in table["columns"]
               if plain(label)] + \
         [row.get("label") for row in report.get("parameters") or [] if plain(row.get("label"))]
     if not labels:
@@ -2026,7 +2061,7 @@ def _accented_headers(report, store, texts, query, lang):
             return spelt.upper()
         return spelt[:1].upper() + spelt[1:] if word[:1].isupper() else spelt
 
-    for table in report["tables"]:
+    for table in tables:
         table["columns"] = [_WORD.sub(swap, label)
                             if isinstance(label, str) and label.isascii() else label
                             for label in table["columns"]]
@@ -2111,12 +2146,17 @@ finding. Write at most three sections, each two to four sentences or up to four 
 about 150 to 250 words of text in all. The tables and \
 the workbook hold the details; never walk through them row by row.
 - Never write a table and never copy rows. Never compute a figure of your own: no sums, \
-differences, shares, averages or rankings that are not in the tables.
+differences, shares, averages or rankings that are not in the tables, and never count rows \
+(how many are red, open, late): write only the counts the tables list under "counts", \
+number words included (five, three).
 - Every number in your text must appear in the tables, the controls, the parameters or the \
 request shown to you, written as shown there. When a figure you want is not shown, refer to \
 the table by its title instead of writing a number.
 - Say what the tables show, what the controls found, and what is assumed or still open. Do \
 not invent causes, facts or recommendations the input does not support.
+- When a document is compared with a list of points, the table tells which listed points the \
+document mentions, not everything it mentions: never write that it mentions "only" some \
+points or nothing else.
 - In a section's "tables", list the ids of the tables the section discusses, each table at \
 most once in the whole report. "In the document" under TABLES tells how the code shows a \
 table: whole, as an extract of a few rows, or in the workbook only. A table you do not place \
@@ -2147,6 +2187,22 @@ def editor_system(lang):
     return EDITOR_SYSTEM.replace("TRANSLATE_RULE\n", TRANSLATE_RULE + "\n" if translate else "") \
         .replace("TRANSLATE_SCHEMA", ', "translations": {"x1": "..."}' if translate else "") \
         .replace("LANGUAGE", LANG_NAMES[lang])
+
+
+def value_counts(table, max_values=6, max_columns=6):
+    """[(column label, [(value, rows)])] of the text columns of a result table that hold a few
+    values over more rows (a level, a status): the counts the editor may write, so it never
+    counts rows itself (a count of 4 red and 4 yellow written as five and three)."""
+    out = []
+    for index, label in enumerate(table["columns"]):
+        counts = {}
+        for row in table["rows"]:
+            value = row[index] if index < len(row) else None
+            if isinstance(value, str) and value.strip():
+                counts[value.strip()] = counts.get(value.strip(), 0) + 1
+        if 2 <= len(counts) <= max_values and sum(counts.values()) > len(counts):
+            out.append((label, sorted(counts.items(), key=lambda item: (-item[1], item[0]))))
+    return out[:max_columns]
 
 
 def editor_prompt(report, result, items):
@@ -2217,6 +2273,11 @@ def editor_prompt(report, result, items):
         if len(table["rows"]) > PROMPT_ROWS:
             lines.append("  (%d more rows, not shown; all of them are in the report)"
                          % (len(table["rows"]) - PROMPT_ROWS))
+        counts = value_counts(table)
+        if counts:
+            lines.append("  counts of all rows by value (the only counts to write): " + "; ".join(
+                "%s: %s" % (label, ", ".join("%s %d" % item for item in found))
+                for label, found in counts))
     if not report["tables"]:
         lines.append("(none)")
     if lang != "en" and items.items:
@@ -2341,6 +2402,12 @@ def _period_asks(periods):
                         "sheet's rows, which do not add up to its own total row. Compute it "
                         "from the total row's figures: against the same period of %s it is "
                         "%s." % (wrong["said"], name, wrong["year"], wrong["want"]))
+        elif wrong["kind"] == "year":
+            # 50/2 (AI2): the two years of a sheet swapped
+            asks.append("Your text gives %s for %s in %s, but that is the sheet's figure of "
+                        "%s: its %s figure is %s (%s). Give each year its own column's "
+                        "figure." % (wrong["said"], name, wrong["year"], wrong["other"],
+                                     wrong["year"], wrong["want"], wrong["column"]))
         else:
             asks.append("Your text gives %s for %s, but the sheet's own total row gives %s "
                         "(%s): write the total row's figure." % (
@@ -2714,8 +2781,27 @@ gives one). The sections are the letter's parts in their order, each with an emp
 heading: the addressee (when the sources name one), the salutation, two to five \
 paragraphs of running sentences, the closing with the sender's name. No bullet lines, no \
 numbered points, no table, no headings. A date only as the sources or the request write \
-it. The title is the letter's subject; the summary is one sentence on what the letter is \
-for (it is not printed in the letter)."""
+it. The title is the letter's subject; the summary is one plain sentence naming the matter \
+the letter deals with and its main result, not the letter itself (it must not begin with "The \
+letter" and must not say on whose side it is written; it is not printed in the letter)."""
+PROSE_LETTER_SELF = {
+    "en": r"(?:the|this|our)\s+(?:cover\s+)?(?:letter|e-?mail|message)",
+    "hu": r"(?:a|az|ez a|ezen)\s+(?:kísérő|kisero)?\s*(?:levél|level|e-?mail|üzenet)",
+    "da": r"(?:det|dette|vores)\s+(?:følge)?brev",
+    "de": r"(?:der|dieser|unser)\s+(?:begleit)?(?:brief|schreiben|e-?mail)",
+}
+
+
+def letter_summary(summary, title, lang):
+    """48/7 (AH5): a letter's one-sentence summary that talks about the letter itself
+    ("A levél a ... oldaláról ... hogy") reads as a muddle whoever wrote it: the title,
+    the letter's subject, stands in for it. Not model-dependent: the check is on the
+    first words only, so a summary about the matter is kept."""
+    text = " ".join(str(summary or "").split())
+    pattern = PROSE_LETTER_SELF.get(lang) or PROSE_LETTER_SELF["en"]
+    if text and re.match(pattern + r"\b", text, re.IGNORECASE):
+        return " ".join(str(title or "").split())
+    return text
 PROSE_TABLE_ROWS = 40   # the rows of a table given to the writer of a letter
 _LIST_MARK = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+")
 
@@ -2771,6 +2857,14 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     if letter:
         report["letter"] = True
     report["tables"] = []
+    # AH3: the workbook has no letter: it takes the tables the task calculated
+    report["data_tables"] = [dict(table, name=pretty_label(table["name"]),
+                                  columns=[pretty_label(c) for c in table["columns"]])
+                             for table in _tables(result, lang) if table["rows"]]
+    # 50/3 (AI3): their headers read as the result tables' do (source headers, accents)
+    _readable_headers(report, _source_headers(store), lang, tables=report["data_tables"])
+    _accented_headers(report, store, texts, result.get("request"), lang,
+                      tables=report["data_tables"])
     report["status_line"] = phrase("status_prose", lang)
     # the planner's words are about a calculation that did not take place
     report["assumptions"], report["not_covered"] = [], []
@@ -2843,6 +2937,8 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     report["editor"]["status"] = "written"
     report["title"] = found["title"] or phrase("task_result", lang)
     report["summary"] = found["summary"]
+    if letter:
+        report["summary"] = letter_summary(report["summary"], report["title"], lang)
     report["sections"] = [dict(section, tables=[]) for section in found["sections"]
                           if section["heading"] or section["text"]]
     if letter:
@@ -3179,11 +3275,30 @@ def _near_source_labels(report, result, store, texts, labels):
             holder[key][index] = value
 
 
+_JOINED_SUM = re.compile(r"(?<![\w+])(\d+)\+([^\W\d_]+)\+(\d+)[+ ]?\2\b")
+
+
+def joined_sums(text):
+    """50/13 (AI14): a sum of two durations a writer ran together with plus signs
+    ("24+hó+12 hó") written out again ("24 hó + 12 hó")."""
+    return _JOINED_SUM.sub(r"\1 \2 + \3 \2", text) if isinstance(text, str) and "+" in text \
+        else text
+
+
 def _collapse(report):
     """42/7 (AE18): the degenerate runs of the editor's own text (answer_guard.
-    collapse_degenerate): its title, summary, sections, notes and questions."""
+    collapse_degenerate): its title, summary, sections, notes and questions. 50/13 (AI14):
+    and the sums of durations the writer's text cells and sentences ran together."""
     def one(text):
-        return answer_guard.collapse_degenerate(text)[0] if isinstance(text, str) else text
+        return joined_sums(answer_guard.collapse_degenerate(text)[0]) \
+            if isinstance(text, str) else text
+    for table in (report.get("tables") or []) + (report.get("data_tables") or []):
+        formats = table.get("formats") or []
+        for row in table.get("rows") or []:
+            for column, cell in enumerate(row):
+                if isinstance(cell, str) and (column >= len(formats)
+                                              or formats[column] in ("auto", "text")):
+                    row[column] = joined_sums(cell)
     report["title"] = one(report["title"])
     report["summary"] = one(report["summary"])
     for section in report["sections"]:
@@ -3742,6 +3857,15 @@ def local_time(now=None, offset=None):
     return time.gmtime(now + offset * 60) if offset is not None else time.localtime(now)
 
 
+def zone_label(offset=None):
+    """The zone of `local_time`'s stamp: the box's IANA zone ("Europe/Budapest"; "UTC" when
+    the container has none), or "UTC+02:00" for the caller's offset in minutes."""
+    if offset is None:
+        return recurrence.box_zone()[1]
+    sign = "-" if offset < 0 else "+"
+    return "UTC%s%02d:%02d" % (sign, abs(offset) // 60, abs(offset) % 60)
+
+
 def render_docx(report, frame=None, now=None, offset=None, logo=None):
     """The report as a short .docx (bytes): see the module doc. `frame` is an
     organisation's templates.DocxFrame or None for the built-in look, whose page
@@ -3882,11 +4006,12 @@ def _origin_kind(table, lang, report=None):
     return kind
 
 
-def _overview(report, sheets, now, offset=None):
+def _overview(report, sheets, now, offset=None, listed=True):
     """The overview sheet: the title, status, request, summary, the tables (where they
-    are), the parameters and the controls."""
+    are; `listed` false: the tables are not in the document, only the sheets), the
+    parameters and the controls."""
     lang = report["lang"]
-    place = placements(report)
+    place = placements(report) if listed else {}
     rows, styles, cells, heights, merges = [], {}, {}, {}, []
     wide = sum(_OVERVIEW_WIDTHS[1:]) - 4
 
@@ -3915,13 +4040,16 @@ def _overview(report, sheets, now, offset=None):
         labelled(phrase("request", lang), str(report["request"]))
     if report["summary"]:
         labelled(phrase("summary", lang), report["summary"])
-    labelled(phrase("created", lang), time.strftime("%Y-%m-%d %H:%M", local_time(now, offset)))
-    line([])
-    line([phrase("tables", lang)], "label")
-    line([phrase(key, lang) for key in ("name", "sheet", "row_count", "in_document")], "head")
-    for table in report["tables"]:
-        line([table["name"], sheets[table["id"]], len(table["rows"]),
-              phrase("shown_" + place[table["id"]], lang)])
+    labelled(phrase("created", lang), "%s (%s)" % (
+        time.strftime("%Y-%m-%d %H:%M", local_time(now, offset)), zone_label(offset)))
+    if report["tables"]:
+        line([])
+        line([phrase("tables", lang)], "label")
+        keys = ("name", "sheet", "row_count") + (("in_document",) if listed else ())
+        line([phrase(key, lang) for key in keys], "head")
+        for table in report["tables"]:
+            line([table["name"], sheets[table["id"]], len(table["rows"])] +
+                 ([phrase("shown_" + place[table["id"]], lang)] if listed else []))
     if report["parameters"]:
         line([])
         line([phrase("parameters", lang)], "label")
@@ -3952,31 +4080,66 @@ def _overview(report, sheets, now, offset=None):
             "print": {"landscape": False, "fit_width": True}}
 
 
-def render_xlsx(report, now=None, offset=None):
-    """The report as an .xlsx (bytes): the overview, one sheet per table (every row,
-    number formats, a frozen and filtered header), then the trace with every query."""
+def _text_tables(report):
+    """The items of a report's text as one table (AH3: a result with no table of its own,
+    a letter, still gives the workbook a first sheet): a row per paragraph or list item of
+    each section (or of the summary), with the section's heading when any has one."""
     lang = report["lang"]
+    parts = [(section.get("heading") or "", section.get("text") or "")
+             for section in report.get("sections") or []] or [("", report.get("summary") or "")]
+    rows = [[heading, _LIST_MARK.sub("", line).strip()]
+            for heading, text in parts for line in str(text).splitlines() if line.strip()]
+    if not rows:
+        return []
+    headed = any(row[0] for row in rows)
+    columns = [phrase("section", lang), phrase("finding", lang)] if headed \
+        else [phrase("finding", lang)]
+    return [{"id": "t1", "name": phrase("findings", lang), "origin": "plan", "working": False,
+             "restored": False, "columns": columns, "formats": ["text"] * len(columns),
+             "rows": rows if headed else [[row[1]] for row in rows]}]
+
+
+def xlsx_tables(report):
+    """(tables, listed) a workbook shows: the report's result tables (`listed`: they are
+    in the document too), else the tables the task calculated behind a prose report,
+    else the items of its text."""
+    if report["tables"]:
+        return report["tables"], True
+    return report.get("data_tables") or _text_tables(report), False
+
+
+def render_xlsx(report, now=None, offset=None, frame=None, logo=None):
+    """The report as an .xlsx (bytes): the result tables first (the first on a sheet with
+    the title, the organisation's `logo` and the colours and font of its Word `frame`; every
+    row, number formats, a frozen and filtered header), the overview, then the trace with
+    every query last."""
+    lang = report["lang"]
+    tables, listed = xlsx_tables(report)
+    report = dict(report, tables=tables)
     names = sheet_names(report)
-    place = placements(report)
-    sheets = [_overview(report, names, now, offset)]
-    for table in report["tables"]:
+    place = placements(report) if listed else {}
+    sheets = []
+    for table in tables:
         formats = column_formats(table, report["codes"])
-        sheets.append({"name": names[table["id"]], "look": True,
-                       "formats": [excel_format(fmt) for fmt in formats],
-                       "print": {"landscape": len(table["columns"]) > 8, "fit_width": True},
-                       "rows": [list(table["columns"])] + [
-                           [_xlsx_cell(value, fmt, report)
-                            for value, fmt in zip(row, formats)]
-                           for row in table["rows"]]})
+        sheet = {"name": names[table["id"]], "look": True,
+                 "formats": [excel_format(fmt) for fmt in formats],
+                 "print": {"landscape": len(table["columns"]) > 8, "fit_width": True},
+                 "rows": [list(table["columns"])] + [
+                     [_xlsx_cell(value, fmt, report)
+                      for value, fmt in zip(row, formats)]
+                     for row in table["rows"]]}
+        sheets.append(xlsx.with_band(sheet, report["title"] or table["name"], logo)
+                      if not sheets else sheet)
+    sheets.append(_overview(report, names, now, offset, listed))
     trace = [[phrase(key, lang) for key in ("kind", "name", "description", "row_count", "status",
                                           "query")]]
     if report["stopped"] or report.get("stop_code"):
         trace.append([phrase("stop", lang), report.get("stop_code"), _stop_reason(report), None,
                       report["stopped"], None])
-    for table in report["tables"]:
+    for table in tables:
         trace.append([phrase("result_table", lang), table["name"],
                       _origin_kind(table, lang, report), len(table["rows"]),
-                      phrase("shown_" + place[table["id"]], lang), None])
+                      phrase("shown_" + place[table["id"]], lang) if listed else None, None])
     for record in report["trace"]["recipes"]:
         for step in record["steps"]:
             trace.append([phrase("method_step", lang), step.get("name"),
@@ -3993,10 +4156,11 @@ def render_xlsx(report, now=None, offset=None):
         trace.append([phrase("task_control", lang), control.get("name"), control.get("rule"),
                       control.get("rows"), control.get("error") or control.get("status"),
                       control.get("sql")])
-    sheets.append({"name": names["trace"], "rows": trace, "look": True,
+    sheets.append({"name": names["trace"], "rows": trace, "look": True, "tab": "A6A6A6",
                    "widths": [16, 28, 50, 8, 16, 100],
                    "print": {"landscape": True, "fit_width": True}})
-    return xlsx.workbook(sheets, title=report["title"], now=now)
+    return xlsx.workbook(sheets, title=report["title"], now=now, logo=logo,
+                         brand=xlsx_look.from_frame(frame))
 
 
 # -- PPTX --------------------------------------------------------------------------------
@@ -4091,7 +4255,7 @@ def _fit_slide(slide):
     bullets of their own when each is short enough, else its first sentence; at most
     DECK_BULLETS show; what is not shown goes to the presenter's notes, word for word."""
     bullets = list(slide.get("bullets") or [])
-    if not bullets or slide.get("cover") or slide.get("final"):
+    if not bullets or slide.get("cover") or slide.get("final") or slide.get("spread"):
         return slide
     slide, notes, shown = dict(slide), [], []
     table = slide.get("table")
@@ -4155,9 +4319,23 @@ def _deck_table(table, report, place, sheet, whole=False):
                             sheet=sheet))
     elif len(indexes) < len(rows):
         notes.append(phrase("every_row", lang, sheet=sheet))
-    return {"header": [pretty_label(table["columns"][c]) for c in columns], "rows": shown,
+    grid = {"header": [pretty_label(table["columns"][c]) for c in columns], "rows": shown,
             "align": ["r" if formats[c].startswith(("number:", "percent:", "points:")) else None
-                      for c in columns]}, " ".join(notes)
+                      for c in columns]}
+    weights = _column_weights(grid)
+    if weights:
+        grid["weights"] = weights
+    return grid, " ".join(notes)
+
+
+def _column_weights(grid):
+    """The columns' relative widths by the length of their text (a short column narrow, a
+    long text wide), or None when they are alike enough to share the width equally."""
+    cells = [grid["header"]] + list(grid["rows"])
+    weights = [max(len(str(grid["header"][c])) + 3,
+                   min(60, sum(len(str(row[c])) if c < len(row) else 0 for row in cells)
+                       // len(cells)), 10) for c in range(len(grid["header"]))]
+    return weights if max(weights) >= 2 * min(weights) else None
 
 
 def _bullet_notes(report):
@@ -4272,6 +4450,225 @@ def _outline_slides(report):
     return slides
 
 
+DECK_CHARTS = 1             # AH2: charts the report's own deck adds (on a master with a chart layout)
+LEAD_CHARS = 64             # AH2: a paragraph's opening sentence this short is its slide's title
+LEAD_WORDS = 6
+FURNITURE_CHARS = 300
+_FURNITURE = re.compile(
+    r"(?i)(?:\br\u00e9sz\u00e9re\b|\bt\u00e1rgy\s*:|\btisztelt\b|\bkedves\b|"
+    r"\b\u00fcdv\u00f6zlettel\b|\btisztelettel\b|\bdear\b|\bsincerely\b|\bregards\b|"
+    r"\bsubject\s*:|\bsehr geehrte|\bmit freundlichen\b|\bbetreff\s*:|\bk\u00e6re\b|"
+    r"\bmed venlig\b|\bvenlig hilsen\b|\bemne\s*:)")
+_FOLLOWING = re.compile(r"\s*(?:a k\u00f6vetkez\u0151k?|az al\u00e1bbiak?|the following|"
+                        r"as follows|f\u00f8lgende|folgende|wie folgt)\s*$", re.I)
+_REFERENCE = re.compile(
+    r"(?<![\w.])(\d{1,3}(?:\.\d{1,3})+)\.?(?=\s+(?:pont|point|section|clause|article|cikk|"
+    r"punkt|abschnitt|ziffer|afsnit|paragraf|bekezd))|"
+    r"(?:\b(?:section|clause|article|punkt|abschnitt|ziffer|afsnit|paragraf|pont)\s+|\u00a7\s*)"
+    r"(\d{1,3}(?:\.\d{1,3})*)", re.I)
+
+
+def _reference(text):
+    """The point a sentence is about ("Az 1.4 pontban", "Section 6.2", "§ 7"), or ""."""
+    match = _REFERENCE.search(str(text or ""))
+    return (match.group(1) or match.group(2)) if match else ""
+
+
+def _lead(sentence):
+    """A paragraph's opening sentence as its title ("Piros szintű eltérések."), or None:
+    a few words without a colon, a dash or a comma inside."""
+    lead = sentence.strip().rstrip(".:").strip()
+    if sentence.strip().endswith((".", ":")) and 0 < len(sentence) <= LEAD_CHARS and \
+            len(lead.split()) <= LEAD_WORDS and lead and not re.search(r"[:;,\u2013\u2014]", lead):
+        return lead
+    return None
+
+
+def _capital(text):
+    text = str(text or "").strip()
+    return text[:1].upper() + text[1:]
+
+
+_STOP = re.compile(r"(?<=[.!?])\s+")
+LONG_POINT = 400       # a point longer than this shows its opening clauses (else it stays whole)
+POINT_CHARS = 300
+_RELATIVE = re.compile(
+    r"(?i)^(?:amely\w*|ami\w*|akik\w*|which|that|who|where|welche\w*|die|der|das|som|hvilke\w*)\b")
+LEAD_CLAUSE_CHARS = 110
+
+
+def _plain_sentences(text):
+    """The sentences of a paragraph: a break after . ! ? before a capital, outside
+    brackets, not after a known abbreviation or a single letter (a ";" is no break)."""
+    parts, start = [], 0
+    for match in _STOP.finditer(text):
+        before = text[start:match.start()]
+        word = before.split()[-1] if before.split() else ""
+        stem = word.rstrip(".!?").lower()
+        if not text[match.end():][:1].isupper() or before.count("(") > before.count(")") or (
+                word.endswith(".") and (stem in _ABBREVIATIONS or len(stem) <= 1)):
+            continue
+        parts.append(before.strip())
+        start = match.end()
+    parts.append(text[start:].strip())
+    return [part for part in parts if part]
+
+
+def _lead_clause(sentence):
+    """The noun phrase a sentence opens with, when its comma continues with a relative
+    clause ("Red deviations, which only the partner may allow."): the paragraph's title; the
+    sentence itself stays its first bullet. None when the sentence is not such a one."""
+    text = sentence.strip()
+    if not text.endswith((".", ":")) or len(text) > LEAD_CLAUSE_CHARS:
+        return None
+    head, comma, rest = text.rstrip(".:").partition(", ")
+    if comma and _RELATIVE.match(rest.strip()) and 0 < len(head.split()) <= LEAD_WORDS and \
+            not re.search(r"[:;,()\u2013\u2014]", head):
+        return head.strip()
+    return None
+
+
+def _short_point(text):
+    """A point of at most LONG_POINT stays whole; a longer one shows its opening clauses up
+    to a comma, else words ("…")."""
+    if len(text) <= LONG_POINT:
+        return text
+    cut = text[:POINT_CHARS]
+    at = max(cut.rfind(", "), cut.rfind("; "))
+    cut = cut[:at] if at >= POINT_CHARS // 2 else cut.rsplit(" ", 1)[0]
+    return cut.rstrip(",;:\u2013- ") + "\u2026"
+
+
+def _paragraph_slides(text, lang, letter=False):
+    """AH2 (H4): (slides, notes) of a section without a heading or a table (a letter's
+    paragraph): a slide that says one thing. Its title is the paragraph's own: a short
+    opening sentence ("Red deviations."), the key words before a colon ("In summary: ..")
+    or the intro of a list ("The levels are the following: red ..; yellow ..") whose
+    parts are the bullets; the points it goes through one by one ("In point 1.4 ..")
+    are a table of the point and its sentence, word for word, and the title says how many
+    ("Red deviations: 4 items"). A letter's address, salutation or closing is no slide
+    (`notes`: the presenter's). Without such a title the paragraph's lines are the
+    bullets of a "Result" slide, as before."""
+    lines = _deck_lines(text)
+    if not lines:
+        return [], []
+    result = phrase("result", lang)
+    paragraph = " ".join(lines)
+    sentences = _plain_sentences(paragraph)
+    if letter and len(paragraph) <= FURNITURE_CHARS and len(sentences) <= 3 and (
+            _FURNITURE.search(paragraph) or paragraph.endswith(("!", ","))):
+        return [], [paragraph]
+    title, items, notes, listed = None, [], [], False
+    if len(lines) > 1:
+        title = _lead(lines[0])
+        items = lines[1:]
+    else:
+        for index, sentence in enumerate(sentences):
+            intro, colon, rest = sentence.partition(": ")
+            parts = [part.strip().rstrip(".").strip() for part in rest.split(";")]
+            intro = _FOLLOWING.sub("", intro).strip()
+            if colon and len(parts) >= 2 and all(parts) and 0 < len(intro) <= 100 and \
+                    intro.count("(") == intro.count(")"):
+                title, listed = _capital(intro), True
+                items = [_capital(part) for part in parts]
+                notes = sentences[:index] + sentences[index + 1:]
+                break
+        if not title:
+            head = pptx_master.split_head(paragraph)
+            if head and len(head[0]) <= LEAD_CHARS and ". " not in head[0]:
+                title, items = _capital(head[0]), _plain_sentences(_capital(head[2]))
+        if not title and len(sentences) > 1:
+            title = _lead(sentences[0])
+            items = sentences[1:]
+            clause = None if title else _lead_clause(sentences[0])
+            if clause:
+                title, items = _capital(clause), sentences
+    if not title:
+        # no title of its own: the deck gives it one (deck_slides), its sentences are the points
+        return [{"title": result, "spread": True, "untitled": True,
+                 "bullets": [_short_point(part) for line in lines
+                             for part in _plain_sentences(line)]}], []
+    keyed = [(_reference(item), item) for item in items]
+    rows = [[key, item] for key, item in keyed if key]
+    if len(rows) >= 2 and any(len(item) > DECK_BULLET_CHARS for _, item in rows):
+        others = [item for key, item in keyed if not key]
+        slide = {"title": phrase("deck_items", lang, title=title, n=len(rows)),
+                 "bullets": [item for item in others if len(item) <= DECK_BULLET_CHARS],
+                 "table": {"header": [phrase("deck_point", lang), phrase("deck_details", lang)],
+                           "rows": rows, "align": [None, None], "weights": [1, 7]},
+                 "note": ""}
+        notes += [item for item in others if len(item) > DECK_BULLET_CHARS]
+    else:
+        slide = {"title": title, "bullets": [_short_point(item) for item in items],
+                 "spread": True}
+        notes += [item for item in items if _short_point(item) != item]
+        if listed:
+            slide["list"] = True
+    if notes:
+        _add_notes(slide, notes)
+    return [slide], []
+
+
+def _auto_chart_slide(table, report):
+    """AH2 (H3): a chart of a table's figures after its slide, with the highest and the
+    lowest value beside it (deck_outline._auto_chart picks the columns); only on a master
+    with a chart layout ("needs"), None when the table has no such figures."""
+    import deck_outline
+    spec = deck_outline._auto_chart(table, report["codes"])
+    chart = _deck_chart(table, spec, report) if spec else None
+    if not chart:
+        return None
+    lang = report["lang"]
+    series = chart["series"][0]
+    values = series["values"]
+    high, low = values.index(max(values)), values.index(min(values))
+    bullets = [phrase("chart_highest", lang, label=chart["categories"][high],
+                      value=series["display"][high])]
+    if low != high:
+        bullets.append(phrase("chart_lowest", lang, label=chart["categories"][low],
+                              value=series["display"][low]))
+    return {"title": pretty_label(table.get("name") or series["name"]), "chart": chart,
+            "bullets": bullets, "needs": "chart_layout"}
+
+
+def _salutation_at(report):
+    """The index of a letter's salutation among its sections (the address block above it
+    is no slide either), -1 when the first sections hold none."""
+    for index, section in enumerate(report["sections"][:3]):
+        text = " ".join(_deck_lines(section["text"]))
+        if len(text) <= FURNITURE_CHARS and _FURNITURE.search(text) and \
+                text.endswith(("!", ",")):
+            return index
+    return -1
+
+
+DECK_DATA_TABLES = 6        # tables the task calculated that a deck of a text result shows
+
+
+def _data_table_slides(report, charts=0):
+    """The slides of the tables the task calculated behind a letter or another text result
+    (report["data_tables"]): a native table under its name each, after the text's slides
+    (pptx_master carries the rows over to continuation slides); a table that repeats another
+    is shown once; the first with figures to draw gets a chart slide when the deck has none."""
+    tables = [table for table in report.get("data_tables") or [] if table["rows"]]
+    sheets = sheet_names(dict(report, tables=tables))
+    slides, seen = [], set()
+    for table in tables:
+        signature = (tuple(table["columns"]),
+                     tuple(tuple(str(cell) for cell in row) for row in table["rows"]))
+        if signature in seen or len(seen) >= DECK_DATA_TABLES:
+            continue
+        seen.add(signature)
+        grid, note = _deck_table(table, report, FULL, sheets[table["id"]], whole=True)
+        slides.append({"title": table["name"], "table": grid, "note": note})
+        if charts < DECK_CHARTS:
+            chart = _auto_chart_slide(table, report)
+            if chart:
+                slides.append(chart)
+                charts += 1
+    return slides
+
+
 def deck_slides(report):
     """The report as slides (pptx_master's dicts): the cover, the summary, a slide per
     section (its text with its first table below it, its other tables on a slide each
@@ -4279,7 +4676,11 @@ def deck_slides(report):
     the DOCX shows, an extract saying "every row is on the sheet of the workbook";
     pptx_master carries rows that do not fit over to continuation slides) and the sources,
     which stay last. A slide shows at most DECK_BULLETS short bullets (_fit_slide); the
-    rest, and the notes (assumptions, open questions), are the presenter's notes. The
+    rest, and the notes (assumptions, open questions), are the presenter's notes. AH2: a
+    section without a heading or a table (a letter's paragraph) is a slide of its own
+    title (_paragraph_slides), a letter's address and salutation the notes; the first
+    table with figures to draw gets a chart slide after it, for a master with a chart
+    layout. The
     words are the report's (the editor's, the checked
     ones), the figures the stored rows' own; the cover has no date (the writer adds it).
     A report with a `deck` (deck_outline: the slides the request or its outline file asked
@@ -4299,10 +4700,18 @@ def deck_slides(report):
                "body": ([report["notice"]] if report.get("notice") else [])
                + ([report["status_line"]] if report["status"] != DONE else [])}]
     if report["summary"]:
-        slides.append({"title": phrase("summary", lang),
-                       "bullets": _deck_lines(report["summary"])})
+        summary = _deck_lines(report["summary"])
+        slides.append({"title": phrase("summary", lang), "spread": True,
+                       "bullets": [part for line in summary for part in _plain_sentences(line)]
+                       if report.get("letter") else summary})
     seen = set()
-    for section in report["sections"]:
+    furniture, charts = [], 0
+    salutation = _salutation_at(report) if report.get("letter") else -1
+    for index, section in enumerate(report["sections"]):
+        if index <= salutation:
+            # a letter's address block and its salutation are no slide
+            furniture += _deck_lines(section["text"])
+            continue
         keys = [key for key in section["tables"] if key in tables and key not in seen]
         seen.update(keys)
         shown = [key for key in keys if place[key] not in (WORKBOOK, EMPTY)]
@@ -4313,19 +4722,37 @@ def deck_slides(report):
         if not (lines or shown):
             continue
         heading = section["heading"] or ""
+        if not heading and not keys:
+            made, aside = _paragraph_slides(section["text"], lang, report.get("letter"))
+            slides.extend(made)
+            furniture += aside
+            continue
         if not shown:
             slides.append({"title": heading or phrase("result", lang), "bullets": lines})
         for number, key in enumerate(shown):
             grid, note = _deck_table(tables[key], report, place[key], sheets[key])
             if number:
                 slides.append({"title": tables[key]["name"], "table": grid, "note": note})
-                continue
-            title = heading or (phrase("result", lang) if lines else tables[key]["name"])
-            slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
+            else:
+                title = heading or (phrase("result", lang) if lines else tables[key]["name"])
+                slides.append({"title": title, "bullets": lines, "table": grid, "note": note})
+            if charts < DECK_CHARTS:
+                chart = _auto_chart_slide(tables[key], report)
+                if chart:
+                    slides.append(chart)
+                    charts += 1
+    context = False
+    for slide in slides:
+        if slide.pop("untitled", False):
+            slide["title"] = phrase("deck_details" if context else "deck_context", lang)
+            context = True
+    if not report["tables"]:
+        # a letter or a text result: the tables the task calculated are the deck's too
+        slides.extend(_data_table_slides(report, charts))
     slides = [_fit_slide(slide) for slide in slides]
     # the assumptions and open questions are the presenter's, on the summary (else the
-    # first slide after the cover)
-    _add_notes(slides[1 if len(slides) > 1 else 0], _bullet_notes(report))
+    # first slide after the cover); so are a letter's address, salutation and closing
+    _add_notes(slides[1 if len(slides) > 1 else 0], furniture + _bullet_notes(report))
     sources = _sources_slide(report)
     if sources:
         slides.append(sources)
@@ -4345,6 +4772,8 @@ def render_pptx(report, master=None, now=None, offset=None, logo=None):
             return pptx_master.build(master, slides, report["title"], lang=report["lang"])
         except pptx_master.FillError as e:
             sys.stderr.write("[adapter] slide master not used: %s\n" % e)
+    # the built-in look has no chart layout: the slides that need one stay out
+    slides = [slide for slide in slides if not slide.get("needs")]
     return docgen.render_pptx("", report["title"], slides=pptx_master.cap(
         pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo,
         lang=report["lang"])

@@ -24,6 +24,7 @@ import zipfile
 from xml.sax.saxutils import escape, quoteattr
 
 import aggregate
+import pdf_frame
 import pdffont
 
 FORMATS = ("md", "txt", "pdf", "docx", "pptx")
@@ -75,6 +76,20 @@ def with_extension(name, fmt):
             base = base[: -len(ext)]
             break
     return base + _EXT.get(fmt, ".md")
+
+
+_NAME_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[ T_]\d{2}[-:.]\d{2}(?:[-:.]\d{2})?)?[ _-]+")
+
+
+def name_title(name):
+    """A saved file's name as the title of its document: no extension, no date stamp in
+    front ("2026-12-13 04-01 Contract review.pptx" -> "Contract review")."""
+    base = (name or "").strip()
+    for ext in _EXT.values():
+        if base.lower().endswith(ext):
+            base = base[: -len(ext)]
+            break
+    return _NAME_STAMP.sub("", base).replace("_", " ").strip()
 
 
 # ---------------------------------------------------------------------------
@@ -637,11 +652,13 @@ def _docx_cell(text, align, bold, size, shade):
     return "<w:tc>%s<w:p>%s%s</w:p></w:tc>" % (tcpr, ppr, run)
 
 
-def docx_table(header, rows, align=None, size=None):
+def docx_table(header, rows, align=None, size=None, style=None):
     """A Word table (w:tbl XML) of display strings: bordered, 100% wide, the
     header row bold, shaded and repeated on every page, rows never split.
     `align` gives 'right'/'center'/None per column (default: numbers right);
-    `size` the font size in half-points (None: the document's)."""
+    `size` the font size in half-points (None: the document's). `style` (the id
+    of the organisation frame's table style, AH1) gives the borders, the header
+    row's shade and the banding instead of the built-in grey grid."""
     header = [str(c if c is not None else "") for c in header] if header else None
     rows = [[str(c if c is not None else "") for c in row] for row in rows]
     ncols = max([len(header or [])] + [len(r) for r in rows]) or 1
@@ -653,17 +670,25 @@ def docx_table(header, rows, align=None, size=None):
                  for c in range(ncols)]
     align = list(align) + [None] * (ncols - len(align))
     width = _TEXT_WIDTH // ncols
-    parts = ['<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>%s</w:tblBorders>'
-             '<w:tblLayout w:type="autofit"/><w:tblCellMar><w:left w:w="57" w:type="dxa"/>'
-             '<w:right w:w="57" w:type="dxa"/></w:tblCellMar>'
-             '<w:tblLook w:val="0020" w:firstRow="1" w:lastRow="0" w:firstColumn="0" '
-             'w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr><w:tblGrid>%s</w:tblGrid>'
-             % ("".join(_BORDER % side for side in
-                        ("top", "left", "bottom", "right", "insideH", "insideV")),
-                '<w:gridCol w:w="%d"/>' % width * ncols)]
+    if style:
+        parts = ['<w:tbl><w:tblPr><w:tblStyle w:val=%s/><w:tblW w:w="5000" w:type="pct"/>'
+                 '<w:tblLayout w:type="autofit"/><w:tblLook w:val="0420" w:firstRow="1" '
+                 'w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" '
+                 'w:noVBand="1"/></w:tblPr><w:tblGrid>%s</w:tblGrid>'
+                 % (quoteattr(style), '<w:gridCol w:w="%d"/>' % width * ncols)]
+    else:
+        parts = ['<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>%s'
+                 '</w:tblBorders><w:tblLayout w:type="autofit"/><w:tblCellMar><w:left w:w="57" '
+                 'w:type="dxa"/><w:right w:w="57" w:type="dxa"/></w:tblCellMar>'
+                 '<w:tblLook w:val="0020" w:firstRow="1" w:lastRow="0" w:firstColumn="0" '
+                 'w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr><w:tblGrid>%s'
+                 '</w:tblGrid>'
+                 % ("".join(_BORDER % side for side in
+                            ("top", "left", "bottom", "right", "insideH", "insideV")),
+                    '<w:gridCol w:w="%d"/>' % width * ncols)]
     if header is not None:
         parts.append('<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>%s</w:tr>' % "".join(
-            _docx_cell(text, align[c], True, size, True) for c, text in enumerate(header)))
+            _docx_cell(text, align[c], True, size, not style) for c, text in enumerate(header)))
     for row in rows:
         parts.append('<w:tr><w:trPr><w:cantSplit/></w:trPr>%s</w:tr>' % "".join(
             _docx_cell(text, align[c], False, size, False) for c, text in enumerate(row)))
@@ -827,7 +852,7 @@ def _docx_body(blocks, styles, numbering=None):
             align = block["align"] if block["align"] and any(block["align"]) else None
             # An empty paragraph after it: two tables in a row would merge into one.
             out.append(docx_table(block["header"], block["rows"], align,
-                                  table_font_size(ncols)) + "<w:p/>")
+                                  table_font_size(ncols), styles.get("table")) + "<w:p/>")
         elif kind == "rule":
             out.append("<w:p>%s</w:p>" % _docx_ppr(border=("bottom", 1)))
         elif kind == "audit":
@@ -1023,51 +1048,125 @@ def parse_chart(line):
     return {"unit": unit, "points": points[:8]}
 
 
-def parse_slides(text):
-    """Markdown -> [{'title', 'bullets': [...], 'body': [...], 'chart': ...}].
+SLIDE_COLUMNS = 6       # pptx_master.TABLE_COLUMNS: the columns a slide's table shows
+_COLUMNS_CUT = {
+    "en": "{shown} of {total} columns are shown.",
+    "hu": "A táblázat {total} oszlopából {shown} látható.",
+    "da": "{shown} af {total} kolonner vises.",
+    "de": "{shown} von {total} Spalten werden angezeigt.",
+}
+
+
+def _slide_table(block, lang):
+    """A markdown table (_table_block) as a slide's table {"header", "rows", "align",
+    "note"}: at most SLIDE_COLUMNS columns (the first and the last ones stay, the note
+    says so), the rows as long as the header; None for a table without a data row."""
+    header, rows = block.get("header"), [list(row) for row in block.get("rows") or []
+                                         if any(cell.strip() for cell in row)]
+    align = list(block.get("align") or [])
+    if header is None:
+        if len(rows) < 2:
+            return None
+        header, rows = rows[0], rows[1:]
+    if not rows or not any(cell.strip() for cell in header):
+        return None
+    width = len(header)
+    rows = [(row + [""] * width)[:width] for row in rows]
+    align = [("r" if value == "right" else None) for value in (align + [None] * width)[:width]]
+    keep = list(range(width))
+    note = ""
+    if width > SLIDE_COLUMNS:
+        head = (SLIDE_COLUMNS + 1) // 2
+        keep = keep[:head] + keep[width - (SLIDE_COLUMNS - head):]
+        note = _COLUMNS_CUT.get(lang, _COLUMNS_CUT["en"]).format(shown=SLIDE_COLUMNS,
+                                                                  total=width)
+    return {"header": [header[i] for i in keep], "rows": [[row[i] for i in keep] for row in rows],
+            "align": [align[i] for i in keep], "note": note}
+
+
+_SLIDE_HEADING = re.compile(r"^(#{1,6})\s+(\S.*)$")
+_RULE_LINE = re.compile(r"^(?:-{3,}|\*{3,}|_{3,})$")
+_QUOTE_MARK = re.compile(r"^>\s?")
+_NUMBERED = re.compile(r"^\d{1,2}[.)]\s+")
+
+
+def parse_slides(text, lang="en"):
+    """Markdown -> [{'title', 'bullets': [...], 'body': [...], 'chart': ..., 'table'?}].
 
     A '## ' heading starts a slide (the deck writes '## Slide N: Title'); the
     leading '# ' title becomes the cover slide. Text without any heading ends
-    up as a single slide so nothing is lost.
+    up as a single slide so nothing is lost. A pipe table (AH2) is the slide's native
+    table ("table", with a "note" in `lang` when columns are left out), its text above
+    it; a second table, or text after a table, goes on a slide of the same title.
     """
     title = ""
     slides = []
     current = None
+    pending = []
+
+    def follow(slide):
+        nxt = {"title": slide["title"], "bullets": [], "body": [], "chart": None}
+        slides.append(nxt)
+        return nxt
+
+    def flush():
+        nonlocal current
+        if not pending:
+            return
+        lines = list(pending)
+        del pending[:]
+        table = _slide_table(_table_block(lines)[1], lang)
+        if current is None:
+            current = {"title": title or "Slide 1", "bullets": [], "body": [], "chart": None}
+            slides.append(current)
+        if table is None:
+            current["body"].extend(strip_markers(line) for line in lines)
+            return
+        if current.get("table") or current.get("chart"):
+            current = follow(current)
+        note = table.pop("note")
+        current["table"] = table
+        if note:
+            current["note"] = note
+
     for raw in (text or "").replace("\r\n", "\n").split("\n"):
         line = raw.strip()
-        if line.startswith("## "):
-            head = strip_markers(line[3:]).strip()
+        if line.startswith("|") and line.endswith("|") and len(line) > 1:
+            pending.append(line)
+            continue
+        flush()
+        heading = _SLIDE_HEADING.match(line)
+        if heading and heading.group(1) == "#" and current is None:
+            title = strip_markers(heading.group(2)).strip()
+            continue
+        if heading:
+            head = strip_markers(heading.group(2)).strip().rstrip("#").strip()
             head = re.sub(r"^Slide\s+\d+\s*[:.\-]\s*", "", head)
             current = {"title": head, "bullets": [], "body": [], "chart": None}
             slides.append(current)
             continue
-        if line.startswith("# ") and current is None:
-            title = strip_markers(line[2:]).strip()
+        if not line or _RULE_LINE.match(line):
             continue
-        if not line:
-            continue
+        line = _QUOTE_MARK.sub("", line)
         clean = strip_markers(line)
         if current is None:
             current = {"title": title or "Slide 1", "bullets": [], "body": [],
                        "chart": None}
             slides.append(current)
-        if clean.startswith(("- ", "* ")):
-            clean = clean[2:].strip()
-            if _CHART_HEADER_RE.match(clean):
-                continue
-            chart = parse_chart(clean)
-            if chart and not current["chart"]:
-                current["chart"] = chart
-            else:
-                current["bullets"].append(clean)
+        bullet = clean.startswith(("- ", "* ")) or bool(_NUMBERED.match(clean))
+        if bullet:
+            clean = _NUMBERED.sub("", clean) if _NUMBERED.match(clean) else clean[2:].strip()
+        if _CHART_HEADER_RE.match(clean):
+            continue
+        chart = parse_chart(clean)
+        if current.get("table"):
+            # the text after a table (or a chart beside it) goes on a slide of its own
+            current = follow(current)
+        if chart and not current["chart"]:
+            current["chart"] = chart
         else:
-            if _CHART_HEADER_RE.match(clean):
-                continue
-            chart = parse_chart(clean)
-            if chart and not current["chart"]:
-                current["chart"] = chart
-            else:
-                current["body"].append(clean)
+            current["bullets" if bullet else "body"].append(clean)
+    flush()
     if not slides:
         slides = [{"title": title or "Slide 1", "bullets": [], "body": [],
                    "chart": None}]
@@ -1078,18 +1177,11 @@ def parse_slides(text):
 # pdf
 # ---------------------------------------------------------------------------
 
-_PAGE_W, _PAGE_H = 595, 842  # A4 in points
-_LEFT, _RIGHT = 56, 539
-_TOP, _BOTTOM = 786, 64
-_WIDTH = _RIGHT - _LEFT
 _FONT_RESOURCES = (("regular", b"F1"), ("bold", b"F2"), ("mono", b"F3"))
-# size, leading, space before, space after
-_HEADINGS = {1: (16, 21, 12, 6), 2: (13, 17, 10, 4), 3: (11, 15, 8, 3)}
-_BODY, _BODY_LEAD = 10, 14
+# The page, the body, the headings, lists, quotes and tables: pdf_frame.Look
+# (pdf_frame.BUILTIN, or the organisation's Word frame).
 _CODE, _CODE_LEAD = 8.5, 11
 _SMALL, _SMALL_LEAD = 8, 10.5
-_GAP = 7
-_BULLETS = ("\u2022", "\u2013", "\u00b7")
 
 
 def _face_key(style):
@@ -1176,21 +1268,29 @@ def _text_ops(line, x, baseline, size, gray=0.0, italic=False):
 
 
 def _text_units(runs, faces, size, lead, x, width, before=0.0, bold=False, gray=0.0,
-                italic=False, keep=False, label=None, label_x=None, bar=False):
+                italic=False, keep=False, label=None, label_x=None, bar=None, fill=None,
+                label_look=None):
+    """`gray` is the text colour (a grey level or an (r, g, b)); `bar` (x, colour)
+    a quote's line on the left, `fill` (x0, x1, colour) a shade behind each line,
+    `label_look` (size, colour, bold) the list label's own look."""
     units = []
     for number, line in enumerate(_wrap(runs, faces, size, width, bold)):
         baseline = lead * 0.76
         ops = []
+        if fill:
+            ops.append(("rect", fill[0], 0, fill[1] - fill[0], lead, fill[2], None))
         if number == 0 and label:
-            ops.append(("text", label_x, baseline, "regular", size, label, False, gray))
+            l_size, l_color, l_bold = label_look or (size, gray, False)
+            ops.append(("text", label_x, baseline, "bold" if l_bold else "regular", l_size,
+                        label, False, gray if l_color is None else l_color))
         ops += _text_ops(line, x, baseline, size, gray, italic)
         if bar:
-            ops.append(("line", _LEFT + 3, 0, _LEFT + 3, lead, 1.5, 0.75))
+            ops.append(("line", bar[0] + 3, 0, bar[0] + 3, lead, 1.5, bar[1]))
         units.append(_unit(lead, ops, before if number == 0 else 0.0, keep))
     return units
 
 
-def _table_units(block, faces):
+def _table_units(block, faces, look):
     header, rows = block["header"], block["rows"]
     ncols = max([len(header or [])] + [len(row) for row in rows]) or 1
     header = (list(header) + [""] * (ncols - len(header))) if header else None
@@ -1201,7 +1301,18 @@ def _table_units(block, faces):
                  for c in range(ncols)]
     align += [None] * (ncols - len(align))
     size, lead = (9, 12) if ncols <= 4 else (8, 10.5) if ncols <= 7 else (7, 9)
+    style = look.table
     pad_x, pad_y = 3.0, 2.5
+    text_color, head_color = look.body[2], look.body[2]
+    if style:
+        if style["size"]:
+            size = min(size, style["size"])
+            lead = round(size * 1.3, 2)
+        pad_x = max(1.5, min(8.0, style["pad"][0]))
+        pad_y = max(1.0, min(6.0, style["pad"][1]))
+        text_color = style["color"] if style["color"] is not None else text_color
+        head_color = style["head_color"] if style["head_color"] is not None else text_color
+    width_all, left = look.width, look.left
     regular, bold = faces["regular"], faces["bold"]
 
     def natural(text, face):
@@ -1212,25 +1323,52 @@ def _table_units(block, faces):
 
     cells = ([(header, bold)] if header else []) + [(row, regular) for row in rows]
     nat = [max(natural(row[c], face) for row, face in cells) for c in range(ncols)]
-    low = [min(max(longest_word(row[c], face) for row, face in cells), _WIDTH / 3)
+    low = [min(max(longest_word(row[c], face) for row, face in cells), width_all / 3)
            for c in range(ncols)]
-    if sum(nat) <= _WIDTH:
-        widths = [value * _WIDTH / sum(nat) for value in nat]
-    elif sum(low) >= _WIDTH:
-        widths = [value * _WIDTH / sum(low) for value in low]
+    if sum(nat) <= width_all:
+        widths = [value * width_all / sum(nat) for value in nat]
+    elif sum(low) >= width_all:
+        widths = [value * width_all / sum(low) for value in low]
     else:
         flex = [n - m for n, m in zip(nat, low)]
-        spare = _WIDTH - sum(low)
+        spare = width_all - sum(low)
         widths = [m + spare * f / (sum(flex) or 1) for m, f in zip(low, flex)]
 
-    def row_unit(values, is_header, before=0.0, keep=False, repeat=None):
+    def edges(height, first, last):
+        """The frame style's rules of one row (its top, inside and outer lines)."""
+        borders, ops = style["borders"], []
+        top = borders.get("top") if first else borders.get("insideH")
+        if top:
+            ops.append(("line", left, 0, left + width_all, 0, top[0], top[1]))
+        if last and borders.get("bottom"):
+            rule = borders["bottom"]
+            ops.append(("line", left, height, left + width_all, height, rule[0], rule[1]))
+        x = left
+        for c in range(ncols):
+            side = borders.get("left") if c == 0 else borders.get("insideV")
+            if side:
+                ops.append(("line", x, 0, x, height, side[0], side[1]))
+            x += widths[c]
+        if borders.get("right"):
+            rule = borders["right"]
+            ops.append(("line", x, 0, x, height, rule[0], rule[1]))
+        return ops
+
+    def row_unit(values, is_header, before=0.0, keep=False, repeat=None, band=False,
+                 first=False, last=False):
         wrapped = [_wrap([(value, "b" if is_header else "")], faces, size,
                          widths[c] - 2 * pad_x) for c, value in enumerate(values)]
         height = max(len(lines) for lines in wrapped) * lead + 2 * pad_y
         ops = []
-        x = _LEFT
+        if style:
+            fill = style["head_fill"] if is_header else (style["band"] if band else None)
+            if fill is not None:
+                ops.append(("rect", left, 0, width_all, height, fill, None))
+        x = left
+        color = head_color if is_header else text_color
         for c, lines in enumerate(wrapped):
-            ops.append(("rect", x, 0, widths[c], height, 0.9 if is_header else None, 0.6))
+            if not style:
+                ops.append(("rect", x, 0, widths[c], height, 0.9 if is_header else None, 0.6))
             for number, line in enumerate(lines):
                 used = sum(part[2] for part in line)
                 if align[c] == "right":
@@ -1239,31 +1377,37 @@ def _table_units(block, faces):
                     start = x + (widths[c] - used) / 2
                 else:
                     start = x + pad_x
-                ops += _text_ops(line, start, pad_y + number * lead + lead * 0.76, size)
+                ops += _text_ops(line, start, pad_y + number * lead + lead * 0.76, size, color)
             x += widths[c]
+        if style:
+            ops += edges(height, first, last)
         return _unit(height, ops, before, keep, header=repeat)
 
     units = []
-    head = row_unit(header, True, before=6, keep=True) if header else None
+    head = row_unit(header, True, before=6, keep=True, first=True, last=not rows) \
+        if header else None
     if head:
         units.append(head)
     for index, row in enumerate(rows):
-        units.append(row_unit(row, False, before=0 if (head or index) else 6, repeat=head))
-    units.append(_unit(_GAP, blank=True))
+        units.append(row_unit(row, False, before=0 if (head or index) else 6, repeat=head,
+                              band=index % 2 == 1, first=not head and index == 0,
+                              last=index == len(rows) - 1))
+    units.append(_unit(look.gap, blank=True))
     return units
 
 
-def _label_widths(blocks, face):
+def _label_widths(blocks, face, look):
     """The widest label of each run of list items, per level, so the item texts
     of one list line up ("9." and "10." alike)."""
     widths, run = {}, []
+    size = look.body[0]
 
     def close():
         widest = {}
         for index, block in run:
-            label = block["label"] if block["ordered"] else _BULLETS[block["level"]]
+            label = block["label"] if block["ordered"] else _bullet(look, face, block["level"])
             widest[block["level"]] = max(widest.get(block["level"], 0.0),
-                                         face.width(label, _BODY))
+                                         face.width(label, size))
         for index, block in run:
             widths[index] = widest[block["level"]]
         run.clear()
@@ -1277,9 +1421,20 @@ def _label_widths(blocks, face):
     return widths
 
 
-def _pdf_units(blocks, faces):
+def _bullet(look, face, level):
+    """The bullet sign of a list level: the frame's when the font has it."""
+    glyph = look.bullets["glyphs"][min(level, 2)]
+    if look.bullets["glyphs"] is not pdf_frame.BUILTIN.bullets["glyphs"] and \
+            not face.has(glyph):
+        glyph = pdf_frame.BUILTIN.bullets["glyphs"][min(level, 2)]
+    return glyph
+
+
+def _pdf_units(blocks, faces, look):
     units = []
-    label_widths = _label_widths(blocks, faces["regular"])
+    label_widths = _label_widths(blocks, faces["regular"], look)
+    body, body_lead, color = look.body
+    left, right, width = look.left, look.right, look.width
 
     def drop_blank():
         while units and units[-1]["blank"]:
@@ -1289,47 +1444,56 @@ def _pdf_units(blocks, faces):
         kind = block["kind"]
         if kind == "blank":
             if units and not units[-1]["blank"]:
-                units.append(_unit(_GAP, blank=True))
+                units.append(_unit(look.gap, blank=True))
         elif kind == "heading":
             drop_blank()
-            size, lead, before, after = _HEADINGS[block["level"]]
-            units += _text_units(block["runs"], faces, size, lead, _LEFT, _WIDTH, before,
-                                 bold=True, keep=True)
+            size, lead, before, after, h_color, h_bold = look.headings[block["level"]]
+            units += _text_units(block["runs"], faces, size, lead, left, width, before,
+                                 bold=h_bold, keep=True, gray=h_color)
             units.append(_unit(after, keep=True, blank=True))
         elif kind == "para":
-            units += _text_units(block["runs"], faces, _BODY, _BODY_LEAD, _LEFT, _WIDTH)
+            units += _text_units(block["runs"], faces, body, body_lead, left, width, gray=color)
         elif kind == "item":
-            label_x = _LEFT + 16 * block["level"]
-            label = block["label"] if block["ordered"] else _BULLETS[block["level"]]
+            label_x = left + 16 * block["level"]
+            if block["ordered"]:
+                label = block["label"]
+                label_look = (body, look.numbers["color"], look.numbers["bold"])
+            else:
+                label = _bullet(look, faces["regular"], block["level"])
+                label_look = (look.bullets["size"] or body, look.bullets["color"], False) \
+                    if block["level"] == 0 else None
             hang = max(14, label_widths[index] + 5)
-            units += _text_units(block["runs"], faces, _BODY, _BODY_LEAD, label_x + hang,
-                                 _RIGHT - label_x - hang, before=2, label=label,
-                                 label_x=label_x)
+            units += _text_units(block["runs"], faces, body, body_lead, label_x + hang,
+                                 right - label_x - hang, before=2, label=label,
+                                 label_x=label_x, gray=color, label_look=label_look)
         elif kind == "quote":
-            units += _text_units(block["runs"], faces, _BODY, _BODY_LEAD, _LEFT + 14,
-                                 _WIDTH - 14, gray=0.3, italic=True, bar=True)
+            quote = look.quote
+            units += _text_units(block["runs"], faces, body, body_lead, left + 14,
+                                 width - 14, gray=quote["color"], italic=quote["italic"],
+                                 bar=(left, quote["bar"]),
+                                 fill=(left, right, quote["fill"]) if quote["fill"] else None)
         elif kind == "code":
             for number, line in enumerate(block["lines"] or [""]):
-                for part in _chars(line, faces["mono"], _CODE, _WIDTH - 12):
-                    ops = [("rect", _LEFT, 0, _WIDTH, _CODE_LEAD, 0.95, None),
-                           ("text", _LEFT + 6, _CODE_LEAD * 0.76, "mono", _CODE, part, False,
+                for part in _chars(line, faces["mono"], _CODE, width - 12):
+                    ops = [("rect", left, 0, width, _CODE_LEAD, 0.95, None),
+                           ("text", left + 6, _CODE_LEAD * 0.76, "mono", _CODE, part, False,
                             0.0)]
                     units.append(_unit(_CODE_LEAD, ops, 4 if number == 0 else 0))
             units.append(_unit(4, blank=True))
         elif kind == "table":
             drop_blank()
-            units += _table_units(block, faces)
+            units += _table_units(block, faces, look)
         elif kind == "rule":
             drop_blank()
-            units.append(_unit(14, [("line", _LEFT, 7, _RIGHT, 7, 0.6, 0.7)]))
+            units.append(_unit(14, [("line", left, 7, right, 7, 0.6, 0.7)]))
         elif kind == "audit":
             drop_blank()
-            units.append(_unit(10, [("line", _LEFT, 5, _RIGHT, 5, 0.6, 0.7)], before=8,
+            units.append(_unit(10, [("line", left, 5, right, 5, 0.6, 0.7)], before=8,
                                keep=True))
-            units += _text_units([(block["title"], "b")], faces, _SMALL, _SMALL_LEAD, _LEFT,
-                                 _WIDTH, gray=0.45, keep=bool(block["lines"]))
+            units += _text_units([(block["title"], "b")], faces, _SMALL, _SMALL_LEAD, left,
+                                 width, gray=0.45, keep=bool(block["lines"]))
             for line in block["lines"]:
-                units += _text_units([(line, "")], faces, _SMALL, _SMALL_LEAD, _LEFT, _WIDTH,
+                units += _text_units([(line, "")], faces, _SMALL, _SMALL_LEAD, left, width,
                                      gray=0.45)
     drop_blank()
     return units
@@ -1347,10 +1511,11 @@ def _shift(ops, top):
     return out
 
 
-def _paginate(units):
-    """Pages of absolute drawing operations. A unit marked `keep` moves to the
-    next page with the unit after it; a table row's page repeats the header."""
-    pages, ops, y, fresh = [], [], _TOP, True
+def _paginate(units, top, bottom):
+    """Pages of absolute drawing operations between `top` and `bottom`. A unit
+    marked `keep` moves to the next page with the unit after it; a table row's
+    page repeats the header."""
+    pages, ops, y, fresh = [], [], top, True
     index = 0
     while index < len(units):
         unit = units[index]
@@ -1361,9 +1526,9 @@ def _paginate(units):
         need = before + unit["h"]
         if unit["keep"] and index + 1 < len(units):
             need += units[index + 1]["before"] + units[index + 1]["h"]
-        if y - need < _BOTTOM and not fresh:
+        if y - need < bottom and not fresh:
             pages.append(ops)
-            ops, y, fresh = [], _TOP, True
+            ops, y, fresh = [], top, True
             if unit["header"]:
                 ops += _shift(unit["header"]["ops"], y)
                 y -= unit["header"]["h"]
@@ -1381,6 +1546,14 @@ def _num(value):
     return ("%.2f" % value).rstrip("0").rstrip(".").encode("ascii")
 
 
+def _color(value, stroke=False):
+    """A colour operator: a grey level (g/G) or an (r, g, b) triple (rg/RG)."""
+    if isinstance(value, tuple):
+        return b"%s %s %s %s" % (_num(value[0]), _num(value[1]), _num(value[2]),
+                                 b"RG" if stroke else b"rg")
+    return b"%s %s" % (_num(value), b"G" if stroke else b"g")
+
+
 def _pdf_stream(ops, faces):
     parts = []
     in_text = False
@@ -1391,8 +1564,8 @@ def _pdf_stream(ops, faces):
                 parts.append(b"BT")
                 in_text = True
             resource = dict(_FONT_RESOURCES)[key]
-            parts.append(b"/%s %s Tf %s g 1 0 %s 1 %s %s Tm %s Tj" % (
-                resource, _num(size), _num(gray), b"0.2" if italic else b"0", _num(x),
+            parts.append(b"/%s %s Tf %s 1 0 %s 1 %s %s Tm %s Tj" % (
+                resource, _num(size), _color(gray), b"0.2" if italic else b"0", _num(x),
                 _num(y), faces[key].encode(text)))
             continue
         if in_text:
@@ -1404,15 +1577,15 @@ def _pdf_stream(ops, faces):
                 _num(width), _num(height), _num(x), _num(y), resource))
         elif op[0] == "line":
             _, x1, y1, x2, y2, width, gray = op
-            parts.append(b"q %s w %s G %s %s m %s %s l S Q" % (
-                _num(width), _num(gray), _num(x1), _num(y1), _num(x2), _num(y2)))
+            parts.append(b"q %s w %s %s %s m %s %s l S Q" % (
+                _num(width), _color(gray, True), _num(x1), _num(y1), _num(x2), _num(y2)))
         else:
             _, x, top, width, height, fill, stroke = op
             box = b"%s %s %s %s re" % (_num(x), _num(top - height), _num(width), _num(height))
             if fill is not None:
-                parts.append(b"q %s g %s f Q" % (_num(fill), box))
+                parts.append(b"q %s %s f Q" % (_color(fill), box))
             if stroke is not None:
-                parts.append(b"q 0.5 w %s G %s S Q" % (_num(stroke), box))
+                parts.append(b"q 0.5 w %s %s S Q" % (_color(stroke, True), box))
     if in_text:
         parts.append(b"ET")
     return b"\n".join(parts) + b"\n"
@@ -1434,43 +1607,77 @@ def _build_pdf(objects):
     return bytes(out)
 
 
-# The logo in the PDF page header: right-aligned above the text, at most this big (points).
+# The logo in the PDF page header: right-aligned above the text, at most this big (points),
+# its top this far below the page's top edge.
 _PDF_LOGO_BOX = (140, 28)
-_PDF_LOGO_TOP = 820
+_PDF_LOGO_GAP = 22
 
 
-def render_pdf(text, title="", footer="", lang="en", logo=None):
-    """Markdown-ish text -> a text-extractable A4 PDF (bytes): headings,
-    bullet and numbered lists, quotes, code, ruled tables (the header repeated
-    on every page), the answer's audit footer in small grey type at the end,
-    and a footer line with the page number in `lang`. The text is set in an
-    embedded Unicode font (pdffont.py) when the system has one. `logo` (a
-    company_logo.Logo) goes in the top right corner of every page."""
-    blocks = doc_blocks(text)
-    if title:
-        blocks.insert(0, {"kind": "heading", "level": 1, "runs": [(title, "")]})
+def _pdf_look(frame):
+    """(look, faces, furniture) of a PDF: the Word frame's when it can be read
+    and laid out, the built-in look otherwise."""
+    if frame is not None:
+        look = pdf_frame.look(frame)
+        if look is not None:
+            faces = pdffont.faces(look.family)
+            try:
+                return look, faces, pdf_frame.Furniture(look, faces)
+            except Exception as e:  # noqa: BLE001 -- the built-in look instead
+                sys.stderr.write("[adapter] pdf: the Word frame's header or footer is not "
+                                 "used: %s: %s\n" % (type(e).__name__, str(e)[:200]))
     faces = pdffont.faces()
-    pages = _paginate(_pdf_units(blocks, faces))
+    return pdf_frame.BUILTIN, faces, pdf_frame.Furniture(pdf_frame.BUILTIN, faces)
+
+
+def render_pdf(text, title="", footer="", lang="en", logo=None, frame=None):
+    """Markdown-ish text -> a text-extractable PDF (bytes): headings, bullet and
+    numbered lists, quotes, code, ruled tables (the header repeated on every
+    page), the answer's audit footer in small grey type at the end. The text is
+    set in an embedded Unicode font (pdffont.py) when the system has one.
+
+    `frame` (a templates.DocxFrame, the organisation's Word frame) lends the PDF
+    what the DOCX takes from it (pdf_frame.py, AH1): the page and margins, the
+    font's stand-in, the colours, the table style, the headers and footers with
+    their pictures and page numbers. Without a frame, with one that cannot be
+    read, or where the frame has no footer, a footer line carries `footer` (or
+    the title) and the page number in `lang`; where it has no page header,
+    `logo` (a company_logo.Logo) goes in the top right corner of every page."""
+    look, faces, furniture = _pdf_look(frame)
+    blocks = doc_blocks(text)
+    if title and not any(b["kind"] == "heading" and b["level"] == 1 for b in blocks):
+        blocks.insert(0, {"kind": "heading", "level": 1, "runs": [(title, "")]})
+    top, bottom = furniture.top, furniture.bottom
+    images = list(furniture.images)
+    logo_op = None
+    if logo is not None and not look.header:
+        logo_w, logo_h = logo.fit(*_PDF_LOGO_BOX)
+        name = b"Im%d" % (len(images) + 1)
+        images.append((name, logo))
+        logo_op = ("image", look.right - logo_w, look.page_h - _PDF_LOGO_GAP - logo_h,
+                   logo_w, logo_h, name)
+        top = min(top, look.page_h - _PDF_LOGO_GAP - _PDF_LOGO_BOX[1] - 8)
+    if not look.footer:
+        bottom = max(bottom, 64)
+    pages = _paginate(_pdf_units(blocks, faces, look), top, bottom)
     total = len(pages)
     footer = footer or title or "ViVeSec AI Box"
     words = PAGE_WORDS[normalize_lang(lang)]
-    image = None
-    if logo is not None:
-        import company_logo
-        image = company_logo.pdf_image(logo)
-        logo_w, logo_h = logo.fit(*_PDF_LOGO_BOX)
     streams = []
     for number, ops in enumerate(pages, start=1):
-        label = words.format(page=number, pages=total)
-        ops = ops + [("line", _LEFT, 52, _RIGHT, 52, 0.5, 0.8),
-                     ("text", _LEFT, 40, "regular", 8, footer, False, 0.45),
-                     ("text", _RIGHT - faces["regular"].width(label, 8), 40, "regular", 8,
-                      label, False, 0.45)]
-        if image is not None:
-            ops.append(("image", _RIGHT - logo_w, _PDF_LOGO_TOP - logo_h, logo_w, logo_h,
-                        b"Im1"))
+        # the frame's header and footer first: an anchored picture stays behind the text
+        ops = furniture.ops(number, total) + ops
+        if not look.footer:
+            label = words.format(page=number, pages=total)
+            ops += [("line", look.left, 52, look.right, 52, 0.5, 0.8),
+                    ("text", look.left, 40, "regular", 8, footer, False, 0.45),
+                    ("text", look.right - faces["regular"].width(label, 8), 40, "regular", 8,
+                     label, False, 0.45)]
+        if logo_op is not None:
+            ops.append(logo_op)
         streams.append(_pdf_stream(ops, faces))
 
+    import company_logo
+    pictures = [(name, company_logo.pdf_image(picture)) for name, picture in images]
     page_ids = list(range(3, 3 + total))
     content_ids = list(range(3 + total, 3 + 2 * total))
     font_ids, next_id = {}, 3 + 2 * total
@@ -1479,31 +1686,36 @@ def render_pdf(text, title="", footer="", lang="en", logo=None):
         next_id += faces[key].object_count
     fonts = b" ".join(b"/%s %d 0 R" % (resource, font_ids[key])
                       for key, resource in _FONT_RESOURCES)
+    image_ids = []
+    for _, picture in pictures:
+        image_ids.append(next_id)
+        next_id += 2 if picture["mask"] is not None else 1
     xobjects = b""
-    if image is not None:
-        image_id, mask_id = next_id, next_id + 1
-        xobjects = b" /XObject << /Im1 %d 0 R >>" % image_id
+    if pictures:
+        xobjects = b" /XObject << %s >>" % b" ".join(
+            b"/%s %d 0 R" % (name, image_id)
+            for (name, _), image_id in zip(pictures, image_ids))
 
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>"]
     kids = b" ".join(b"%d 0 R" % pid for pid in page_ids)
     objects.append(b"<< /Type /Pages /Count %d /Kids [%s] >>" % (total, kids))
     for idx in range(total):
         objects.append(
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s %s] "
             b"/Resources << /Font << %s >>%s >> /Contents %d 0 R >>"
-            % (_PAGE_W, _PAGE_H, fonts, xobjects, content_ids[idx]))
+            % (_num(look.page_w), _num(look.page_h), fonts, xobjects, content_ids[idx]))
     for stream in streams:
         objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"endstream")
     for key, _ in _FONT_RESOURCES:
         objects += faces[key].objects(font_ids[key])
-    if image is not None:
-        entries, data = image["image"]
-        if image["mask"] is not None:
-            entries += b" /SMask %d 0 R" % mask_id
+    for (_, picture), image_id in zip(pictures, image_ids):
+        entries, data = picture["image"]
+        if picture["mask"] is not None:
+            entries += b" /SMask %d 0 R" % (image_id + 1)
         objects.append(b"<< /Type /XObject /Subtype /Image %s /Length %d >>\nstream\n"
                        % (entries, len(data)) + data + b"\nendstream")
-        if image["mask"] is not None:
-            entries, data = image["mask"]
+        if picture["mask"] is not None:
+            entries, data = picture["mask"]
             objects.append(b"<< /Type /XObject /Subtype /Image %s /Length %d >>\nstream\n"
                            % (entries, len(data)) + data + b"\nendstream")
     return _build_pdf(objects)
@@ -1553,14 +1765,25 @@ def text_height(paragraphs, width, size):
     return total
 
 
-def table_row_heights(header, rows, width, size):
+def column_widths(width, columns, weights=None):
+    """EMU of each of `columns` columns sharing `width`: by the relative `weights` (one a
+    column), else alike."""
+    columns = max(columns, 1)
+    if not weights or len(weights) != columns or any(
+            not isinstance(w, (int, float)) or w <= 0 for w in weights):
+        return [width // columns] * columns
+    total = float(sum(weights))
+    return [int(width * w / total) for w in weights]
+
+
+def table_row_heights(header, rows, width, size, weights=None):
     """EMU of the header and of each row of a table `width` EMU wide at `size`: a cell
-    that wraps makes its row taller."""
+    that wraps makes its row taller. `weights`: the columns' relative widths."""
     columns = max(len(header), 1)
-    usable = width // columns - _CELL_SIDES
+    usable = [w - _CELL_SIDES for w in column_widths(width, columns, weights)]
     heights = []
     for index, row in enumerate([header] + list(rows)):
-        lines = max((wrapped_lines(row[c] if c < len(row) else "", usable,
+        lines = max((wrapped_lines(row[c] if c < len(row) else "", usable[c],
                                    size * (1.1 if index == 0 else 1.0))
                      for c in range(columns)), default=1)
         heights.append(int(lines * size / 100.0 * _LINE * _PT) + _CELL_MARGIN)
@@ -1803,7 +2026,7 @@ def _pptx_core(title):
     )
 
 
-def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None):
+def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None, lang="en-US"):
     body = []
     for text, size, bold, bullet in paragraphs:
         props = ['<a:pPr marL="%d" indent="%d"%s>'
@@ -1812,10 +2035,10 @@ def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None):
         props.append('<a:buChar char="\u2022"/>' if bullet else "<a:buNone/>")
         props.append("</a:pPr>")
         body.append(
-            "<a:p>%s<a:r><a:rPr lang=\"en-US\" sz=\"%d\"%s dirty=\"0\">"
+            "<a:p>%s<a:r><a:rPr lang=\"%s\" sz=\"%d\"%s dirty=\"0\">"
             "<a:latin typeface=\"+mn-lt\"/></a:rPr>"
             "<a:t>%s</a:t></a:r></a:p>"
-            % ("".join(props), size, ' b="1"' if bold else "", escape(_xml_clean(text))))
+            % ("".join(props), lang, size, ' b="1"' if bold else "", escape(_xml_clean(text))))
     if not body:
         body.append("<a:p/>")
     return (
@@ -1829,11 +2052,12 @@ def _pptx_textbox(shape_id, name, x, y, cx, cy, paragraphs, align=None):
 
 
 def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
-                head_fill="accent1", head_text="tx1"):
+                head_fill="accent1", head_text="tx1", weights=None, lang="en-US"):
     """A native table (a:tbl) of a header row and the rows -> (xml, its height).
-    `align[i]` "r" right-aligns column i; the header takes the theme's accent."""
+    `align[i]` "r" right-aligns column i; the header takes the theme's accent; `weights`
+    the columns' relative widths (column_widths)."""
     columns = len(header)
-    width = cx // max(columns, 1)
+    widths = column_widths(cx, columns, weights)
     line = ('<a:lnB w="6350"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="25000"/>'
             '<a:lumOff val="75000"/></a:schemeClr></a:solidFill></a:lnB>')
 
@@ -1841,14 +2065,14 @@ def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
         right = ' algn="r"' if align and column < len(align) and align[column] == "r" else ""
         color = ('<a:solidFill><a:schemeClr val="%s"/></a:solidFill>' % head_text) if head else ""
         fill = ('<a:solidFill><a:schemeClr val="%s"/></a:solidFill>' % head_fill) if head else ""
-        return ('<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr%s/><a:r><a:rPr lang="en-US" '
+        return ('<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:pPr%s/><a:r><a:rPr lang="%s" '
                 'sz="%d"%s dirty="0">%s<a:latin typeface="+mn-lt"/></a:rPr><a:t>%s</a:t></a:r>'
                 '</a:p></a:txBody>'
                 '<a:tcPr>%s%s</a:tcPr></a:tc>'
-                % (right, size, ' b="1"' if head else "", color, escape(_xml_clean(text)),
+                % (right, lang, size, ' b="1"' if head else "", color, escape(_xml_clean(text)),
                    "" if head else line, fill))
 
-    heights = table_row_heights(header, rows, width * columns, size)
+    heights = table_row_heights(header, rows, sum(widths), size, weights)
     body = ['<a:tr h="%d">%s</a:tr>' % (heights[0], "".join(
         cell(text, i, True) for i, text in enumerate(header)))]
     for row, row_h in zip(rows, heights[1:]):
@@ -1861,8 +2085,8 @@ def _pptx_table(shape_id, name, x, y, cx, header, rows, align=None, size=1200,
            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">'
            '<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>%s</a:tblGrid>%s</a:tbl>'
            '</a:graphicData></a:graphic></p:graphicFrame>'
-           % (shape_id, escape(name), x, y, width * columns, height,
-              '<a:gridCol w="%d"/>' % width * columns, "".join(body)))
+           % (shape_id, escape(name), x, y, sum(widths), height,
+              "".join('<a:gridCol w="%d"/>' % w for w in widths), "".join(body)))
     return xml, height
 
 
@@ -1895,15 +2119,154 @@ def render_pptx(text, title="", slides=None, logo=None, lang="en"):
     return pptx_master.build(package, parsed, title, lang=lang)
 
 
+SUMMARY_TITLE = {"en": "Summary", "hu": "Összefoglaló", "da": "Resumé", "de": "Zusammenfassung"}
+_TABLE_ROWS = {"en": "{n} rows in the table", "hu": "{n} sor a táblázatban",
+               "da": "{n} rækker i tabellen", "de": "{n} Zeilen in der Tabelle"}
+_ROWS_COUNT = {"en": "{n} rows", "hu": "{n} sor", "da": "{n} rækker", "de": "{n} Zeilen"}
+SUMMARY_MIN = 3             # content slides a deck needs for its summary slide
+SUMMARY_LINES = 6
+SUMMARY_CHARS = 170
+CARD_LINE = 220             # pptx_master.CARD_CHARS: a summary line longer than this fills no card
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÖŐÚÜŰÆØÅÄ])")
+_TABLE_GIST_ITEMS = 3
+_TABLE_GIST_ITEM_CHARS = 40
+_OVERVIEW = {"en": "Overview", "hu": "Áttekintés", "da": "Overblik", "de": "Überblick"}
+_HIGHEST = {"en": "Highest: {label} ({value})", "hu": "Legnagyobb: {label} ({value})",
+            "da": "Højest: {label} ({value})", "de": "Höchster Wert: {label} ({value})"}
+_LOWEST = {"en": "Lowest: {label} ({value})", "hu": "Legkisebb: {label} ({value})",
+           "da": "Lavest: {label} ({value})", "de": "Niedrigster Wert: {label} ({value})"}
+# a cell that is only a figure with its unit ("4 850 000 Ft", "12,5%"), not a clause number
+_FIGURE_CELL = re.compile(
+    r"^[-+]?\d{1,3}(?:[ \u00a0\u202f.]\d{3})*(?:,\d+)?(?:\s*%|(?:\s*[^\W\d_]{1,6}\.?){0,2})$|"
+    r"^[-+]?\d+(?:[.,]\d+)?(?:\s*%|(?:\s*[^\W\d_]{1,6}\.?){0,2})$")
+_CLAUSE_NUMBER = re.compile(r"^\d{1,2}\.\d{1,2}$")
+CHART_ROWS = (3, 8)         # rows a table needs (at most) for the chart of its figures
+
+
+def gist(text, limit=SUMMARY_CHARS):
+    """The first sentence of `text`; when longer than `limit`, the part after its colon when
+    that is a sentence of its own, else cut at a word ("…")."""
+    first = _SENTENCE_END.split(str(text or "").strip(), 1)[0].strip()
+    if len(first) <= limit:
+        return first
+    tail = first.partition(": ")[2].strip()
+    if 20 <= len(tail) <= limit:
+        return tail[:1].upper() + tail[1:]
+    return first[:limit].rsplit(" ", 1)[0].rstrip(",;:\u2013- ") + "\u2026"
+
+
+def _table_gist(table, lang):
+    """What a slide of a table alone says: its row count and the first items of its first
+    column ("7 rows: 1.4 Fee, 6.2 Payment term, 6.3 Interest (+4)")."""
+    rows = table.get("rows") or []
+    items = [str(row[0]).strip() for row in rows[:_TABLE_GIST_ITEMS] if row and str(row[0]).strip()]
+    count = _TABLE_ROWS[lang].format(n=len(rows))
+    if not items or any(len(item) > _TABLE_GIST_ITEM_CHARS or _figure(item) for item in items):
+        return count
+    more = len(rows) - len(items)
+    return "%s: %s%s" % (_ROWS_COUNT[lang].format(n=len(rows)), ", ".join(items),
+                         " (+%d)" % more if more > 0 else "")
+
+
+def _figure(cell):
+    cell = str(cell).strip()
+    return bool(_FIGURE_CELL.match(cell)) and not _CLAUSE_NUMBER.match(cell)
+
+
+def _table_chart(slide, lang):
+    """The chart slide of a table's first column of figures (the labels in its first
+    column), or None: CHART_ROWS rows, every cell of the column a figure with its unit,
+    only the ones the answer's own table shows. It follows the table's slide; a master
+    without a chart layout leaves it out ("needs")."""
+    table = slide.get("table") or {}
+    header, rows = table.get("header") or [], table.get("rows") or []
+    if len(header) < 2 or not CHART_ROWS[0] <= len(rows) <= CHART_ROWS[1] or \
+            len({str(row[0]).strip() for row in rows if row}) != len(rows) or \
+            any(not row or _figure(row[0]) for row in rows):
+        return None
+    for column in range(1, len(header)):
+        cells = [row[column] if column < len(row) else "" for row in rows]
+        # one unit down the column: "290 000 Ft", "15 nap" and "12 %" are no scale
+        if not all(_figure(cell) for cell in cells) or len(
+                {re.sub(r"[-+\d\s.,\u00a0\u202f]", "", str(cell)).lower() for cell in cells}) > 1:
+            continue
+        values = [_chart_value(str(cell)) for cell in cells]
+        if any(value is None for value in values) or len(set(values)) < 2:
+            continue
+        points = [{"label": str(row[0]).strip(), "display": str(cell).strip(), "value": value}
+                  for row, cell, value in zip(rows, cells, values)]
+        high = max(points, key=lambda p: p["value"])
+        low = min(points, key=lambda p: p["value"])
+        return {"title": str(header[column]).strip() or str(slide.get("title") or ""),
+                "chart": {"unit": str(header[column]).strip(), "points": points},
+                "bullets": [_HIGHEST[lang].format(label=high["label"], value=high["display"]),
+                            _LOWEST[lang].format(label=low["label"], value=low["display"])],
+                "body": [], "needs": "chart_layout"}
+    return None
+
+
+def answer_deck(slides, title, lang="en"):
+    """AH2: the deck of a saved answer: a cover with `title` first, a summary slide after
+    it when there are SUMMARY_MIN content slides or more (each slide's title and the first
+    sentence of its text, or what its table holds), the sources slide last ("final"). A
+    table of figures gets a chart slide after it (the first one only); a first slide that
+    carries the title of the cover is the "overview"."""
+    lang = normalize_lang(lang)
+    slides = [dict(slide) for slide in slides]
+    if slides and slides[-1].get("title") == SOURCES_TITLE[lang] and len(slides) > 1:
+        slides[-1]["final"] = True
+    covered = bool(title) and not (slides and slides[0].get("cover"))
+    if covered and slides and str(slides[0].get("title") or "").strip().lower() == \
+            title.strip().lower():
+        slides[0]["title"] = _OVERVIEW[lang]
+    content, seen = [], set()
+    for slide in slides:
+        name = str(slide.get("title") or "")
+        if slide.get("final") or slide.get("cover") or name in seen:
+            continue
+        seen.add(name)
+        content.append(slide)
+    out = []
+    if covered:
+        out.append({"cover": True, "title": title, "bullets": [], "body": []})
+    lines = []
+    for slide in content:
+        name = str(slide.get("title") or "")
+        text = next((line for line in list(slide.get("bullets") or []) +
+                     list(slide.get("body") or []) if str(line).strip()), "")
+        if text:
+            line = gist(text, max(40, min(SUMMARY_CHARS, CARD_LINE - len(name) - 2)))
+        elif slide.get("table"):
+            line = _table_gist(slide["table"], lang)
+        else:
+            continue
+        lines.append("%s: %s" % (name, line) if name else line)
+    if len(content) >= SUMMARY_MIN and lines and not any(
+            str(slide.get("title") or "").strip().lower() == SUMMARY_TITLE[lang].lower()
+            for slide in content):
+        out.append({"title": SUMMARY_TITLE[lang], "bullets": lines[:SUMMARY_LINES], "body": [],
+                    "summary": True})
+    drawn = any(slide.get("chart") for slide in slides)
+    for slide in slides:
+        out.append(slide)
+        if not drawn and slide.get("table") and not slide.get("final"):
+            chart = _table_chart(slide, lang)
+            if chart:
+                out.append(chart)
+                drawn = True
+    return out
+
+
 def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None, logo=None,
            sources=None):
     """Text + format name -> (bytes, format). Unknown format falls back to md.
-    `frame` (the organisation's DOCX frame) applies to DOCX only; `lang` is the
+    `frame` (the organisation's Word frame) shapes the DOCX and the PDF (AH1:
+    render_pdf); `lang` is the
     language of the PDF footer and the DOCX spelling check. `master` (an
     ooxml_guard.OoxmlPackage of a .pptx/.potx, E32 S5) is the slide master of a
     PPTX; one that cannot carry the slides leaves the built-in look. `logo` (a
-    company_logo.Logo, R-A2) goes in the built-in look only: the PDF, a DOCX
-    without a frame, a PPTX without a master. `answer` marks a
+    company_logo.Logo, R-A2) goes in the built-in look only: a PDF without the
+    frame's page header, a DOCX without a frame, a PPTX without a master. `answer` marks a
     saved chat answer, whose opening courtesy line is dropped, and whose
     "Adatkontroll & Audit Info" footer stays on the screen only (R-Kö4: the saved
     document is the customer's; the audit id is in the query log). The "[#n]" source
@@ -1919,19 +2282,21 @@ def render(text, fmt, title="", frame=None, lang="en", answer=False, master=None
     if tail and fmt != "txt":
         text = (text or "").rstrip("\n") + "\n\n" + tail
     if fmt == "pdf":
-        return render_pdf(text, title=title, lang=lang, logo=logo), fmt
+        return render_pdf(text, title=title, lang=lang, logo=logo, frame=frame), fmt
     if fmt == "docx":
         return render_docx(text, title=title, frame=frame, lang=lang, logo=logo), fmt
     if fmt == "pptx":
         text = break_lines(text)
+        parsed_title, slides = parse_slides(text, lang)
+        title = title or parsed_title
+        slides = answer_deck(slides, title, lang)
         if master is not None:
             import pptx_master
-            parsed_title, slides = parse_slides(text)
             try:
-                return pptx_master.build(master, slides, title or parsed_title, lang=lang), fmt
+                return pptx_master.build(master, slides, title, lang=lang), fmt
             except pptx_master.FillError as e:
                 sys.stderr.write("[adapter] slide master not used: %s\n" % e)
-        return render_pptx(text, title=title, logo=logo, lang=lang), fmt
+        return render_pptx("", title=title, slides=slides, logo=logo, lang=lang), fmt
     if fmt == "txt":
         # a table row's <br> has no line to break in plain text
         body = strip_markers(_BR.sub(" ", break_lines(text or "")))

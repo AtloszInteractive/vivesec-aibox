@@ -4,10 +4,13 @@ A PDF's standard-14 fonts (Helvetica, Courier) speak WinAnsi (cp1252), which
 has no Hungarian o/u with double acute: a viewer draws "Jegyz könyv" for
 "Jegyzőkönyv". So the PDF embeds a Unicode TrueType font instead: DejaVu Sans
 (regular, bold) and DejaVu Sans Mono from the system's font folder (the adapter
-image installs fonts-dejavu-core). Each font goes in as a subset (the glyphs the
-document uses, glyph ids kept) of a Type0 / CIDFontType2 font with the
-Identity-H encoding and a ToUnicode map, so the text stays selectable and
-searchable.
+image installs fonts-dejavu-core). A PDF in an organisation's Word frame
+(pdf_frame.py) is set in the stand-in of the frame's font when the image has it
+(FAMILIES: Liberation Sans for Arial, Liberation Serif for Times New Roman,
+Carlito for Calibri -- the same widths, free licences). Each font goes in as a
+subset (the glyphs the document uses, glyph ids kept) of a Type0 /
+CIDFontType2 font with the Identity-H encoding and a ToUnicode map, so the text
+stays selectable and searchable.
 
 Without the font files (a development machine) the faces fall back to the
 standard-14 fonts with the old WinAnsi + /Differences encoding, which maps the
@@ -22,9 +25,27 @@ import struct
 import threading
 import zlib
 
-FONT_DIRS = ["/usr/share/fonts/truetype/dejavu"]
+FONT_DIRS = ["/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/truetype/liberation2",
+             "/usr/share/fonts/truetype/liberation", "/usr/share/fonts/truetype/crosextra"]
 FACE_FILES = {"regular": "DejaVuSans.ttf", "bold": "DejaVuSans-Bold.ttf",
               "mono": "DejaVuSansMono.ttf"}
+# The embeddable stand-ins of a Word frame's font (AH1): the same glyph widths, so a
+# line breaks where Word breaks it, under a free licence (Liberation 2: SIL OFL 1.1,
+# fonts-liberation2; Carlito: SIL OFL 1.1, fonts-crosextra-carlito).
+FAMILIES = {
+    "liberation sans": ("LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf"),
+    "liberation serif": ("LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf"),
+    "liberation mono": ("LiberationMono-Regular.ttf", "LiberationMono-Bold.ttf"),
+    "carlito": ("Carlito-Regular.ttf", "Carlito-Bold.ttf"),
+    "dejavu serif": ("DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf"),
+}
+FAMILY_OF = {"arial": "liberation sans", "helvetica": "liberation sans",
+             "arimo": "liberation sans", "liberation sans": "liberation sans",
+             "times new roman": "liberation serif", "times": "liberation serif",
+             "tinos": "liberation serif", "liberation serif": "liberation serif",
+             "courier new": "liberation mono", "courier": "liberation mono",
+             "cousine": "liberation mono", "liberation mono": "liberation mono",
+             "calibri": "carlito", "carlito": "carlito", "dejavu serif": "dejavu serif"}
 
 _CACHE = {}
 _LOCK = threading.Lock()
@@ -50,20 +71,34 @@ def _load(path):
         return _CACHE[path]
 
 
-def faces():
+def family(name):
+    """The stand-in family of a font name ("Arial" -> "liberation sans"), or
+    None for one without a stand-in (DejaVu Sans then)."""
+    return FAMILY_OF.get(" ".join(str(name or "").split()).casefold())
+
+
+def faces(font=None):
     """{'regular', 'bold', 'mono'} -> a face for one document. The TrueType
     faces when the regular font is found (a missing bold or mono uses the
-    regular one), the standard-14 fallback otherwise."""
-    regular_path = _find(FACE_FILES["regular"])
+    regular one), the standard-14 fallback otherwise. `font` (a Word frame's
+    font name) picks its stand-in family for the regular and bold faces when its
+    files are there; DejaVu Sans otherwise."""
+    files = dict(FACE_FILES)
+    stand_in = FAMILIES.get(family(font))
+    if stand_in is not None:
+        path = _find(stand_in[0])
+        if path and _load(path) is not None:
+            files["regular"], files["bold"] = stand_in
+    regular_path = _find(files["regular"])
     regular = _load(regular_path) if regular_path else None
     if regular is None:
         return {"regular": Type1Face("Helvetica", 1.0), "bold": Type1Face("Helvetica-Bold", 1.06),
                 "mono": Type1Face("Courier", None)}
     out = {}
-    for key, filename in FACE_FILES.items():
+    for key, filename in files.items():
         path = _find(filename)
-        font = (_load(path) if path else None) or regular
-        out[key] = TrueTypeFace(font)
+        font_file = (_load(path) if path else None) or regular
+        out[key] = TrueTypeFace(font_file)
     return out
 
 
@@ -316,6 +351,10 @@ class TrueTypeFace:
                 char, glyph = "?", self._question
             yield char, glyph
 
+    def has(self, text):
+        """True when the font draws every character of `text`."""
+        return all(ord(char) in self.font.cmap for char in text)
+
     def width(self, text, size):
         advances = self.font.advances
         return sum(advances[glyph] for _, glyph in self._glyphs(text)) * size / self.font.units
@@ -411,6 +450,15 @@ class Type1Face:
         self.base = base
         self.factor = factor  # None: fixed pitch
         self.used = {}
+
+    def has(self, text):
+        for char in text:
+            try:
+                char.encode("cp1252")
+            except UnicodeEncodeError:
+                if char not in EXTRA_GLYPHS:
+                    return False
+        return True
 
     def width(self, text, size):
         if self.factor is None:

@@ -628,8 +628,10 @@ class PptxAnswerTest(unittest.TestCase):
         blob, fmt = docgen.render(self.ANSWER, "pptx", title="ai-answer", answer=True)
         self.assertEqual("pptx", fmt)
         z, slides = self._slides(blob)
-        self.assertEqual(2, len(slides))
-        first = z.read(slides[0]).decode("utf-8")
+        # AH2: the cover (the title) first
+        self.assertEqual(3, len(slides))
+        self.assertIn("<a:t>ai-answer</a:t>", z.read(slides[0]).decode("utf-8"))
+        first = z.read(slides[1]).decode("utf-8")
         self.assertIn("<a:t>\u00dczleti helyzet</a:t>", first)
         self.assertIn("<a:t>A bev\u00e9tel 12 M Ft</a:t>", first)
 
@@ -644,6 +646,88 @@ class PptxAnswerTest(unittest.TestCase):
         blob, _ = docgen.render(self.ANSWER, "pptx")
         z, slides = self._slides(blob)
         self.assertIn("Audit ID", "".join(z.read(n).decode("utf-8") for n in slides))
+
+    def test_a_markdown_table_is_a_native_table(self):
+        # AH2 (H2): the table was the raw "| Pont | .. |---|" text on the slides
+        text = ("## Pontok\n\n| Pont | V2 | V3 |\n|---|---|---:|\n| 1.4 | a | 10 |\n"
+                "| 6.2 | b | 20 |\n\nA t\u00e1bla ut\u00e1n.\n\n## Wide\n\n| %s |\n|%s\n| %s |"
+                % (" | ".join("H%d" % i for i in range(8)), "---|" * 8,
+                   " | ".join("c%d" % i for i in range(8))))
+        _, slides = docgen.parse_slides(text, "hu")
+        self.assertEqual([s["title"] for s in slides], ["Pontok", "Pontok", "Wide"])
+        self.assertEqual(slides[0]["table"], {"header": ["Pont", "V2", "V3"],
+                                              "rows": [["1.4", "a", "10"], ["6.2", "b", "20"]],
+                                              "align": [None, None, "r"]})
+        self.assertEqual(slides[1]["body"], ["A t\u00e1bla ut\u00e1n."])
+        self.assertEqual(slides[2]["table"]["header"], ["H0", "H1", "H2", "H5", "H6", "H7"])
+        self.assertEqual(slides[2]["note"], "A t\u00e1bl\u00e1zat 8 oszlop\u00e1b\u00f3l 6 "
+                                            "l\u00e1that\u00f3.")
+        blob, _ = docgen.render(text, "pptx", title="T", answer=True, lang="hu")
+        z, names = self._slides(blob)
+        xml = "".join(z.read(n).decode("utf-8") for n in names)
+        self.assertNotIn("|---", xml)
+        self.assertNotIn("| Pont", xml)
+        self.assertEqual(xml.count("<a:tbl>"), 2)
+        self.assertNotIn('lang="en-US"', xml)
+
+    def test_the_headings_of_every_level_and_the_numbered_points_are_no_markdown_on_a_slide(self):
+        # 50/5 (AI6, .64 Matrix pptx): a raw "### " line and "1." numbers stayed in the text
+        text = ("## Telefon\n\nA sz\u00e1mot h\u00e1rman haszn\u00e1lj\u00e1k.\n\n"
+                "### \u00d6sszek\u00f6t\u0151 elemek\n1. K\u00f6z\u00f6s sz\u00e1m \u2013 mind.\n"
+                "2. K\u00f6z\u00f6s tan\u00fa.\n\n---\n> Megjegyz\u00e9s")
+        _, slides = docgen.parse_slides(text, "hu")
+        self.assertEqual([s["title"] for s in slides], ["Telefon", "\u00d6sszek\u00f6t\u0151 elemek"])
+        self.assertEqual(slides[1]["bullets"], ["K\u00f6z\u00f6s sz\u00e1m \u2013 mind.",
+                                                "K\u00f6z\u00f6s tan\u00fa."])
+        self.assertEqual(slides[1]["body"], ["Megjegyz\u00e9s"])
+
+    def test_a_deck_without_a_title_is_named_by_its_file_and_a_table_of_figures_is_drawn(self):
+        self.assertEqual(docgen.name_title("2026-12-13 04-01 Szerz\u0151d\u00e9s \u00f6sszevet\u00e9s.pptx"),
+                         "Szerz\u0151d\u00e9s \u00f6sszevet\u00e9s")
+        text = ("## Bev\u00e9tel\n\n| R\u00e9gi\u00f3 | \u00d6sszeg | Pont |\n|---|---:|---|\n"
+                "| \u00c9szak | 12,5 M Ft | 1.4 |\n| D\u00e9l | 8 M Ft | 1.5 |\n"
+                "| Kelet | 20 M Ft | 1.6 |\n\n## A\n- a\n\n## B\n- b")
+        deck = docgen.answer_deck(docgen.parse_slides(text, "hu")[1], "T\u00e1bla", "hu")
+        self.assertEqual([s["title"] for s in deck],
+                         ["T\u00e1bla", "\u00d6sszefoglal\u00f3", "Bev\u00e9tel", "\u00d6sszeg", "A", "B"])
+        self.assertEqual(deck[1]["bullets"][0], "Bev\u00e9tel: 3 sor: \u00c9szak, D\u00e9l, Kelet")
+        chart = deck[3]
+        self.assertEqual([p["label"] for p in chart["chart"]["points"]], ["\u00c9szak", "D\u00e9l", "Kelet"])
+        self.assertEqual(chart["needs"], "chart_layout")
+        self.assertEqual(chart["bullets"][0], "Legnagyobb: Kelet (20 M Ft)")
+        # a column of clause numbers is no figure; a first slide with the cover's title is the overview
+        plain = docgen.parse_slides("## Pontok\n\n| A | B |\n|---|---|\n| x | 1.4 |\n| y | 1.5 |\n"
+                                    "| z | 1.6 |", "en")[1]
+        self.assertFalse(any(s.get("chart") for s in docgen.answer_deck(plain, "Pontok", "en")))
+        self.assertEqual(docgen.answer_deck([{"title": "Pontok", "bullets": ["a"], "body": []}],
+                                            "Pontok", "hu")[1]["title"], "\u00c1ttekint\u00e9s")
+
+    def test_a_long_first_sentence_is_not_cut_in_a_summary_line(self):
+        sentence = ("A felelősségkorlát, az adatkezelés, a joghatóság és jogvita, "
+                    "valamint ezeket érintő definíciók piros szintűek: csak partner "
+                    "engedhet, írásban.")
+        self.assertEqual(docgen.gist(sentence), sentence)
+        self.assertEqual(docgen.gist(sentence, 90), "Csak partner engedhet, írásban.")
+
+    def test_the_deck_has_a_cover_a_summary_and_the_sources_last(self):
+        # AH2 (H3): the saved answer had no cover and no summary
+        text = ("## Szintek\n\nA piros szint\u0171 elt\u00e9r\u00e9s partneri. M\u00e1sodik "
+                "mondat.\n\n## Pontok\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n## Kock\u00e1zat\n\n"
+                "- Nincs j\u00f3v\u00e1hagy\u00e1s.")
+        deck = docgen.answer_deck(docgen.parse_slides(text, "hu")[1] + [
+            {"title": "Forr\u00e1sok", "bullets": ["a.pdf"], "body": []}], "Elt\u00e9r\u00e9sek",
+            "hu")
+        self.assertEqual([s["title"] for s in deck],
+                         ["Elt\u00e9r\u00e9sek", "\u00d6sszefoglal\u00f3", "Szintek", "Pontok",
+                          "Kock\u00e1zat", "Forr\u00e1sok"])
+        self.assertTrue(deck[0]["cover"])
+        self.assertTrue(deck[-1]["final"])
+        self.assertEqual(deck[1]["bullets"], [
+            "Szintek: A piros szint\u0171 elt\u00e9r\u00e9s partneri.",
+            "Pontok: 1 sor a t\u00e1bl\u00e1zatban", "Kock\u00e1zat: Nincs j\u00f3v\u00e1hagy\u00e1s."])
+        # two content slides: no summary; no title: no cover
+        two = docgen.parse_slides("## A\n- a\n\n## B\n- b")[1]
+        self.assertEqual([s["title"] for s in docgen.answer_deck(two, "", "en")], ["A", "B"])
 
 
 class PptxMasterRenderTest(unittest.TestCase):

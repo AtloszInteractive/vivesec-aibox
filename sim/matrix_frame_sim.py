@@ -31,6 +31,13 @@ milliseconds (a negative value: until the page is reloaded): every call is
 refused with "No active ParentFrameSocket", as the ViVeSec page does.
 `--drop-after-ms X [--drop-for-ms Y]` does the same X ms after the page loads
 (for Y ms, or for good), to reproduce the drop seen on the tile after ~20 s.
+
+The real frame socket does not resolve an HTTP error answer as fetch does: it
+rejects the call, and not always with a value the page can read (AH12: a
+refused source draft reached the page as "frame transport error").
+`--reject-errors body` rejects a 4xx/5xx answer with {status, body: text},
+`--reject-errors bare` with nothing at all (the reason is lost); the default
+`off` resolves it like fetch.
 """
 import argparse
 import base64
@@ -52,7 +59,10 @@ FRAME_SOCKET = (
     "function dropped(n){return dropAt>=0&&n>=born+dropAt&&(dropFor<0||n<born+dropAt+dropFor)}"
     "globalThis.frameSocketFetcher=function(url,init){var n=Date.now();"
     "if(n<ready||n<down||dropped(n))return Promise.reject(new Error('No active ParentFrameSocket'));"
-    "return fetch('/__tunnel'+url,init)}})();</script>"
+    # --reject-errors: an HTTP error answer is a rejection, as on the ViVeSecBox (AH12).
+    "return fetch('/__tunnel'+url,init).then(function(r){if(r.ok||'%REJECT%'==='off')return r;"
+    "return r.text().then(function(t){throw '%REJECT%'==='bare'?undefined:{status:r.status,body:t}})})"
+    "}})();</script>"
 )
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".json": "application/json",
          ".png": "image/png", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json"}
@@ -67,7 +77,8 @@ def handler_for(args, forward_key, context=None):
     # Like the real frame socket, the function exists before its channel is up.
     frame_socket = (FRAME_SOCKET.replace("%NOT_READY_MS%", str(args.not_ready_ms))
                     .replace("%DROP_AFTER_MS%", str(args.drop_after_ms))
-                    .replace("%DROP_FOR_MS%", str(args.drop_for_ms)))
+                    .replace("%DROP_FOR_MS%", str(args.drop_for_ms))
+                    .replace("%REJECT%", args.reject_errors))
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -166,6 +177,9 @@ def main():
                              "ViVeSecBox's did after ~20 s (AG9)")
     parser.add_argument("--drop-for-ms", type=int, default=-1,
                         help="with --drop-after-ms: the channel comes back after this long (-1: never)")
+    parser.add_argument("--reject-errors", choices=("off", "body", "bare"), default="off",
+                        help="an HTTP error answer rejects the call: with {status, body} or with "
+                             "nothing (the reason lost), as the ViVeSecBox's frame socket does")
     parser.add_argument("--csp", default="style-src 'self' 'unsafe-inline'",
                         help="Content-Security-Policy of the page (the ViVeSec's, as far as known)")
     args = parser.parse_args()

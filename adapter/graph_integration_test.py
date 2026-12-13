@@ -666,13 +666,18 @@ class GraphIntegrationTest(unittest.TestCase):
         self.assertIn("Nagy Éva", xml)
         self.assertIn("Kapcsolatok", xml)
         self.assertNotIn("Titkos", out["text"] + xml)
-        self.assertIn("[1] " + PUBLIC, out["text"])
+        self.assertIn("[1] ops \u203a reports \u203a note.txt", out["text"])
         self.assertNotIn(HIDDEN, out["text"])
         hanna = " ".join(o["text"] for o in dossier("hanna", lang="en"))
         self.assertIn("Titkos Tamás", hanna)
-        self.assertIn(HIDDEN, hanna)
-        [pdf] = dossier("lars", fmt="pdf")
-        self.assertTrue(base64.b64decode(pdf["content_b64"]).startswith(b"%PDF"))
+        self.assertIn("ops \u203a hr \u203a secret.txt", hanna)
+        import pdffont
+        with patch.object(pdffont, "FONT_DIRS", []):
+            [pdf] = dossier("lars", fmt="pdf")
+        content = base64.b64decode(pdf["content_b64"])
+        self.assertTrue(content.startswith(b"%PDF"))
+        # the footer in the dossier's language (AH1)
+        self.assertIn(b"(Oldal 1 / ", content)
         status, out = self.call("/api/v1/ui/graph/dossier", {"id": "nope"}, user="lars")
         self.assertEqual(404, status, out)
         status, out = self.call("/api/v1/ui/graph/dossier", {"id": "x", "format": "exe"},
@@ -780,7 +785,8 @@ class GraphIntegrationTest(unittest.TestCase):
             self.assertTrue(out["name"].endswith(".xlsx"))
             files = sheet(out)
             table = files["xl/worksheets/sheet1.xml"]
-            for text in ("Kapcsolódás útja", "Nagy Éva", PUBLIC, "aud-1"):
+            for text in ("Kapcsolódás útja", "Nagy Éva", "ops \u203a reports \u203a note.txt",
+                         "aud-1"):
                 self.assertIn(text, table + files["xl/worksheets/sheet2.xml"])
             blob = "".join(files.values())
             self.assertNotIn("Titkos", blob)
@@ -788,7 +794,7 @@ class GraphIntegrationTest(unittest.TestCase):
             status, out = self.export_investigation("hanna", {"lang": "en"})
             self.assertEqual(200, status, out)
             self.assertIn("Titkos Tamás", "".join(sheet(out).values()))
-            self.assertIn(HIDDEN, "".join(sheet(out).values()))
+            self.assertIn("ops \u203a hr \u203a secret.txt", "".join(sheet(out).values()))
 
             # Purpose binding: no purpose, no export; with one, a query-log entry.
             with patch.object(service, "PURPOSE",
@@ -1286,6 +1292,14 @@ class GraphIntegrationTest(unittest.TestCase):
         status, out = self.call("/api/v1/ui/graph/import/learn/apply",
                                 {"draft": {}, "name": "x"}, user="hanna")
         self.assertEqual(400, status, out)
+        # AH12: the refusal's code and column reach the UI, which words them.
+        refused = json.loads(json.dumps(draft))
+        next(c for c in refused["columns"] if c["column"] == "Látogatás napja").update(
+            role="registry_number", of="")
+        status, out = self.call("/api/v1/ui/graph/import/learn/apply",
+                                {"draft": refused, "name": "x"}, user="hanna")
+        self.assertEqual((400, "choose_person", "Látogatás napja"),
+                         (status, out.get("code"), out.get("column")), out)
 
     def test_a_profile_change_is_reprocessed_from_the_file_source(self):
         import reprocess

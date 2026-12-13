@@ -131,6 +131,24 @@ class PipelineTest(unittest.TestCase):
         self.assertIn("id:phone:+36301234567", store.entities)
         self.assertEqual(2, stats["relations"])
 
+    def test_the_box_requester_and_audit_ids_are_never_entities(self):
+        """AH6 (c): a document the box wrote names its requester and its audit id."""
+        text = ("Vizsgálat: Kovács János és Nagy Éva találkozott. Kérte vvs-ca36bf52e9.\n"
+                "Audit ID: d69c73bea11f")
+        llm = FakeLLM(answer(
+            [{"ref": "a", "type": "person", "names": ["Kovács János"]},
+             {"ref": "b", "type": "person", "names": ["Nagy Éva"]},
+             {"ref": "u", "type": "person", "names": ["vvs-ca36bf52e9"]},
+             {"ref": "x", "type": "identifier", "names": ["d69c73bea11f"]}],
+            [{"type": "MET", "from": "a", "to": "u", "quote": "Kérte vvs-ca36bf52e9."}]))
+        meta = {"doc_id": "d1", "corpus_id": "c1", "source_path": "/s/vizsgalat.txt"}
+        payload, _ = pipeline.extract_document(text.encode("utf-8"), meta, PROFILE, llm,
+                                               Resolver(PROFILE))
+        labels = sorted(e["label"] for e in payload["entities"])
+        self.assertEqual(["Kovács János", "Nagy Éva"], labels)
+        ids = {e["id"] for e in payload["entities"]}
+        self.assertTrue(all(r["a"] in ids and r["b"] in ids for r in payload["relations"]))
+
 
 def person(names, **attrs):
     return LocalEntity("r", "person", "", names, {k: (v, 1) for k, v in attrs.items()})
@@ -251,6 +269,26 @@ class ResolverTest(unittest.TestCase):
         b = self.r.resolve("d9", person(["Nagy Béla"], registry_number="BV-0002"))
         self.assertNotEqual(a, b)
         self.assertEqual([], self.r.review)  # not even "may be the same"
+    def test_an_id_written_with_other_separators_is_the_same_number(self):
+        # One source holds the customer number as 123-456, the other as 123456.
+        a = self.r.resolve("d8", person(["Kiss Rita"], registry_number="UG 123-456"))
+        b = self.r.resolve("d9", person(["Kiss Rita"], registry_number="ug123456"))
+        self.assertEqual(a, b)
+        self.assertEqual([], self.r.review)
+
+    def test_a_shared_id_links_a_misspelt_name_but_a_bare_name_links_nobody(self):
+        a = self.r.resolve("d8", person(["Szabó Kinga"], id_number="123456AB"))
+        self.assertEqual(a, self.r.resolve("d9", person(["Szabo Kinga"], id_number="123 456-AB")))
+        c = self.r.resolve("d10", person(["Varga Imre"]))
+        d = self.r.resolve("d11", person(["Varga Imre"]))
+        self.assertNotEqual(c, d)  # the name alone only queues a review pair
+        self.assertEqual("same name", self.r.review[-1]["reason"])
+
+    def test_different_ids_after_normalising_still_rule_a_pair_out(self):
+        a = self.r.resolve("d8", person(["Nagy Béla"], id_number="123-456"))
+        b = self.r.resolve("d9", person(["Nagy Béla"], id_number="123-457"))
+        self.assertNotEqual(a, b)
+        self.assertEqual([], self.r.review)
 
 
 if __name__ == "__main__":

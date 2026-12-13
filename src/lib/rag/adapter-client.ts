@@ -20,6 +20,7 @@ import { AUTH_SIGNAL_HEADER } from "../auth/protocol";
 import { readBoxVersion, type BoxVersion } from "../build-info";
 import { channelFetch, isChannelDown } from "./frame-channel";
 import { frameRejection } from "./frame-rejection";
+import { readBoxShutdown, type BoxShutdown } from "./box-shutdown";
 
 export type ChatProfile = "grounded" | "hybrid";
 export type ChatPolicy = {
@@ -37,6 +38,8 @@ export type AdapterCitation = {
   snippet: string;
   /** E10b: mean OCR confidence (0-100) when the passage is recognised text. */
   ocr_quality?: number;
+  /** 40/7, 46/1: a presentation, summary, guide or description passage (secondary source). */
+  source_kind?: string;
   /** E32 S7: "company-profile" is the approved company fields, not a file. */
   origin?: string;
   title?: string | null;
@@ -299,6 +302,8 @@ export type AdapterStatus = {
   chatPolicy?: ChatPolicy;
   /** Release identity of the box (E01); null when the adapter predates it. */
   version?: BoxVersion | null;
+  /** The shutdown or restart under way, as the box's status reports it. */
+  shutdown?: BoxShutdown | null;
   error?: string;
 };
 
@@ -736,6 +741,7 @@ export async function adapterStatus(): Promise<AdapterStatus> {
       app: readApp(j.app),
       chatPolicy: j.chat_policy as ChatPolicy | undefined,
       version: readBoxVersion(j.version),
+      shutdown: readBoxShutdown(j.shutdown),
     };
   } catch (err) {
     return { ...offline, error: err instanceof Error ? err.message : "adapter unreachable" };
@@ -1098,7 +1104,16 @@ export type AdapterUserProfile = {
   language_always: boolean;
 };
 
-export type AdapterUserProfileState = { revision: number; profile: AdapterUserProfile };
+export type AdapterUserProfileState = {
+  revision: number;
+  profile: AdapterUserProfile;
+  /** The box's verdict: does the profile say anything (user_profile.is_filled)? */
+  filled?: boolean;
+  /** A short hash of the caller, for per-user session state; never the user id. */
+  owner?: string;
+  /** F1 "Later": the user put the reminder off and the box keeps it quiet for a while. */
+  snoozed?: boolean;
+};
 
 /**
  * POST /api/v1/ui/profile/get | save — always the caller's own profile; the box
@@ -1107,7 +1122,7 @@ export type AdapterUserProfileState = { revision: number; profile: AdapterUserPr
  * with the `field`, which becomes the error's message).
  */
 async function userProfileCall(
-  operation: "get" | "save",
+  operation: "get" | "save" | "snooze",
   body: Record<string, unknown>,
 ): Promise<AdapterUserProfileState> {
   const res = await apiFetch(`${adapterUrl()}/api/v1/ui/profile/${operation}`, {
@@ -1130,11 +1145,19 @@ async function userProfileCall(
   return {
     revision: typeof j.revision === "number" ? j.revision : 0,
     profile: j.profile as AdapterUserProfile,
+    filled: typeof j.filled === "boolean" ? j.filled : undefined,
+    owner: typeof j.owner === "string" ? j.owner : undefined,
+    snoozed: typeof j.snoozed === "boolean" ? j.snoozed : undefined,
   };
 }
 
 export function adapterGetUserProfile(): Promise<AdapterUserProfileState> {
   return userProfileCall("get", {});
+}
+
+/** The "Later" of the profile reminder: the box keeps it quiet for this user. */
+export function adapterSnoozeProfileReminder(): Promise<AdapterUserProfileState> {
+  return userProfileCall("snooze", {});
 }
 
 export function adapterSaveUserProfile(
@@ -1767,6 +1790,9 @@ export class AdapterGraphError extends Error {
     readonly status: number,
     /** E33: the profile field a refused profile is wrong at ("relation_types[3].label"). */
     readonly field?: string,
+    /** AH12: what a refused source draft got wrong ("choose_person"), and its column. */
+    readonly code?: string,
+    readonly column?: string,
   ) {
     super(message);
     this.name = "AdapterGraphError";
@@ -1823,6 +1849,8 @@ export async function adapterGraph<T>(
       (j.error as string) ?? `ui/graph/${endpoint} HTTP ${res.status}`,
       res.status,
       typeof j.field === "string" && j.field ? j.field : undefined,
+      typeof j.code === "string" && j.code ? j.code : undefined,
+      typeof j.column === "string" && j.column ? j.column : undefined,
     );
   }
   // A body cut off on the way (e.g. a dropped HTTP/2 connection) reads as {}:
@@ -2104,6 +2132,9 @@ export type AdapterSaveResult = {
   reason?: string;
   /** Adapter download endpoint (tunnel fallback) when stored. */
   download?: string;
+  /** The drive the result went to (root, display name): the box decides. */
+  drive?: string;
+  drive_name?: string;
   error?: string;
 };
 
@@ -2145,6 +2176,8 @@ export async function adapterSave(input: AdapterSaveInput): Promise<AdapterSaveR
     size: typeof j.size === "number" ? j.size : undefined,
     reason: j.reason as string | undefined,
     download: j.download as string | undefined,
+    drive: j.drive as string | undefined,
+    drive_name: j.drive_name as string | undefined,
     error: j.error as string | undefined,
   };
 }
@@ -2433,6 +2466,8 @@ export type StoreEntry = {
   /** The original is held on the box (downloadable). */
   stored: boolean;
   indexed: boolean;
+  /** Saved by the box itself (AH6): never a source of the search or the graph. */
+  own_output?: boolean;
 };
 
 export type StoreUploadStatus =
@@ -2827,6 +2862,9 @@ export type OfficeTaskSave = {
   path?: string | null;
   transferred?: boolean;
   reason?: string | null;
+  /** The drive the result went to (root, display name), decided by the box. */
+  drive?: string | null;
+  drive_name?: string | null;
   /** E32: "template" (the filled sample) or "report" (the own report). */
   output?: string;
 };
@@ -3089,6 +3127,8 @@ export type OfficeSaveResult = {
   download?: string;
   stored?: boolean;
   sha256?: string;
+  drive?: string;
+  drive_name?: string;
   /** E32: which output was saved: the filled sample or the own report. */
   output?: string;
 };
@@ -3655,6 +3695,8 @@ export async function adapterTaskSave(
     download: str(body.download) || undefined,
     stored: body.stored === true,
     sha256: str(body.sha256) || undefined,
+    drive: str(body.drive) || undefined,
+    drive_name: str(body.drive_name) || undefined,
     output: str(body.output) || output,
   };
 }

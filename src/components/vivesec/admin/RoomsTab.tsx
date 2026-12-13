@@ -341,6 +341,11 @@ export function RoomsTab({
             {tm("Create")}
           </Button>
         </div>
+        <p className="mt-3 text-[11px] leading-relaxed text-ink/50">
+          {tm(
+            "These are the rooms of this app on this box; every app has its own. ViVeSecBox drives are not rooms: they appear under Reindex drives while the ViVeSecBox is connected.",
+          )}
+        </p>
         <div className="mt-3 flex flex-wrap gap-2">
           {rooms.length === 0 && (
             <p className="text-xs text-ink/50">{tm("There are no rooms yet.")}</p>

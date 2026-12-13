@@ -6,7 +6,8 @@ They shape how a generated file looks, never what it says or who may read it:
 * the DOCX frame: a Word document or template (.docx/.dotx) lends its styles,
   theme, list numbering, page size and margins, headers and footers (with
   their pictures and links) to every DOCX the box writes
-  (docgen.render_docx). Its body text is not used. Heading and bullet styles
+  (docgen.render_docx), and the same look to every PDF (pdf_frame.py). Its
+  body text is not used. Heading and bullet styles
   are found by their built-in names, because Word localises the style ids (a
   Hungarian Word calls "heading 1" `Cmsor1`); a missing heading style is
   added;
@@ -43,7 +44,7 @@ import zipfile
 from xml.sax.saxutils import escape, quoteattr
 
 import ooxml_guard
-
+import pdf_frame
 DEFAULT_DIR = "/data/adapter/templates"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MAX_ENTRIES = 1000
@@ -279,6 +280,9 @@ class DocxFrame:
             if num is not None and num.get(_w("val")) not in (None, "0") \
                     and num.get(_w("val")) in known:
                 self.styles["bullet"] = bullet.get(_w("styleId"))
+        table = pdf_frame.table_style_id(styles)
+        if table:
+            self.styles["table"] = table
         return added
 
     def _add_style(self, sid, name, level, size, before, after, based_on):

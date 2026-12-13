@@ -30,6 +30,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
+import { shutdownSourceText } from "@/lib/rag/box-shutdown";
 import { useLang, type Lang } from "./i18n";
 import { formatDateTime } from "./date-format";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
@@ -216,7 +217,7 @@ function codeText(code: string, status: number | undefined, tm: Tm): string | nu
     case "queue_full":
       return tm("Too many of your tasks are waiting. Try again when one has finished.");
     case "box_shutting_down":
-      return tm("The AI Box is shutting down and takes no new tasks. Try again after it is back.");
+      return tm(shutdownSourceText());
     case "source_unavailable":
       return tm("The files cannot be reached right now. Try again later.");
     case "too_many_files":
@@ -308,7 +309,7 @@ export function officeErrorText(err: unknown, tm: Tm, drive = ""): string {
   if (/Missing VVS-Drive header/i.test(message)) return tm(NO_ROOM);
   // a frame socket that rejects the answer keeps only the code in the message
   if (!(err instanceof AdapterError) && /\bbox_shutting_down\b/.test(message)) {
-    return tm("The AI Box is shutting down and takes no new tasks. Try again after it is back.");
+    return tm(shutdownSourceText());
   }
   if (/unknown proposal_id/i.test(message)) {
     return tm("This proposal has expired or has already been started.");
@@ -351,6 +352,28 @@ export function relPath(path: string, drive: string) {
 
 function baseName(path: string) {
   return path.replace(/\/+$/, "").split("/").pop() ?? path;
+}
+
+/** Where a saved result is, for people: "<drive> › <folder> › <file>". The box
+ *  names the drive (`drive`, `drive_name` of the save reply); without it the
+ *  active drive stands in. Either a drive-absolute or a drive-relative path. */
+export function savedWhere(
+  path: string,
+  save: { drive?: string | null; drive_name?: string | null } | undefined,
+  activeDrive: string,
+): string {
+  const root = (save?.drive || activeDrive || "").replace(/\/+$/, "");
+  const clean = path.replace(/\/+$/, "");
+  const name = save?.drive_name || baseName(root);
+  let rest: string[];
+  if (root && clean.startsWith(root + "/")) {
+    rest = clean.slice(root.length + 1).split("/");
+  } else {
+    rest = clean.split("/").filter(Boolean);
+    if (rest[0] === "storage" && rest.length > 3) rest = rest.slice(3);
+    else if (name && rest[0]?.toLowerCase() === name.toLowerCase()) rest = rest.slice(1);
+  }
+  return [name, ...rest.filter(Boolean)].filter(Boolean).join(" › ");
 }
 
 /* ---------- One shared poll per task ----------
@@ -1791,7 +1814,7 @@ function SaveLine({ save, drive }: { save: OfficeTaskSave | OfficeSaveResult; dr
   const fmt = (save.format || "").toUpperCase();
   const where =
     save.transferred && save.path
-      ? tm("Saved to {path}.").replace("{path}", relPath(save.path, drive))
+      ? tm("Saved to {path}.").replace("{path}", savedWhere(save.path, save, drive))
       : `${saveReasonText(save.reason || "", tm)} ${tm("The file can be downloaded here.")}`;
   return (
     <div className="flex flex-wrap items-center gap-2 text-[12px]">
@@ -2071,7 +2094,7 @@ export function OfficeTaskPanel({ jobId }: { jobId: string }) {
       );
       toast.success(
         res.transferred && res.path
-          ? tm("Saved to {path}.").replace("{path}", relPath(res.path, ctx.drive))
+          ? tm("Saved to {path}.").replace("{path}", savedWhere(res.path, res, ctx.drive))
           : tm("The file is ready to download."),
       );
     } catch (err) {

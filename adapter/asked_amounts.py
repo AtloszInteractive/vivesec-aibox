@@ -7,6 +7,9 @@ so, with a value), and the code's amount tables (doc_amounts) give it for every 
 that has an amount. Otherwise the result is not done: it is partial (incomplete), and a
 failed control of the engine says which figure is missing. The request's words are
 matched folded (EN, HU, DA, DE; "brutó", "netó" with one letter of the doubled one).
+AI1 (the real 292 PDFs): the code's amounts contradicting themselves (a document whose
+net + VAT is not its gross) do not make a done result either; the amounts added at
+their minimum ("-tól", "from") are said.
 The chat's own check of asked figures is asked_figures.py.
 
 Stdlib only.
@@ -17,6 +20,7 @@ import unicodedata
 import doc_amounts
 
 GROSS, NET = "gross", "net"
+AGREE = "agree"
 _ASKED = {
     GROSS: re.compile(r"\bbrut+o\w*|\bgross\b|\binkl\w*\.?\s*(?:mwst|moms|ust)\b"
                       r"|\bincl\w*\.?\s+vat\b|\bafa-?val\s+egyutt|\bafas\b|\bfizetend\w*"
@@ -75,12 +79,34 @@ def _gives(kind, table):
     return False
 
 
+def _code_table(tables, step):
+    return next((table for table in tables if table.get("merged") == "code" and
+                 table.get("step") == step), None)
+
+
+def _agreement(result):
+    """AI1: (documents whose amounts do not agree, documents with an amount, documents
+    with a minimum amount) of the code's amount table, else None."""
+    code = _code_table(result.get("tables") or [], doc_amounts.TABLE)
+    if code is None:
+        return None
+    keys = code.get("keys") or []
+    if not all(key in keys for key in ("check", "status", "minimum")):
+        return None
+    lang = result.get("lang")
+    check, status, minimum = keys.index("check"), keys.index("status"), keys.index("minimum")
+    read = doc_amounts.label(doc_amounts.READ, lang)
+    off = doc_amounts.label(doc_amounts.CHECK_OFF, lang)
+    rows = [row for row in code.get("rows") or [] if row[status] == read]
+    return (sum(1 for row in rows if row[check] == off), len(rows),
+            sum(1 for row in rows if row[minimum] is not None))
+
+
 def missing(result):
     """[(amount, documents without it, documents with an amount)] the request names and
     the result does not give; (amount, None, None) when no table gives it at all."""
     tables = result.get("tables") or []
-    code = next((table for table in tables if table.get("merged") == "code" and
-                 table.get("step") == doc_amounts.TABLE), None)
+    code = _code_table(tables, doc_amounts.TABLE)
     out = []
     for kind in asked(result.get("request")):
         if code is not None:
@@ -97,16 +123,25 @@ def missing(result):
     return out
 
 
+def _control(result, name, rule, wording, rows, status):
+    result.setdefault("controls", []).append({
+        "name": name, "rule": rule, "uses": [], "engine": True, "wording": wording,
+        "sql": None, "table": None, "rows": rows, "sample": None, "status": status,
+        "error": None, "unchecked": None})
+
+
 def settle(result):
     """The engine's check on a finished result with tables: an amount the request names
     and the result does not give is a failed control, and a done result becomes partial
-    (incomplete). Returns what is missing (missing())."""
+    (incomplete). AI1: so is a document of the code's amount table whose net + VAT is
+    not its gross (the totals would contradict themselves); every document agreeing is
+    a passed control, and the documents whose amounts are added at their minimum
+    ("-tól", "from") are said by a passed one. Returns what is missing (missing()), and
+    (AGREE, documents that do not agree, documents with an amount) when some do not."""
     if not isinstance(result, dict) or result.get("status") not in ("done", "partial") or \
             not result.get("tables") or result.get("text_only"):
         return []
     gaps = missing(result)
-    if not gaps:
-        return gaps
     rules = []
     for kind, lacking, of in gaps:
         if lacking is None:
@@ -117,11 +152,23 @@ def settle(result):
             rule = "the result gives the %s amount the request asks for of every document " \
                    "(%d of %d without it)" % (kind, lacking, of)
         rules.append(rule)
-        result.setdefault("controls", []).append({
-            "name": "asked_" + kind, "rule": rule, "uses": [], "engine": True,
-            "wording": wording, "sql": None, "table": None, "rows": lacking, "sample": None,
-            "status": "failed", "error": None, "unchecked": None})
-    if result["status"] == "done":
+        _control(result, "asked_" + kind, rule, wording, lacking, "failed")
+    agreement = _agreement(result)
+    if agreement is not None and agreement[1]:
+        off, of, at_least = agreement
+        rule = "every document's net + VAT = gross (%d of %d differ)" % (off, of)
+        _control(result, "amounts_agree", rule,
+                 {"key": "control_amounts_agree", "n": off, "of": of}, off,
+                 "failed" if off else "passed")
+        if off:
+            rules.append(rule)
+            gaps.append((AGREE, off, of))
+        if at_least:
+            _control(result, "amounts_minimum",
+                     "%d documents write an amount as a minimum; it is added at its minimum"
+                     % at_least, {"key": "control_amounts_minimum", "n": at_least},
+                     at_least, "passed")
+    if rules and result["status"] == "done":
         result["status"] = "partial"
         result["error"] = {"code": "incomplete", "message": "the result does not hold what the "
                            "request asks for: %s" % "; ".join(rules)}

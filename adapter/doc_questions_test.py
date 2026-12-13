@@ -73,6 +73,28 @@ class ParseTest(unittest.TestCase):
         self.assertEqual([], doc_questions.parse("not json", self.docs))
         self.assertEqual([], doc_questions.parse('{"questions": 3}', self.docs))
 
+    def test_a_translation_keeping_a_word_its_dictionary_rejects_falls_back(self):
+        # 50/10: "tranzakciók involving Tóth Péter" in a Hungarian question
+        content = json.dumps({"questions": [entry(
+            "Which transactions involving Tóth Péter are listed?",
+            hu="Mely tranzakciók involving Tóth Péter szerepelnek?",
+            da="Hvilke transaktioner involving Tóth Péter findes?"),
+            entry("Who signed the contract?", hu="Ki írta alá a szerződést?")]})
+        seen = []
+
+        def rejected(words, lang):
+            seen.append((lang, words))
+            return {w for w in words if w == "involving"} if lang == "hu" else set()
+        out = doc_questions.parse(content, self.docs, rejected)
+        self.assertEqual("Which transactions involving Tóth Péter are listed?",
+                         out[0]["text"]["hu"])
+        self.assertEqual("Ki írta alá a szerződést?", out[1]["text"]["hu"])
+        self.assertIn("Hvilke transaktioner involving Tóth Péter findes?", out[0]["text"]["da"])
+        # a dictionary that cannot tell keeps the translation
+        out = doc_questions.parse(content, self.docs, lambda words, lang: None)
+        self.assertEqual("Mely tranzakciók involving Tóth Péter szerepelnek?",
+                         out[0]["text"]["hu"])
+
     def test_offered_hides_hidden_and_invisible_and_takes_drives_in_turn(self):
         q = lambda en, src: {"id": doc_questions.question_id(en), "sources": src,  # noqa: E731
                              "text": entry(en)}

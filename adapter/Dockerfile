@@ -13,10 +13,14 @@ WORKDIR /app
 
 # The mTLS bootstrap (J2) shells out to the openssl CLI, which the slim image
 # does not ship (only libssl). The saved PDFs embed DejaVu Sans (docgen /
-# pdffont.py): the standard PDF fonts have no Hungarian o/u with double acute.
+# pdffont.py): the standard PDF fonts have no Hungarian o/u with double acute. A PDF
+# in the organisation's Word frame is set in the stand-in of its font: Liberation
+# (Arial, Times New Roman, Courier New) and Carlito (Calibri), metric-compatible,
+# SIL OFL 1.1.
 # Everything else stays pure stdlib / no pip.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl fonts-dejavu-core \
+    fonts-liberation2 fonts-crosextra-carlito \
  && rm -rf /var/lib/apt/lists/*
 
 # stdlib-only — just the adapter package.

@@ -135,17 +135,28 @@ function YearCard({
   onChange: (days: Days) => void;
   disabled: boolean;
 }) {
-  const { tm } = useLang();
+  const { tm, lang } = useLang();
   const [label, tone] = STATUS[view?.status ?? "computed"];
+  const note =
+    typeof view?.note === "object" && view.note
+      ? (view.note[lang.toLowerCase() as "en" | "hu" | "da" | "de"] ?? view.note.en)
+      : view?.note;
   const listed = (items: { date: string }[]) => items.map((d) => d.date).join(", ");
   return (
     <div className="space-y-2.5 rounded-xl border border-ink/10 p-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-semibold">{year}</span>
         <Badge tone={tone}>{tm(label)}</Badge>
-        {view?.source && <span className="text-[11px] text-ink/50">{view.source}</span>}
+        {view?.source && (
+          <span className="text-[11px] text-ink/50">
+            {view.source}
+            {view.in_force
+              ? `, ${fill(tm("version in force {range}"), { range: view.in_force })}`
+              : ""}
+          </span>
+        )}
       </div>
-      {view?.note && <p className="text-[11px] text-ink/55">{view.note}</p>}
+      {note && <p className="text-[11px] text-ink/55">{note}</p>}
       {view && view.rest_days.length > 0 && (
         <p className="text-[11px] text-ink/60">
           <span className="font-medium">{tm("Rest days on weekdays (decree)")}:</span>{" "}

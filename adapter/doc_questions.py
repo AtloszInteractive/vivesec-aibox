@@ -107,7 +107,21 @@ SCHEMA = {"type": "object", "properties": {"questions": {"type": "array", "items
     "required": list(LANGS)}}}, "required": ["questions"]}
 
 
-def parse(content, docs):
+_WORD = re.compile(r"[^\W\d_]{4,}")
+
+
+def _mixed(english, text, lang, rejected):
+    """Whether a translation keeps a lower-case word of the English question that its own
+    language's dictionary rejects ("tranzakciók involving Tóth Péter"); `rejected(words,
+    lang)` gives the rejected words, or None when it cannot tell."""
+    shared = {w for w in _WORD.findall(text) if w.islower()} & \
+        {w for w in _WORD.findall(english) if w.islower()}
+    if not shared or rejected is None:
+        return False
+    return bool(rejected(sorted(shared), lang))
+
+
+def parse(content, docs, rejected=None):
     """[{"id", "text": {lang: str}, "sources": [path]}] from the model's JSON;
     `docs` are the documents it was shown, numbered from 1."""
     try:
@@ -126,6 +140,8 @@ def parse(content, docs):
         text = {"en": english}
         for lang in LANGS[1:]:
             text[lang] = clean(entry.get(lang)) or english
+            if text[lang] != english and _mixed(english, text[lang], lang, rejected):
+                text[lang] = english
         numbers = entry.get("sources")
         picked = sorted({n for n in numbers if isinstance(n, int) and not isinstance(n, bool)
                          and 1 <= n <= len(docs)}) if isinstance(numbers, list) else []

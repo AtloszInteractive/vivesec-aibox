@@ -138,6 +138,7 @@ import {
   takeChannelTrouble,
   type ChannelState,
 } from "@/lib/rag/frame-channel";
+import { setBoxShutdown, shutdownSourceText, type BoxShutdown } from "@/lib/rag/box-shutdown";
 import { useVoice } from "./use-voice";
 import { AccountMenu } from "./AccountMenu";
 import { AppSwitcher } from "./AppSwitcher";
@@ -145,6 +146,7 @@ import { appKey, currentApp } from "@/lib/app-switch";
 import { MatrixMark } from "./MatrixMark";
 import { DocumentStoreModal } from "./DocumentStoreModal";
 import { CaseDialog } from "./CaseDialog";
+import { useIsAdmin } from "./useIsAdmin";
 import {
   ArrowLeft,
   ArrowRight,
@@ -236,6 +238,7 @@ import {
   paramsDict,
   refusedCoverage,
   saveReasonText,
+  savedWhere,
   type OfficeContextValue,
   type ParamRow,
   type WorkPack,
@@ -252,7 +255,7 @@ import {
 } from "./drive-scope";
 import { asksForPresentation } from "./presentation-request";
 import { ThemeLogo, ThemeMenuItems } from "./ThemeControls";
-import { UserProfileDialog, UserProfileMenuItems } from "./UserProfileDialog";
+import { UserProfileDialog, UserProfileMenuItems, UserProfileNudge } from "./UserProfileDialog";
 import { CompanyInfoDialog, CompanyInfoMenuItem } from "./CompanyInfoDialog";
 
 /* ---------- Types ---------- */
@@ -302,6 +305,8 @@ type Citation = {
   score?: number;
   /** Recognised (OCR) text: its quality, 0-100. */
   ocrQuality?: number;
+  /** A passage of a secondary source (presentation, summary, guide, description). */
+  sourceKind?: string;
   /** "company-profile": the approved company fields (E32 S7), not a file;
    *  "user-profile": the asking user's own profile (test 8, X19). */
   origin?: string;
@@ -536,9 +541,6 @@ const NO_ROOM_TEXT = "No rooms are assigned to you yet. Ask the administrator fo
 const NO_DRIVE_ERROR = /\bno_drive\b/;
 const NO_DRIVE_TEXT =
   "No drive is available to you. Open the AI Box from a ViVeSecBox room that has a drive, or ask the administrator to give you access to one.";
-/** E70: an administrator shuts the box down; it takes no new background work. */
-const SHUTTING_DOWN_TEXT =
-  "The AI Box is shutting down and takes no new tasks. Try again after it is back.";
 /** Test 7, B4: no record rule of the domain profile admits the user (no group). */
 const RECORDS_HIDDEN_TEXT =
   "You are in no group the protected records are shared with, so answers and searches leave them out. Ask an administrator to add you to a group.";
@@ -587,6 +589,8 @@ function useDrive() {
 
 /* Answer cards open the Relationships view on an investigation subgraph. */
 const GraphOpenContext = createContext<(view: GraphInvestigationView) => void>(() => {});
+/* Brings the task list into view (on a narrow tile it sits behind a pane switch). */
+const TasksOpenContext = createContext<() => void>(() => {});
 
 /* The box probe (adapter drive_probe.py) confirms a drive only by a synced
    file of it: an empty drive is not offered until it has one. */
@@ -678,6 +682,7 @@ function AppContexts({
   drive,
   driveScope,
   openGraph,
+  openTasks,
   office,
   conversationTitle,
   reveal,
@@ -686,6 +691,7 @@ function AppContexts({
   drive: string;
   driveScope: DriveScopeValue;
   openGraph: (view: GraphInvestigationView) => void;
+  openTasks: () => void;
   office: OfficeContextValue;
   conversationTitle?: string;
   reveal: (path: string) => void;
@@ -695,7 +701,9 @@ function AppContexts({
     <DriveContext.Provider value={{ drive, conversationTitle, reveal }}>
       <DriveScopeProvider value={driveScope}>
         <GraphOpenContext.Provider value={openGraph}>
-          <OfficeProvider value={office}>{children}</OfficeProvider>
+          <TasksOpenContext.Provider value={openTasks}>
+            <OfficeProvider value={office}>{children}</OfficeProvider>
+          </TasksOpenContext.Provider>
         </GraphOpenContext.Provider>
       </DriveScopeProvider>
     </DriveContext.Provider>
@@ -1234,11 +1242,13 @@ function ViveSecAppInner() {
      composer accepts input, so the user is never shown a fabricated answer. */
   const [boxState, setBoxState] = useState<"probing" | "online" | "offline">("probing");
   const [boxDetail, setBoxDetail] = useState<string>("");
+  // The shutdown or restart the box's status reports (E70): the header and the refusals say so.
+  const [boxShutdown, setBoxShutdownState] = useState<BoxShutdown | null>(null);
   // The ViVeSec frame socket's channel (34/5): "lost" offers a reload.
   const [channel, setChannel] = useState<ChannelState>(channelState);
   useEffect(() => onChannelState(setChannel), []);
   const channelLost = channel === "lost";
-  const boxOk = boxState === "online" && !channelLost;
+  const boxOk = boxState === "online" && !channelLost && !boxShutdown;
   // What a blocked composer or a refused action says: a lost channel is not the box's fault.
   const noAnswerText = channelLost
     ? tm(CHANNEL_LOST_TEXT)
@@ -1477,6 +1487,9 @@ function ViveSecAppInner() {
       const h = await ragHealth();
       setBoxState(h.ok ? "online" : "offline");
       setBoxDetail(h.ok ? (h.mode ?? "") : (h.error ?? ""));
+      const shutdown = h.ok ? (h.shutdown ?? null) : null;
+      setBoxShutdown(shutdown);
+      setBoxShutdownState(shutdown);
       setVoiceCaps({ stt: Boolean(h.voice?.stt), tts: Boolean(h.voice?.tts) });
       if (h.ok) setBoxVersion(h.version ?? null);
       if (h.ok) setAppMode(h.app?.mode === "analyst" ? "analyst" : "workspace");
@@ -1512,6 +1525,13 @@ function ViveSecAppInner() {
     }, 15_000);
     return () => window.clearInterval(id);
   }, [probeBox]);
+
+  // The shutdown comes and goes while the page is open: look again now and then.
+  useEffect(() => {
+    if (boxState !== "online") return;
+    const id = window.setInterval(() => void probeBox(), 20_000);
+    return () => window.clearInterval(id);
+  }, [boxState, probeBox]);
 
   // A box restart (release) brings it back online, possibly with a new UI bundle.
   const uiUpdateAvailable = useUiUpdateAvailable(
@@ -2294,6 +2314,7 @@ function ViveSecAppInner() {
       score: c.score,
       terms: [],
       ocrQuality: c.ocrQuality,
+      sourceKind: c.sourceKind,
       origin: c.origin,
     }));
     const { body, audit } = splitAuditFooter(res.answer);
@@ -3379,7 +3400,7 @@ function ViveSecAppInner() {
                     : noRoomError || noDriveError
                     ? roomText
                     : /\bbox_shutting_down\b/.test(detail)
-                      ? tm(SHUTTING_DOWN_TEXT)
+                      ? tm(shutdownSourceText())
                       : `${tm("The AI Box did not answer this question.")} (${detail})`,
                 // The box kept the parts it read; running it again continues there.
                 ...(action === "analyze" && pane === "chat" && extras?.files?.[0]
@@ -3892,6 +3913,10 @@ function ViveSecAppInner() {
       drive={drive}
       driveScope={driveScope}
       openGraph={openInvestigationGraph}
+      openTasks={() => {
+        setSelectedJobId(null);
+        setMobilePane("results");
+      }}
       office={officeContext}
       conversationTitle={
         conversationId ? conversations.find((c) => c.id === conversationId)?.title : undefined
@@ -3982,7 +4007,9 @@ function ViveSecAppInner() {
                   channelLost
                     ? tm("Connection to the ViVeSec page lost — click to reload")
                     : boxState === "online"
-                      ? `${tm("Connected to the AI Box")}${boxDetail ? ` · ${boxDetail}` : ""}`
+                      ? boxShutdown
+                        ? tm(shutdownSourceText(boxShutdown))
+                        : `${tm("Connected to the AI Box")}${boxDetail ? ` · ${boxDetail}` : ""}`
                       : `${tm("AI Box unreachable — click to retry")}${boxDetail ? ` · ${boxDetail}` : ""}`
                 }
                 className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs transition disabled:opacity-60 ${boxOk ? "text-ink" : "text-rose-800/90 dark:text-rose-200/90 hover:bg-rose-400/15"}`}
@@ -4003,7 +4030,13 @@ function ViveSecAppInner() {
                   {channelLost
                     ? tm("Connection lost")
                     : boxState === "online"
-                      ? tm("AI Box connected")
+                      ? boxShutdown
+                        ? tm(
+                            boxShutdown.action === "reboot"
+                              ? "AI Box restarting"
+                              : "AI Box shutting down",
+                          )
+                        : tm("AI Box connected")
                       : boxState === "probing"
                         ? tm("Connecting…")
                         : tm("AI Box offline")}
@@ -4019,6 +4052,7 @@ function ViveSecAppInner() {
             </div>
           </div>
         </header>
+        {boxState === "online" && <UserProfileNudge />}
 
         <div className="flex w-full min-h-0 flex-1 gap-0">
           {/* Chat | Results | Drive-or-preview */}
@@ -4040,7 +4074,7 @@ function ViveSecAppInner() {
               {/* Pinned chat header strip */}
               <div className="relative flex flex-wrap items-center gap-2 border-b border-ink/5 px-4 py-2.5">
                 <div className="hidden xl:block text-xs text-ink/55">
-                  Encrypted channel · Edge inference only
+                  {tm("Encrypted channel · Edge inference only")}
                 </div>
                 {purposeConfig.mode !== "off" && (
                   <button
@@ -5432,6 +5466,7 @@ function PurposeDialog({
   onSave: (value: RequestPurpose) => void;
 }) {
   const { tm } = useLang();
+  const isAdmin = useIsAdmin();
   const [caseRef, setCaseRef] = useState(value.caseRef ?? "");
   const [legalBasis, setLegalBasis] = useState(value.legalBasis ?? "");
   const caseOk = (() => {
@@ -5505,6 +5540,13 @@ function PurposeDialog({
               )}
             </div>
           </>
+        )}
+        {askCase && isAdmin && (
+          <p className="mb-3 text-[11px] text-ink/50">
+            {tm(
+              "Administrator tip: the box can number cases automatically. Set it under Administration › Case numbers.",
+            )}
+          </p>
         )}
         {askBasis && (
           <label className="mb-1 block text-[11px] uppercase tracking-wider text-ink/45">
@@ -7702,9 +7744,12 @@ function SaveToDriveButton({
   const [name, setName] = useState(defaultName);
   const [fmt, setFmt] = useState<SaveFormat>(defaultFormat ?? formats[0]);
   const [saving, setSaving] = useState(false);
-  const [result, setResult] = useState<{ path?: string; name: string; downloaded: boolean } | null>(
-    null,
-  );
+  const [result, setResult] = useState<{
+    path?: string;
+    where?: string;
+    name: string;
+    downloaded: boolean;
+  } | null>(null);
 
   async function handleSave() {
     setSaving(true);
@@ -7723,8 +7768,9 @@ function SaveToDriveButton({
       });
       if (!res.ok) throw new Error(res.error || "save failed");
       if (res.transferred) {
-        toast.success(`${tm("Saved to drive")}: ${res.path}`);
-        setResult({ path: res.path, name: res.name, downloaded: false });
+        const where = savedWhere(res.path ?? res.name, res, drive);
+        toast.success(tm("Saved to {path}.").replace("{path}", where));
+        setResult({ path: res.path, where, name: res.name, downloaded: false });
       } else if (res.canDownload) {
         toast.info(
           res.reason === "permission"
@@ -7783,7 +7829,7 @@ function SaveToDriveButton({
           <span className="truncate">
             {result.downloaded
               ? `${tm("Downloaded from the AI Box")}: ${result.name}`
-              : `${tm("Saved to drive")}: ${result.path ?? result.name}`}
+              : tm("Saved to {path}.").replace("{path}", result.where ?? result.name)}
           </span>
           {result.path && reveal && (
             <button
@@ -8181,6 +8227,16 @@ function SearchCard({
                           OCR {c.ocrQuality}%
                         </span>
                       )}
+                      {c.sourceKind && (
+                        <span
+                          title={tm(
+                            "Secondary source: it describes or restates other documents; the documents themselves are authoritative",
+                          )}
+                          className="shrink-0 rounded-full border border-ink/15 px-1.5 py-0.5 text-[10px] text-ink/60"
+                        >
+                          {tm("Secondary source")}
+                        </span>
+                      )}
                       {citationDrive(c.fileId) && (
                         <span className="ml-auto shrink-0 rounded-full border border-ink/10 bg-shade/30 px-1.5 py-0.5 text-[10px] text-ink/60">
                           {citationDrive(c.fileId)}
@@ -8230,7 +8286,7 @@ function SearchCard({
         <SaveToDriveButton
           text={msg.answer}
           defaultName={saveName("ai-answer", msg.question, conversationTitle)}
-          formats={office.enabled ? ["pdf", "docx", "pptx", "md"] : undefined}
+          formats={["pdf", "docx", "pptx", "md"]}
           answer
           sources={saveSources}
         />
@@ -8560,8 +8616,10 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
   const { tm, lang } = useLang();
   const { drive } = useDrive();
   const openGraph = useContext(GraphOpenContext);
+  const openTasks = useContext(TasksOpenContext);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [started, setStarted] = useState(false);
   const list = meta.investigations ?? [];
   if (!list.length) return null;
 
@@ -8597,6 +8655,7 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
   async function summarize(inv: AdapterInvestigation) {
     setBusy(`${inv.start}|summaries`);
     setNote(null);
+    setStarted(false);
     try {
       const res = await graphApi.investigationSummaries(drive, {
         start: inv.start,
@@ -8607,20 +8666,23 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
         lang: lang.toLowerCase(),
       });
       toast.success(tm("Summaries started as a background task."));
-      if (res.summarised < res.people) {
-        setNote(
-          `${tm("Summaries are made for the first people of the table only.")} ${res.summarised} / ${res.people}`,
-        );
-      }
+      // The toast is brief and the task list may sit behind a pane switch: keep
+      // the confirmation, and a way to the list, next to the button.
+      setStarted(true);
+      setNote(
+        res.summarised < res.people
+          ? `${tm("Summaries are made for the first people of the table only.")} ${res.summarised} / ${res.people}`
+          : "",
+      );
     } catch (err) {
       const status = err instanceof AdapterGraphError ? err.status : 0;
-      toast.error(
-        tm(
-          status === 429
-            ? "Too many background tasks are waiting; try again later."
-            : (EXPORT_FAILURE[status] ?? "The summaries could not be started."),
-        ),
+      const message = tm(
+        status === 429
+          ? "Too many background tasks are waiting; try again later."
+          : (EXPORT_FAILURE[status] ?? "The summaries could not be started."),
       );
+      toast.error(message);
+      setNote(message);
     } finally {
       setBusy(null);
     }
@@ -8649,8 +8711,11 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
         a.download = res.name;
         a.click();
         URL.revokeObjectURL(url);
+        toast.success(tm("Downloaded {name}.").replace("{name}", res.name));
       } else if (res.transferred) {
-        toast.success(`${tm("Saved to drive")}: ${res.path}`);
+        toast.success(
+          tm("Saved to {path}.").replace("{path}", savedWhere(res.path ?? "", undefined, drive)),
+        );
       } else if (res.stored) {
         toast.info(
           res.reason === "permission"
@@ -8732,16 +8797,29 @@ function InvestigationExport({ meta }: { meta: LiveMeta }) {
             disabled={!!busy}
             onClick={() => void exportTable(inv, "drive")}
             className={button}
+            title={tm("Saves the investigation table as an XLSX file on the drive")}
           >
             {busy === `${inv.start}|drive` ? (
               <Loader2 className="h-3 w-3 animate-spin" />
             ) : (
               <Save className="h-3 w-3" style={{ color: ACCENT_TEXT }} />
             )}
-            {tm("Save to drive")}
+            {tm("Save table to drive")}
           </button>
         </div>
       ))}
+      {started && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink/70">
+          <span>{tm("Summaries started as a background task.")}</span>
+          <button
+            type="button"
+            onClick={openTasks}
+            className="rounded-full border border-ink/15 px-2 py-0.5 font-semibold text-ink/75 hover:border-ink/30 hover:text-ink"
+          >
+            {tm("Show the task list")}
+          </button>
+        </div>
+      )}
       {note && <div className="text-[11px] text-ink/60">{note}</div>}
     </div>
   );

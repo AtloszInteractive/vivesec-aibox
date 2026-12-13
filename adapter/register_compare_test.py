@@ -77,6 +77,25 @@ class CompareTest(unittest.TestCase):
         self.assertIn(rc.SETTLED.split("%")[0][:20], text)
         self.assertEqual(contexts[-1], other)
 
+    def test_a_readings_finding_keeps_its_quote_and_a_count_of_some_goes(self):
+        # 51/2 (AI21, local run fix 0): the record in one clause, what is missing in the
+        # next; "csak 3 minta … szerepel" read from parts of the log
+        out = rc.compare(QUESTION, [export(), log()])
+        quote = '"idopont: 2026-03-02 08:00; tetel_id: T-0001; esemeny: átvétel" (p.1)'
+        reading = {"source_path": LOG, "origin": "review", "text": "\n".join([
+            "A napló 3 tétel átvételét tartalmazza, de csak 2 tétel feldolgozása (T-0001, "
+            "T-0002) szerepel. A tételek a C-1 gépen futottak. Feldolgozás csak a T-0001 "
+            "esetén van. A napló csak gépi napló.",
+            "- T-0001-nek csak átvétele van; a feldolgozás hiányzik. " + quote,
+            "- A T-0002 az egyetlen tétel, amelynél feldolgozás is van " + quote,
+            "- A napló első sora, T-0002 " + quote])}
+        text = rc.settle(out["contexts"] + [reading])[0][-1]["text"]
+        self.assertTrue(text.startswith("A tételek a C-1 gépen futottak. A napló csak gépi "
+                                        "napló.\n- %s\n- %s\n- A napló első sora" % (quote, quote)),
+                        text)
+        self.assertNotIn("csak 2", text)
+        self.assertNotIn("egyetlen", text)
+
     def test_the_records_in_both_and_the_events_checked_are_said_and_kept(self):
         # 41/3 (AD6): the answer called records the passages showed no row of missing
         out = rc.compare(QUESTION, [export(), log(without=("T-0003",))])

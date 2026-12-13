@@ -39,18 +39,22 @@ class SettleTest(unittest.TestCase):
         self.assertEqual(asked_amounts.settle(result), [("gross", 2, 2)])
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["error"]["code"], "incomplete")
-        control = result["controls"][-1]
+        control = result["controls"][0]
         self.assertEqual((control["status"], control["engine"], control["rows"]),
                          ("failed", True, 2))
         rule = [item["rule"] for item in task_report._controls(result, "hu")]
         self.assertEqual(rule, ["Az eredmény minden dokumentumra megadja a kérésben kért "
-                                "bruttó összeget (2 dokumentumból 2 nélküle)"])
+                                "bruttó összeget (2 dokumentumból 2 nélküle)",
+                                "Minden dokumentumnál nettó + ÁFA = bruttó (2 dokumentumból "
+                                "0 eltér)"])
 
     def test_every_document_s_gross_given_the_task_stays_done(self):
         result = coded([QUOTE, QUOTE.replace("1 000", "2 000").replace("1 270", "2 270")],
                        "Mennyi a nettó és a bruttó összegük?")
         self.assertEqual(asked_amounts.settle(result), [])
-        self.assertEqual((result["status"], result["controls"]), ("done", []))
+        self.assertEqual(result["status"], "done")
+        self.assertEqual([(c["name"], c["status"]) for c in result["controls"]],
+                         [("amounts_agree", "passed")])
 
     def test_a_model_table_gives_the_amount_in_a_numeric_column_named_so(self):
         request = "Mennyi az ajánlatok bruttó összege?"
@@ -75,6 +79,31 @@ class SettleTest(unittest.TestCase):
         prose["text_only"] = True
         self.assertEqual(asked_amounts.settle(prose), [])
         self.assertEqual(prose["status"], "done")
+
+
+class AgreeTest(unittest.TestCase):
+    """AI1: the code's amounts that contradict themselves are no done result."""
+
+    def test_a_gross_that_is_no_net_plus_vat_leaves_the_task_partial(self):
+        result = coded([QUOTE, "Nettó összesen: 1 000 Ft\nFizetendő (bruttó): 1 500 Ft"],
+                       "Hány ajánlat van, és mennyi a bruttó összegük?")
+        self.assertEqual(asked_amounts.settle(result), [(asked_amounts.AGREE, 1, 2)])
+        self.assertEqual((result["status"], result["error"]["code"]), ("partial", "incomplete"))
+        control = result["controls"][-1]
+        self.assertEqual((control["name"], control["status"], control["rows"]),
+                         ("amounts_agree", "failed", 1))
+        self.assertEqual(task_report._controls(result, "hu")[-1]["rule"],
+                         "Minden dokumentumnál nettó + ÁFA = bruttó (2 dokumentumból 1 eltér)")
+
+    def test_an_amount_added_at_its_minimum_is_said_and_the_task_stays_done(self):
+        offer = QUOTE + "\nSzerelés nettó: 200 Ft-tól\nSzerelés bruttó: 254 Ft-tól"
+        result = coded([QUOTE, offer], "Mennyi a nettó és a bruttó összegük?")
+        self.assertEqual(asked_amounts.settle(result), [])
+        self.assertEqual(result["status"], "done")
+        self.assertEqual([(c["name"], c["status"]) for c in result["controls"]],
+                         [("amounts_agree", "passed"), ("amounts_minimum", "passed")])
+        self.assertTrue(task_report._controls(result, "hu")[-1]["rule"].startswith(
+            "1 dokumentum minimumként (\u201e-tól\u201d) ír összeget"))
 
 
 if __name__ == "__main__":

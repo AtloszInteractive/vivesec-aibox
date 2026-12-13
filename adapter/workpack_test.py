@@ -375,6 +375,26 @@ class LocalTreeTest(unittest.TestCase):
                       "(forgalom_totals, _row_kind = 'total'), never from a SUM over forgalom",
                       pack.describe(store))
 
+    def test_the_total_of_a_files_sheets_comes_from_their_same_periods(self):
+        # 50/2 (AI2): .63 B3 added one sheet's earlier year into the current total
+        store = TableStore()
+        self.addCleanup(store.close)
+        path = "/d/Forgalom 20231203.xlsx"
+        for name, sheet, header, figures in (
+                ("alfa", "Alfa 2023", ["Körzet", "Nettó 20220101 - 20221231", "Nettó 20220101 - "
+                                      "20221203", "Nettó 20230101 - 20231203"], [100, 90, 60]),
+                ("beta", "Beta 2023", ["Körzet", "Érték VJ", "Érték LJ"], [30, 20.5])):
+            store.load(name, header, [["KELET"] + figures, ["Összeredmény"] + figures],
+                      summaries=True, source={"file": "Forgalom 20231203.xlsx", "path": path,
+                                              "sheet": sheet})
+        self.assertEqual(workpack._file_total_notes(store, path), [
+            "  TOTAL OF THE SHEETS (each sheet's own total row, the same periods): 2023 to "
+            "12-03 = 80.5; 2022, the same period to 12-03 = 120; change -32.92%. Per sheet "
+            "(2023 / 2022): Alfa 2023 60 / 90; Beta 2023 20.5 / 30. A total over the sheets "
+            "adds exactly these columns; never a sheet's full year or another year's column, "
+            "and never a SUM over the rows"])
+        self.assertEqual(workpack._file_total_notes(store, "/d/other.xlsx"), [])
+
 
 class StoreSourceTest(unittest.TestCase):
     def setUp(self):

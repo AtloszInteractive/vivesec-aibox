@@ -706,13 +706,13 @@ class RenderTest(unittest.TestCase):
         self.assertIn("xl/worksheets/sheet4.xml", names)
         self.assertIn('formatCode="0.0%"', sheets["xl/styles.xml"])
         self.assertIn('formatCode="#,##0.00"', sheets["xl/styles.xml"])
-        self.assertIn("<v>0.84645</v>", sheets["xl/worksheets/sheet2.xml"])
-        self.assertIn('state="frozen"', sheets["xl/worksheets/sheet2.xml"])
-        self.assertIn("<autoFilter", sheets["xl/worksheets/sheet2.xml"])
+        self.assertIn("<v>0.84645</v>", sheets["xl/worksheets/sheet1.xml"])
+        self.assertIn('state="frozen"', sheets["xl/worksheets/sheet1.xml"])
+        self.assertIn("<autoFilter", sheets["xl/worksheets/sheet1.xml"])
         workbook = sheets["xl/workbook.xml"]
-        self.assertLess(workbook.index('name="Áttekintés"'), workbook.index('name="OEE by machine"'))
-        self.assertIn('name="Nyomvonal"', workbook)
-        overview = sheets["xl/worksheets/sheet1.xml"]
+        self.assertLess(workbook.index('name="OEE by machine"'), workbook.index('name="Áttekintés"'))
+        self.assertLess(workbook.index('name="Áttekintés"'), workbook.index('name="Nyomvonal"'))
+        overview = sheets["xl/worksheets/sheet3.xml"]
         for text in ("OEE 2025", "Az L1 sor OEE-je 84,6%, a cél 85%.", "Munkalap", "teljes",
                      "nem teljesült: 2 sor sérti"):
             self.assertIn(text, overview)
@@ -723,14 +723,19 @@ class RenderTest(unittest.TestCase):
         except ImportError:
             return
         book = openpyxl.load_workbook(io.BytesIO(data))
-        self.assertEqual(book.sheetnames[0], "Áttekintés")
+        self.assertEqual(book.sheetnames[-2], "Áttekintés")
         first = book["OEE by machine"]
-        self.assertEqual([cell.value for cell in first[1]], COLUMNS)
-        self.assertEqual(first.max_row, 3)
-        self.assertEqual(first["A2"].value, "over limit")
-        self.assertEqual(first["H2"].value, 0.84645)
-        self.assertEqual(first["H2"].number_format, "0.0%")
-        self.assertEqual(first["K2"].value, "igen")
+        # the title and an empty row sit above the first sheet's header
+        self.assertEqual(first["A1"].value, "OEE 2025")
+        self.assertEqual([cell.value for cell in first[3]], COLUMNS)
+        self.assertEqual(first.max_row, 5)
+        self.assertEqual(first.freeze_panes, "A4")
+        self.assertEqual(first.auto_filter.ref, "A3:K5")
+        self.assertEqual(first["A4"].value, "over limit")
+        self.assertEqual(first["H4"].value, 0.84645)
+        self.assertEqual(first["H4"].number_format, "0.0%")
+        self.assertEqual(first["K4"].value, "igen")
+        self.assertEqual([cell.value for cell in book["Lines"][1]], ["Line", "Count"])
         trace = [[cell.value for cell in row] for row in book["Nyomvonal"].iter_rows()]
         self.assertEqual(trace[0], ["Fajta", "Név", "Leírás", "Sorok", "Állapot", "Lekérdezés"])
         self.assertEqual([row[0] for row in trace[1:]],
@@ -803,7 +808,7 @@ class CustomerTextTest(unittest.TestCase):
         for text in ("time limit", "no such column", "calc_daily_totals"):
             self.assertNotIn(text, rest, text)
         with zipfile.ZipFile(io.BytesIO(tr.render_xlsx(report, now=0))) as package:
-            overview = package.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            overview = package.read("xl/worksheets/sheet3.xml").decode("utf-8")
             trace = package.read("xl/worksheets/sheet4.xml").decode("utf-8")
         self.assertNotIn("time limit", overview)
         self.assertNotIn("időkorlát", overview)
@@ -826,7 +831,86 @@ class CustomerTextTest(unittest.TestCase):
         self.assertNotIn("oszlopból", document)
         self.assertNotIn('w:orient="landscape"', document)
         with zipfile.ZipFile(io.BytesIO(tr.render_xlsx(report))) as package:
-            self.assertIn("Üres 9", package.read("xl/worksheets/sheet2.xml").decode("utf-8"))
+            self.assertIn("Üres 9", package.read("xl/worksheets/sheet1.xml").decode("utf-8"))
+
+
+class LetterWorkbookTest(unittest.TestCase):
+    """48/5 (AH3): the workbook of a result that is a letter has its tables on the first
+    sheet, never an empty "Result tables" part, and the trace last."""
+
+    def letter(self, result=None):
+        reply = json.dumps({"title": "Eltérések", "summary": "Az L1 OEE-je 84,6%.",
+                            "sections": [{"heading": "", "text": "- Az L1 sor jó.\n"
+                                                                 "- A cél 85%."}]},
+                           ensure_ascii=False)
+        writer = agent_test.ScriptedModel(reply, reply)
+        report = tr.describe_prose(result or fake_result(), writer, lang="hu", letter=True,
+                                   texts=[("/d/a.txt", "Az L1 OEE-je 84,6%, a cél 85%.")])
+        self.assertEqual(report["tables"], [])
+        return report
+
+    def sheets(self, data):
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            return {name: package.read(name).decode("utf-8") for name in package.namelist()
+                    if name.endswith(".xml")}
+
+    def test_the_calculated_tables_are_the_first_sheets_and_the_trace_the_last(self):
+        report = self.letter()
+        files = self.sheets(tr.render_xlsx(report, now=0))
+        book = files["xl/workbook.xml"]
+        order = [book.index(name) for name in ('name="OEE by machine"', 'name="Lines"',
+                                               'name="Áttekintés"', 'name="Nyomvonal"')]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("<v>0.84645</v>", files["xl/worksheets/sheet1.xml"])
+        # the title band above the header, which the filter and the frozen pane follow
+        self.assertIn("Eltérések", files["xl/worksheets/sheet1.xml"])
+        self.assertIn('ySplit="3"', files["xl/worksheets/sheet1.xml"])
+        self.assertNotIn("A dokumentumban", files["xl/worksheets/sheet3.xml"])
+        self.assertIn("SELECT 3", files["xl/worksheets/sheet4.xml"])
+
+    def test_without_a_table_the_items_of_the_text_make_the_first_sheet(self):
+        report = self.letter(fake_result(tables=[]))
+        files = self.sheets(tr.render_xlsx(report, now=0))
+        book = files["xl/workbook.xml"]
+        self.assertLess(book.index('name="Megállapítások"'), book.index('name="Áttekintés"'))
+        self.assertIn("Az L1 sor jó.", files["xl/worksheets/sheet1.xml"])
+        self.assertIn("A cél 85%.", files["xl/worksheets/sheet1.xml"])
+        self.assertNotIn("A dokumentumban", files["xl/worksheets/sheet2.xml"])
+
+    def test_the_first_sheet_has_the_logo_and_the_frames_colour(self):
+        import company_logo
+        import investigation_export_test as kit
+        report = self.letter()
+        data = tr.render_xlsx(report, now=0, logo=company_logo.read(kit.small_png()),
+                              frame=kit.FakeFrame("C00000", "Arial"))
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            names = package.namelist()
+            sheet1 = package.read("xl/worksheets/sheet1.xml").decode("utf-8")
+            styles = package.read("xl/styles.xml").decode("utf-8")
+        self.assertIn("xl/media/logo.png", names)
+        self.assertIn('<drawing r:id="rId1"/>', sheet1)
+        self.assertIn('rgb="FFC00000"', styles)
+        self.assertIn('<name val="Arial"/>', styles)
+
+    def test_the_headers_get_the_sources_accents_and_long_titles_a_readable_sheet(self):
+        # 50/3 (AI3, .64): "Regi szoveg", "Targyalasi kerdes"; the sheet "Piros szintű
+        # eltérések (partner" cut at 31 characters
+        matrix = {"name": "Piros szintű eltérések (partneri engedély szükséges)",
+                  "table": "piros", "origin": "plan", "step": "piros",
+                  "columns": ["Pont", "Regi_szoveg", "Targyalasi_kerdes"],
+                  "keys": ["pont", "regi_szoveg", "targyalasi_kerdes"], "formats": None,
+                  "rows": [["14.2", "A jogvitákra a rendes bíróság illetékes.", "Elfogadjuk?"]]}
+        reply = json.dumps({"title": "Eltérések", "summary": "A 14.2 pont eltér.",
+                            "sections": [{"heading": "", "text": "A 14.2 pont eltér."}]},
+                           ensure_ascii=False)
+        report = tr.describe_prose(
+            fake_result(tables=[matrix]), agent_test.ScriptedModel(reply, reply), lang="hu",
+            letter=True, texts=[("/d/szabalyzat.md", "Az eltérésmátrix tartalmazza: pont, "
+                                 "régi szöveg, új szöveg, tárgyalási kérdés.")])
+        self.assertEqual(report["data_tables"][0]["columns"],
+                         ["Pont", "Régi szöveg", "Tárgyalási kérdés"])
+        book = self.sheets(tr.render_xlsx(report, now=0))["xl/workbook.xml"]
+        self.assertIn('name="Piros szintű eltérések"', book)
 
 
 class SecondRetestTest(unittest.TestCase):
@@ -1269,7 +1353,7 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertIsNone(deck)
         self.assertEqual(model.calls, [])
         self.assertEqual([s["title"] for s in tr.deck_slides(report)],
-                         ["OEE 2025", "Összefoglaló", "Gépek",
+                         ["OEE 2025", "Összefoglaló", "Gépek", "OEE by machine",
                           "Eredménytáblák", "Források"])
         _, deck, model = self.plan("OEE gépenként 2025-ben.")                  # not a deck task
         self.assertIsNone(deck)
@@ -1547,9 +1631,11 @@ class PptxReportTest(unittest.TestCase):
 
     def test_the_deck_has_a_cover_a_summary_the_sections_and_the_sources_last(self):
         slides = tr.deck_slides(self.report())
+        # AH2 (H3): the table's chart after it, for a master with a chart layout only
         self.assertEqual([s["title"] for s in slides],
-                         ["OEE 2025", "Összefoglaló", "Gépek", "Eredménytáblák",
-                          "Források"])
+                         ["OEE 2025", "Összefoglaló", "Gépek", "OEE by machine",
+                          "Eredménytáblák", "Források"])
+        self.assertEqual(slides[3]["needs"], "chart_layout")
         self.assertTrue(slides[0]["cover"])
         self.assertTrue(slides[-1]["final"])
         self.assertEqual(slides[1]["bullets"], ["Az L1 sor OEE-je 84,6%, a cél 85%."])
@@ -1572,6 +1658,83 @@ class PptxReportTest(unittest.TestCase):
         last = tr.deck_slides(report)[-1]
         self.assertEqual(last["bullets"][0], "oee.xlsx, Data: 40 sor")
         self.assertIn("/storage/drives/d1/adat/oee.xlsx, Data: 40 sor", last["notes"])
+
+    def test_a_letters_paragraphs_are_slides_of_one_message_each(self):
+        # AH2 (H4, .62 08_feladat.pptx): 9 "Eredmény" slides, each a ~900 character paragraph
+        red = ("Az 1.4 pontban a \"Díj\" definíciójából kiesett a licencdíj, ami piros szintű "
+               "eltérés, mert ellentétes a JK-01 álláspontjával (tartalékpozíció nincs; EGT-n "
+               "kívül sem), és a kísérőlevél nem említi ezt a változást. A 7.1 pontban a "
+               "felelősségkorlát 12 havi Díjról 3 havi Díjra csökkent, ami piros szintű "
+               "eltérés, mert ellentétes a JK-07 álláspontjával, és a levél nem említi.")
+        report = self.report(tables=[], steps=[], controls=[], recipes=[])
+        report.update(letter=True, summary="Két piros eltérés.", sections=[
+            {"heading": "", "tables": [], "text": text} for text in (
+            "Tisztelt Kovács Asszony!",
+            "Piros szintű eltérések. " + red,
+            "Az alábbiakban összehasonlítjuk a két változatot. Az eltérési szintek a "
+            "következő: piros – felelősségkorlát, csak partner engedhet; sárga – fizetési "
+            "határidő, ügyvezető jogász engedhet; zöld – adminisztratív változás.",
+            "Összefoglalva: a 3. változat két ponton tér el. A partner jóváhagyása kell.")])
+        slides = tr.deck_slides(report)
+        self.assertEqual([s["title"] for s in slides[2:-1]],
+                         ["Piros szintű eltérések: 2 tétel", "Az eltérési szintek",
+                          "Összefoglalva"])
+        self.assertIn("Tisztelt Kovács Asszony!", slides[1]["notes"])
+        table = slides[2]["table"]
+        self.assertEqual(table["header"], ["Pont", "Részletek"])
+        self.assertEqual([row[0] for row in table["rows"]], ["1.4", "7.1"])
+        self.assertTrue(table["rows"][0][1].endswith("nem említi ezt a változást."))
+        self.assertEqual(slides[3]["bullets"], [
+            "Piros – felelősségkorlát, csak partner engedhet",
+            "Sárga – fizetési határidő, ügyvezető jogász engedhet",
+            "Zöld – adminisztratív változás"])
+        self.assertTrue(slides[3]["list"])
+        self.assertIn("összehasonlítjuk", slides[3]["notes"])
+        self.assertEqual(slides[4]["bullets"], ["A 3. változat két ponton tér el.",
+                                                "A partner jóváhagyása kell."])
+        # a paragraph without a title of its own gets a talking one (not "Result"), its
+        # sentences stay whole bullets
+        report["sections"] = [{"heading": "", "tables": [], "text": "A gépek kihasználtsága "
+                               "nőtt az előző évhez képest. A selejt csökkent."}]
+        slide = tr.deck_slides(report)[2]
+        self.assertEqual(slide["title"], "Háttér")
+        self.assertEqual(slide["bullets"], ["A gépek kihasználtsága nőtt az előző évhez képest.",
+                                            "A selejt csökkent."])
+        report["sections"] = report["sections"] * 2
+        self.assertEqual([s["title"] for s in tr.deck_slides(report)[2:4]],
+                         ["Háttér", "Részletek"])
+
+    def test_a_letters_address_block_and_the_calculated_tables_are_in_the_deck(self):
+        # 50/5 (AI6, .64 feladat.pptx): the address on slide 3, a lead sentence with a relative
+        # clause was no title, the five result tables were nowhere
+        report = self.report(tables=[], steps=[], controls=[], recipes=[])
+        report.update(letter=True, summary="Két piros eltérés. A levél nem említi őket.",
+                      sections=[{"heading": "", "tables": [], "text": text} for text in (
+                          "Kovács Zsuzsanna, Zöldmező Kft.", "Tisztelt Kovács Asszony!",
+                          "Piros szintű eltérések, amelyekhez csak partneri engedély kell. "
+                          "Az 1.4 pontban a 3. változat a díj fogalmát úgy szűkíti, hogy a licencdíj "
+                          "kiesik belőle, ami ellentmond a jóváhagyott álláspontnak (JK-01). "
+                          "A 7.1 pontban a felelősségkorlát 3 havi díjra csökken, ami "
+                          "ellentmond a jóváhagyott álláspontnak (JK-07), és a levél sem említi.")])
+        red = {"id": "t1", "name": "Piros eltérések", "columns": ["Pont", "Új szöveg"],
+               "formats": ["text", "text"], "rows": [["1.4", "Szűkebb díj"],
+                                                     ["7.1", "3 havi díj"]]}
+        report["data_tables"] = [red, dict(red, id="t2"), dict(red, id="t3", name="Üres", rows=[])]
+        slides = tr.deck_slides(report)
+        self.assertEqual([s["title"] for s in slides],
+                         ["OEE 2025", "Összefoglaló", "Piros szintű eltérések: 2 tétel",
+                          "Piros eltérések", "Források"])
+        self.assertEqual(slides[1]["bullets"], ["Két piros eltérés.", "A levél nem említi őket."])
+        self.assertIn("Kovács Zsuzsanna, Zöldmező Kft.", slides[1]["notes"])
+        self.assertEqual(slides[2]["bullets"],
+                         ["Piros szintű eltérések, amelyekhez csak partneri engedély kell."])
+        # the same table twice is one slide; the rows are the task's own
+        self.assertEqual(slides[3]["table"]["header"], ["Pont", "Új szöveg"])
+        self.assertEqual(slides[3]["table"]["rows"], [["1.4", "Szűkebb díj"], ["7.1", "3 havi díj"]])
+        raw = tr.render_pptx(report, now=0)
+        xml = zipfile.ZipFile(io.BytesIO(raw)).read("ppt/slides/slide4.xml").decode("utf-8")
+        self.assertIn("<a:tbl>", xml)
+        self.assertNotIn('lang="en-US"', xml)
 
     @staticmethod
     def machines(count):
@@ -1607,7 +1770,7 @@ class PptxReportTest(unittest.TestCase):
         sections = [{"heading": "Gépek", "text": "A tábla 2 gépet mutat.",
                      "tables": ["t1", "t2"]}]
         report = tr.describe(fake_result(), agent_test.ScriptedModel(editor(sections=sections)))
-        slides = tr.deck_slides(report)
+        slides = [s for s in tr.deck_slides(report) if not s.get("needs")]
         self.assertEqual([s["title"] for s in slides],
                          ["OEE 2025", "Összefoglaló", "Gépek", "Lines",
                           "Források"])
@@ -1736,6 +1899,40 @@ class FileTotalFiguresTest(unittest.TestCase):
             self.assertEqual(tr._controls(fake_result(controls=[control], recipes=[]), "hu")[0]["rule"],
                              "arlap.xlsx: az adatsorok összege megegyezik a fájl saját "
                              "végösszegsorával")
+
+
+class LetterSummaryTest(unittest.TestCase):
+    """48/7 (AH5): a letter's summary about the letter itself is replaced by its title."""
+
+    def test_a_summary_about_the_letter_gives_way_to_the_title(self):
+        title = "SZ-ZL-2025-04: a 2. és 3. változat összevetése"
+        for lang, summary in (
+                ("hu", "A levél a Zöldmező Kft. megrendelői oldaláról értékesítette, hogy..."),
+                ("hu", "A kísérőlevél elhallgatja a változásokat."),
+                ("en", "The letter tells the client about the changes."),
+                ("de", "Der Brief teilt dem Kunden die Änderungen mit.")):
+            self.assertEqual(tr.letter_summary(summary, title, lang), title, summary)
+        # a summary about the matter is kept, even when it mentions the letter later
+        kept = "A 3. változat nyolc ponton tér el, és a kísérőlevél ezt elhallgatja."
+        self.assertEqual(tr.letter_summary(kept, title, "hu"), kept)
+        self.assertEqual(tr.letter_summary("", title, "hu"), "")
+
+    def test_the_editor_gets_the_counts_of_a_few_valued_column(self):
+        table = {"columns": ["Pont", "Szint"], "rows": [[str(i), "Piros" if i < 4 else "Sárga"]
+                                                        for i in range(8)]}
+        self.assertEqual(tr.value_counts(table), [("Szint", [("Piros", 4), ("Sárga", 4)])])
+        self.assertEqual(tr.value_counts({"columns": ["A"], "rows": [["x"], ["y"]]}), [])
+
+
+class JoinedSumTest(unittest.TestCase):
+    """50/13 (AI14): "24+hó+12 hó" in a text is two durations run together."""
+
+    def test_two_durations_run_together_are_written_out(self):
+        self.assertEqual(tr.joined_sums("változik 24+hó+12 hó határozott időre"),
+                         "változik 24 hó + 12 hó határozott időre")
+        self.assertEqual(tr.joined_sums("24+hó+12+hó"), "24 hó + 12 hó")
+        for kept in ("24 hó + 12 hó", "C++ és 3+2", "2026-11-10", "a+b"):
+            self.assertEqual(tr.joined_sums(kept), kept)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import { CalendarClock, Loader2, Plus, X } from "lucide-react";
 import { useLang } from "./i18n";
 import { ACCENT, ON_ACCENT } from "./brand";
 import { Dialog } from "./admin/ui";
-import { monthNames, weekdayNames } from "./schedule-text";
+import { browserZone, monthNames, weekdayNames } from "./schedule-text";
 import {
   UNIT_LIMITS,
   MAX_DATES,
@@ -514,6 +514,14 @@ function TimeSection({
         <span className="text-ink/50">
           {tm("time of the box ({zone})").replace("{zone}", timezone)}
         </span>
+        {browserZone() && browserZone() !== timezone && (
+          <span className="text-ink/50">
+            {tm("Your browser is in {zone}: enter the time in the box's time zone.").replace(
+              "{zone}",
+              browserZone(),
+            )}
+          </span>
+        )}
       </Labelled>
       <div className="text-[11.5px] text-ink/60">
         {tm("The box starts the task earlier, at about {time}.").replace("{time}", start)}

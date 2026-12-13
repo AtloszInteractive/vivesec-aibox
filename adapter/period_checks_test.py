@@ -140,5 +140,103 @@ class SheetFiguresTest(unittest.TestCase):
             "5 267 032 150 Ft csökkenés.", refs, tr._written_groups), [])
 
 
+# 50/2 (AI2): a quantity before the amount on every sheet; one sheet names its years only
+# as VJ / LJ (previous / current year), its name and the file's date give them
+PATH = "/d/Forgalom 20231203.xlsx"
+HEADER_DATES = ["Körzet", "Vevő", "M2 20220101 - 20221231", "M2 20220101 - 20221203",
+                "M2 20230101 - 20231203", "Nettó 20220101 - 20221231 HUF",
+                "Nettó 20220101 - 20221203 HUF", "Nettó 20230101 - 20231203 HUF"]
+HEADER_VJ = ["Körzet", "Vevő", "Menny. VJ.", "Menny. LJ.", "Diff. Abs.",
+             "Számla érték VJ HUF", "Számla érték LJ HUF", "Diff. Abs. HUF"]
+
+
+def _workbook(store, beta_sheet="Beta 2023", path=PATH):
+    store.load("alfa", HEADER_DATES,
+               [["KELET", "V1", 900, 870, 400, 6000000, 5800000, 3000000],
+                ["NYUGAT", "V2", 100, 90, 60, 4000000, 3700000, 2000000],
+                ["Összeredmény", None, 1000, 960, 460, 10000000, 9500000, 5000000]],
+               summaries=True, source={"file": path.rsplit("/", 1)[-1], "path": path,
+                                       "sheet": "Alfa 2023"})
+    store.load("beta", HEADER_VJ,
+               [["KELET", "V3", 30, 10, -20, 1500000, 800000, -700000],
+                ["NYUGAT", "V4", 20, 20, 0, 1500000, 1200000, -300000],
+                ["Összeredmény", None, 50, 30, -20, 3000000, 2000000, -1000000]],
+               summaries=True, source={"file": path.rsplit("/", 1)[-1], "path": path,
+                                       "sheet": beta_sheet})
+
+
+class RelativeYearSheetTest(unittest.TestCase):
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        _workbook(self.store)
+
+    def test_the_sheets_amounts_and_the_files_total_over_the_same_periods(self):
+        found = {sheet["sheet"]: sheet["figures"]
+                 for sheet in period_checks.sheet_totals(self.store)}
+        self.assertEqual(found["Alfa 2023"], {("full", 2022): 10000000, ("same", 2022): 9500000,
+                                              ("current", 2023): 5000000})
+        self.assertEqual(found["Beta 2023"], {("same", 2022): 3000000,
+                                              ("current", 2023): 2000000})
+        [total] = period_checks.file_totals(self.store)
+        self.assertEqual(total["figures"], {("same", 2022): 12500000,
+                                            ("current", 2023): 7000000})
+        self.assertEqual(total["end"], (2023, 12, 3))
+
+    def test_swapped_years_and_a_total_with_them_are_found(self):
+        found = period_checks.findings(self.store, [{
+            "name": "Lapok", "columns": ["Lap", "2022 azonos időszak", "2023"],
+            "rows": [["Alfa 2023", 9500000, 5000000], ["Beta 2023", 2000000, 3000000],
+                     ["Összesen", 11500000, 8000000]]}])
+        self.assertEqual([item["kind"] for item in found], ["total"])
+        self.assertEqual(found[0]["items"], [
+            "Beta 2023, 2022 azonos időszak: 2 000 000 (the total row: 3 000 000)",
+            "Beta 2023, 2023: 3 000 000 (the total row: 2 000 000)",
+            "total, 2022 azonos időszak: 11 500 000 (the total row: 12 500 000)",
+            "total, 2023: 8 000 000 (the total row: 7 000 000)"])
+        self.assertEqual(period_checks.findings(self.store, [{
+            "name": "Lapok", "columns": ["Lap", "2022 azonos időszak", "2023", "Mennyiség 2023"],
+            "rows": [["Alfa 2023", 9500000, 5000000, 460], ["Beta 2023", 3000000, 2000000, 30],
+                     ["Összesen", 12500000, 7000000, 490]]}]), [])
+
+    def test_a_sentence_giving_a_year_the_other_years_figure_is_found(self):
+        refs = period_checks.text_refs(self.store)
+        text = ("A Beta 2023-ban 3 000 000 Ft forgalmat ért el, ami növekedés a 2022. évi "
+                "2 000 000 Ft-hoz képest.")
+        found = period_checks.claims(text, refs, tr._written_groups)
+        self.assertEqual([(item["kind"], item["name"], item["year"], item["said"], item["want"])
+                          for item in found],
+                         [("year", "Beta 2023", 2023, "3 000 000", "2 000 000")])
+        self.assertEqual(period_checks.claims(
+            "A Beta 2023-ban 2 000 000 Ft forgalmat ért el, ami 1 000 000 Ft-tal kevesebb, "
+            "mint 2022-ben (3 000 000 Ft).", refs, tr._written_groups), [])
+
+    def test_a_sheet_whose_year_cannot_be_told_is_not_done(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        _workbook(store, beta_sheet="Beta", path="/d/forgalom.xlsx")
+        self.assertEqual(period_checks.file_totals(store), [])
+        found = period_checks.findings(store, [{
+            "name": "Lapok", "columns": ["Lap", "2023"], "rows": [["Beta", 2000000]]}])
+        self.assertEqual([item["kind"] for item in found], ["ambiguous"])
+        self.assertEqual(found[0]["items"], [
+            "Beta: Menny. VJ., Menny. LJ., Számla érték VJ HUF, Számla érték LJ HUF"])
+
+    def test_a_year_given_to_a_sheet_without_period_columns_is_not_done(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("gamma", ["Körzet", "Forgalom A", "Forgalom B"],
+                   [["KELET", 600000, 500000], ["NYUGAT", 400000, 300000],
+                    ["Összeredmény", 1000000, 800000]], summaries=True,
+                   source={"file": "g.xlsx", "path": "/d/g.xlsx", "sheet": "Gamma"})
+        found = period_checks.findings(store, [{
+            "name": "Lapok", "columns": ["Lap", "2023"], "rows": [["Gamma", 1000000]]}])
+        self.assertEqual([(item["kind"], item["items"]) for item in found], [
+            ("ambiguous", ["Gamma: no column of its total row names its year"])])
+        self.assertEqual(period_checks.findings(store, [{
+            "name": "Lapok", "columns": ["Lap", "Forgalom A"], "rows": [["Gamma", 1000000]]}]),
+            [])
+
+
 if __name__ == "__main__":
     unittest.main()

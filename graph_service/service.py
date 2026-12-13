@@ -72,9 +72,10 @@ MAX_BODY = 64 * 1024 * 1024
 
 
 class HttpError(Exception):
-    def __init__(self, status, error, field=None):
+    def __init__(self, status, error, field=None, extra=None):
         super().__init__(error)
         self.status, self.error, self.field = status, error, field
+        self.extra = extra or {}
 
 
 def _profile_error(e: Exception) -> HttpError:
@@ -436,6 +437,9 @@ def import_learning(state: State, path: str, body: dict) -> dict:
         profile, changes = source_learning.apply_aliases(state.profile, _id(body, "source"),
                                                          body.get("aliases"))
         return {"profile": profile, "changes": changes}
+    except source_learning.DraftError as e:
+        # The code (and column) let the UI say what to fix in the user's language.
+        raise HttpError(400, str(e), extra={"code": e.code, "column": e.column})
     except (StructuredImportError, domain_profile.ProfileError) as e:
         raise HttpError(400, str(e))
 
@@ -826,6 +830,7 @@ def make_handler(state: State):
                 payload = {"ok": False, "error": e.error}
                 if e.field:
                     payload["field"] = e.field
+                payload.update({k: v for k, v in e.extra.items() if k not in payload})
                 self._send(e.status, payload)
             except Exception as e:  # noqa: BLE001
                 self._send(500, {"ok": False, "error": "internal error: %s" % type(e).__name__})

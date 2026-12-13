@@ -293,6 +293,15 @@ class GroupingTest(unittest.TestCase):
         self.assertEqual(arith_check.broken_figures("226 000 Ft és 1 2 3, tel. 06 1 234 5678",
                                                     sources), [])
 
+    def test_a_phone_number_is_no_broken_figure(self):
+        # 50/10: "+36 70 588 1234" was noted as "wrongly grouped figure (36 70 588)"
+        for text in ("Telefon: +36 70 588 1234", "Hívjon: 36 70 588 1234.", "tel. 36 70 588",
+                     "06 70 588 123", "36 70 588 1234"):
+            self.assertEqual(arith_check.malformed(text), [], text)
+            self.assertEqual(arith_check.broken_figures(text, []), [], text)
+        self.assertEqual([f for f, _, _ in arith_check.malformed("Összeg: 2 340 00 Ft")],
+                         ["2 340 00"])
+
 
 class WrongEquationsTest(unittest.TestCase):
     def test_a_label_figure_opening_the_chain_is_no_side(self):

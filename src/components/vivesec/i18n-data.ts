@@ -165,10 +165,15 @@ const M: Record<string, Tri> = {
     "Der Zeitplan wurde nicht gefunden: Er wurde möglicherweise gelöscht.",
   ],
   "Task scheduled": ["Feladat ütemezve", "Opgave planlagt", "Aufgabe geplant"],
-  "The next result is ready by {time} (time of the box).": [
-    "A következő eredmény elkészül: {time} (a box ideje).",
-    "Næste resultat er klar kl. {time} (boksens tid).",
-    "Das nächste Ergebnis ist fertig um {time} (Zeit der Box).",
+  "The next result is ready by {time}.": [
+    "A következő eredmény elkészül: {time}.",
+    "Næste resultat er klar kl. {time}.",
+    "Das nächste Ergebnis ist fertig um {time}.",
+  ],
+  "{time} (your time: {local})": [
+    "{time} (az Ön ideje: {local})",
+    "{time} (din tid: {local})",
+    "{time} (Ihre Zeit: {local})",
   ],
   "Schedule…": ["Ütemezés…", "Planlæg…", "Planen…"],
   "Schedule the task": ["A feladat ütemezése", "Planlæg opgaven", "Aufgabe planen"],
@@ -192,6 +197,11 @@ const M: Record<string, Tri> = {
     "a box ideje ({zone})",
     "boksens tid ({zone})",
     "Zeit der Box ({zone})",
+  ],
+  "Your browser is in {zone}: enter the time in the box's time zone.": [
+    "A böngészője időzónája: {zone}. Az időt a box időzónájában adja meg.",
+    "Din browser er i {zone}: angiv tidspunktet i boksens tidszone.",
+    "Ihr Browser steht auf {zone}: Geben Sie die Zeit in der Zeitzone der Box ein.",
   ],
   "The box starts the task earlier, at about {time}.": [
     "A box korábban, kb. {time}-kor indítja a feladatot.",
@@ -372,6 +382,13 @@ const M: Record<string, Tri> = {
   // ---- F1 (R-M11): the user's own profile in the settings menu ----
   "My profile": ["Saját profil", "Min profil", "Mein Profil"],
   "Edit my profile": ["Profil szerkesztése", "Rediger min profil", "Profil bearbeiten"],
+  "Fill in your personal profile for a personalised result.": [
+    "A személyre szabott eredmény érdekében töltsd ki a személyes profilodat.",
+    "Udfyld din personlige profil for at få et personligt tilpasset resultat.",
+    "Füllen Sie Ihr persönliches Profil aus, um ein personalisiertes Ergebnis zu erhalten.",
+  ],
+  "Fill in now": ["Kitöltöm most", "Udfyld nu", "Jetzt ausfüllen"],
+  Later: ["Később", "Senere", "Später"],
   "The assistant uses your profile only as background: who you are and how you like answers. It is never quoted as a source, and only you can see or change it.":
     [
       "Az asszisztens a profilját csak háttérként használja: hogy kicsoda, és milyen válaszokat szeret. Forrásként soha nem idézi, és csak Ön láthatja vagy módosíthatja.",
@@ -578,6 +595,12 @@ const M: Record<string, Tri> = {
     "Kolonner efterladt tomme, fordi opgaven ikke har passende data: {columns}.",
     "Leer gelassene Spalten, weil die Aufgabe keine passenden Daten hat: {columns}.",
   ],
+  "It was not clear which of the task's data belongs in these columns, so they were left empty. Name the data in a refinement to fill them: {columns}.":
+    [
+      "Nem volt egyértelmű, hogy a feladat melyik adata való ezekbe az oszlopokba, ezért üresen maradtak. Az eredmény finomításában nevezze meg az adatot, és kitöltöm őket: {columns}.",
+      "Det var ikke klart, hvilke af opgavens data der hører til i disse kolonner, så de blev efterladt tomme. Angiv dataene i en finjustering for at udfylde dem: {columns}.",
+      "Es war nicht klar, welche Daten der Aufgabe in diese Spalten gehören, daher blieben sie leer. Nennen Sie die Daten in einer Verfeinerung, damit sie ausgefüllt werden: {columns}.",
+    ],
   "A data range of the sample stays empty: the task has no rows for it.": [
     "A minta egyik adattartománya üres marad: a feladatnak nincs hozzá sora.",
     "Et dataområde i skabelonen forbliver tomt: opgaven har ingen rækker til det.",
@@ -730,6 +753,11 @@ const M: Record<string, Tri> = {
     "Der eigene Bericht der Aufgabe mit Rechenweg und Kontrollen:",
   ],
   "Save as PPTX": ["Mentés PPTX-ként", "Gem som PPTX", "Als PPTX speichern"],
+  "Encrypted channel · Edge inference only": [
+    "Titkosított csatorna · Csak helyi (edge) feldolgozás",
+    "Krypteret kanal · Kun lokal (edge) inferens",
+    "Verschlüsselter Kanal · Nur lokale (Edge-)Inferenz",
+  ],
   "Preview the slides (PPTX)": [
     "Diák előnézete (PPTX)",
     "Vis diasene (PPTX)",
@@ -847,10 +875,10 @@ const M: Record<string, Tri> = {
     "den kan ikke bruges",
     "sie kann nicht verwendet werden",
   ],
-  "the sample has no variable place to fill": [
-    "a mintában nincs kitölthető változó hely",
-    "skabelonen har ingen variable steder at udfylde",
-    "die Vorlage hat keine variable Stelle zum Ausfüllen",
+  "the sample has no variable place to fill (it needs a header row with blank formatted rows under it, or cells the formulas read)": [
+    "a mintában nincs kitölthető változó hely (kell egy fejlécsor alatta üres, formázott sorokkal, vagy olyan cellák, amelyeket a képletek olvasnak)",
+    "skabelonen har ingen variable steder at udfylde (den skal have en overskriftsrække med tomme, formaterede rækker under, eller celler som formlerne læser)",
+    "die Vorlage hat keine variable Stelle zum Ausfüllen (sie braucht eine Kopfzeile mit leeren, formatierten Zeilen darunter oder Zellen, die die Formeln lesen)",
   ],
   "the box could not tell which places of the sample change": [
     "a box nem tudta megállapítani, a minta mely helyei változnak",
@@ -1143,6 +1171,8 @@ const M: Record<string, Tri> = {
     ],
   // ---- D1b: AI Box connection state (there is no offline answer mode) ----
   "AI Box connected": ["AI Box csatlakoztatva", "AI Box forbundet", "AI Box verbunden"],
+  "AI Box shutting down": ["AI Box leáll", "AI Box lukker ned", "AI Box fährt herunter"],
+  "AI Box restarting": ["AI Box újraindul", "AI Box genstarter", "AI Box startet neu"],
   "AI Box offline": ["AI Box offline", "AI Box offline", "AI Box offline"],
   "Connecting…": ["Kapcsolódás…", "Forbinder…", "Verbinden…"],
   "Connecting to the AI Box…": [
@@ -1399,6 +1429,13 @@ const M: Record<string, Tri> = {
     "Fortsætter analysen; de allerede læste dele læses ikke igen",
     "Setzt die Analyse fort; bereits gelesene Teile werden nicht erneut gelesen",
   ],
+  "Secondary source": ["Másodlagos forrás", "Sekundær kilde", "Sekundärquelle"],
+  "Secondary source: it describes or restates other documents; the documents themselves are authoritative":
+    [
+      "Másodlagos forrás: más dokumentumokat ír le vagy foglal össze; a döntő maguk a dokumentumok",
+      "Sekundær kilde: den beskriver eller gengiver andre dokumenter; dokumenterne selv er afgørende",
+      "Sekundärquelle: beschreibt oder fasst andere Dokumente zusammen; maßgeblich sind die Dokumente selbst",
+    ],
   "Recognised text (OCR) — may contain recognition errors": [
     "Felismert szöveg (OCR) – felismerési hibákat tartalmazhat",
     "Genkendt tekst (OCR) – kan indeholde genkendelsesfejl",
@@ -1774,6 +1811,69 @@ const M: Record<string, Tri> = {
   "No particular role": ["Nincs külön szerep", "Ingen bestemt rolle", "Keine bestimmte Rolle"],
   "Belongs to": ["Kihez tartozik", "Tilhører", "Gehört zu"],
   "Choose a person": ["Válasszon személyt", "Vælg en person", "Person wählen"],
+  "Every person of the row": [
+    "A sor minden személye",
+    "Alle personer i rækken",
+    "Alle Personen der Zeile",
+  ],
+  "Vehicle (licence plate)": [
+    "Jármű (rendszám)",
+    "Køretøj (nummerplade)",
+    "Fahrzeug (Kennzeichen)",
+  ],
+  "Bank account": ["Bankszámla", "Bankkonto", "Bankkonto"],
+  "Other identifier": ["Egyéb azonosító", "Anden identifikator", "Sonstige Kennung"],
+  "Choose the person “{column}” belongs to.": [
+    "Válassza ki, melyik személyhez tartozik ez: „{column}”.",
+    "Vælg den person, som “{column}” tilhører.",
+    "Wählen Sie die Person, zu der „{column}“ gehört.",
+  ],
+  "“{column}”: the person already has a column in this role. A licence plate, a bank account or another number several people may share is an identifier of its own: choose Vehicle, Bank account or Other identifier.":
+    [
+      "„{column}”: a személynek már van ilyen szerepű oszlopa. A rendszám, a bankszámla vagy más, több személynél is előforduló szám önálló azonosító: válassza a Jármű, a Bankszámla vagy az Egyéb azonosító szerepet.",
+      "“{column}”: personen har allerede en kolonne med denne rolle. En nummerplade, en bankkonto eller et andet nummer, som flere personer kan dele, er en selvstændig identifikator: vælg Køretøj, Bankkonto eller Anden identifikator.",
+      "„{column}“: Die Person hat bereits eine Spalte mit dieser Rolle. Ein Kennzeichen, ein Bankkonto oder eine andere Nummer, die mehrere Personen teilen können, ist eine eigene Kennung: Wählen Sie Fahrzeug, Bankkonto oder Sonstige Kennung.",
+    ],
+  "“{column}” must belong to a person column.": [
+    "„{column}”: egy személynév-oszlophoz kell tartoznia.",
+    "“{column}” skal høre til en personkolonne.",
+    "„{column}“ muss zu einer Personenspalte gehören.",
+  ],
+  "“{column}”: this relation cannot link a person to it.": [
+    "„{column}”: ez a kapcsolat nem köthet hozzá személyt.",
+    "“{column}”: denne relation kan ikke knytte en person til den.",
+    "„{column}“: Diese Beziehung kann keine Person damit verknüpfen.",
+  ],
+  "A relation in every row does not fit its columns. Check its type and columns.": [
+    "Az egyik, minden sorban szereplő kapcsolat nem illik az oszlopaihoz. Ellenőrizze a típusát és az oszlopait.",
+    "En relation i hver række passer ikke til sine kolonner. Kontrollér dens type og kolonner.",
+    "Eine Beziehung in jeder Zeile passt nicht zu ihren Spalten. Prüfen Sie ihren Typ und ihre Spalten.",
+  ],
+  "Choose 1 to 5 record id columns.": [
+    "Válasszon 1–5 rekordazonosító oszlopot.",
+    "Vælg 1 til 5 post-id-kolonner.",
+    "Wählen Sie 1 bis 5 Datensatz-ID-Spalten.",
+  ],
+  "Choose at least one person, phone, e-mail, address or identifier column.": [
+    "Válasszon legalább egy személy-, telefon-, e-mail-, cím- vagy azonosítóoszlopot.",
+    "Vælg mindst én person-, telefon-, e-mail-, adresse- eller identifikatorkolonne.",
+    "Wählen Sie mindestens eine Personen-, Telefon-, E-Mail-, Adress- oder Kennungsspalte.",
+  ],
+  "Choose at most one deleted mark column.": [
+    "Legfeljebb egy törlésjelölő oszlopot válasszon.",
+    "Vælg højst én sletmarkeringskolonne.",
+    "Wählen Sie höchstens eine Löschmarkierungsspalte.",
+  ],
+  "Give the source a name of at most 60 characters.": [
+    "Adjon a forrásnak legfeljebb 60 karakteres nevet.",
+    "Giv kilden et navn på højst 60 tegn.",
+    "Geben Sie der Quelle einen Namen mit höchstens 60 Zeichen.",
+  ],
+  "The AI Box refused the request, but the ViVeSecBox did not pass on the reason.": [
+    "Az AI Box elutasította a kérést, de a ViVeSecBox nem adta át az okát.",
+    "AI Boxen afviste anmodningen, men ViVeSecBoxen videregav ikke årsagen.",
+    "Die AI Box hat die Anfrage abgelehnt, aber die ViVeSecBox hat den Grund nicht weitergegeben.",
+  ],
   "Linked to the person as": [
     "Kapcsolat a személlyel",
     "Knyttet til personen som",
@@ -3841,6 +3941,17 @@ const M: Record<string, Tri> = {
   Dossier: ["Dosszié", "Dossier", "Dossier"],
   // ---- E26b: investigation table export (BV 1.5 / 2.5) ----
   "Export to Excel": ["Exportálás Excelbe", "Eksportér til Excel", "Nach Excel exportieren"],
+  "Save table to drive": [
+    "Tábla mentése a meghajtóra",
+    "Gem tabellen på drevet",
+    "Tabelle auf Laufwerk speichern",
+  ],
+  "Saves the investigation table as an XLSX file on the drive": [
+    "A vizsgálati táblát XLSX-fájlként menti a meghajtóra",
+    "Gemmer undersøgelsestabellen som XLSX-fil på drevet",
+    "Speichert die Untersuchungstabelle als XLSX-Datei auf dem Laufwerk",
+  ],
+  "Downloaded {name}.": ["Letöltve: {name}.", "Downloadet: {name}.", "Heruntergeladen: {name}."],
   "The investigation table as a spreadsheet, rebuilt from the documents you may see now": [
     "A vizsgálati tábla táblázatként, az Ön számára most látható dokumentumokból újra összeállítva",
     "Undersøgelsestabellen som regneark, genopbygget ud fra de dokumenter, du har adgang til nu",
@@ -3901,6 +4012,7 @@ const M: Record<string, Tri> = {
     "Opsummeringerne er startet som baggrundsopgave.",
     "Die Zusammenfassungen wurden als Hintergrundaufgabe gestartet.",
   ],
+  "Show the task list": ["A feladatlista megnyitása", "Vis opgavelisten", "Aufgabenliste anzeigen"],
   "Summaries are made for the first people of the table only.": [
     "Összefoglaló csak a táblázat első személyeiről készül.",
     "Der laves kun opsummeringer for tabellens første personer.",
@@ -4312,6 +4424,11 @@ const M: Record<string, Tri> = {
   "Remove from the list": ["Eltávolítás a listáról", "Fjern fra listen", "Aus der Liste entfernen"],
   Searchable: ["Kereshető", "Søgbar", "Durchsuchbar"],
   "Not searchable yet": ["Még nem kereshető", "Endnu ikke søgbar", "Noch nicht durchsuchbar"],
+  "Saved by the box, not a source": [
+    "A doboz mentése, nem forrás",
+    "Gemt af boksen, ikke en kilde",
+    "Von der Box gespeichert, keine Quelle",
+  ],
   "Indexed only, original not on the box": [
     "Csak indexelve, az eredeti nincs a boxon",
     "Kun indekseret, originalen er ikke på boksen",
@@ -5869,7 +5986,22 @@ const M: Record<string, Tri> = {
     "Von der Organisationskarte übernommen",
   ],
   "Setting changed": ["Beállítás módosítva", "Indstilling ændret", "Einstellung geändert"],
-  "Questions and tasks": ["Kérdések és feladatok", "Spørgsmål og opgaver", "Fragen und Aufgaben"],
+  "Case numbers, questions and tasks": [
+    "Ügyszámok, kérdések és feladatok",
+    "Sagsnumre, spørgsmål og opgaver",
+    "Aktenzeichen, Fragen und Aufgaben",
+  ],
+  "Case numbers": ["Ügyszámok", "Sagsnumre", "Aktenzeichen"],
+  "No template folder is configured on this AI Box (ADAPTER_TEMPLATES_DIR), so there is no case numbering: users type the case number freely.": [
+    "Ezen az AI Boxon nincs sablonmappa beállítva (ADAPTER_TEMPLATES_DIR), ezért nincs ügyszámozás: a felhasználók szabadon írják be az ügyszámot.",
+    "Der er ikke angivet nogen skabelonmappe på denne AI Box (ADAPTER_TEMPLATES_DIR), så der er ingen sagsnummerering: brugerne skriver sagsnummeret frit.",
+    "Auf dieser AI Box ist kein Vorlagenordner eingerichtet (ADAPTER_TEMPLATES_DIR), daher gibt es keine Aktenzeichen-Nummerierung: Die Benutzer geben das Aktenzeichen frei ein.",
+  ],
+  "Administrator tip: the box can number cases automatically. Set it under Administration › Case numbers.": [
+    "Adminisztrátori tipp: a box automatikusan is számozhatja az ügyeket. A beállítás helye: Adminisztráció › Ügyszámok.",
+    "Tip til administratoren: boksen kan nummerere sager automatisk. Indstil det under Administration › Sagsnumre.",
+    "Tipp für Administratoren: Die Box kann Fälle automatisch nummerieren. Einstellung unter Administration › Aktenzeichen.",
+  ],
   "Case reference required for questions and tasks": [
     "Feladat/kérdés kötelező ügyszámmal",
     "Sagsnummer påkrævet for spørgsmål og opgaver",
@@ -6402,6 +6534,11 @@ const M: Record<string, Tri> = {
     "Az AI Box leáll, és nem fogad új feladatot. Próbálja újra, amikor ismét fut.",
     "AI Box lukker ned og modtager ingen nye opgaver. Prøv igen, når den kører igen.",
     "Die AI Box fährt herunter und nimmt keine neuen Aufgaben an. Versuchen Sie es erneut, wenn sie wieder läuft.",
+  ],
+  "The AI Box is restarting and takes no new tasks. Try again after it is back.": [
+    "Az AI Box újraindul, és nem fogad új feladatot. Próbálja újra, amikor ismét fut.",
+    "AI Box genstarter og modtager ingen nye opgaver. Prøv igen, når den kører igen.",
+    "Die AI Box startet neu und nimmt keine neuen Aufgaben an. Versuchen Sie es erneut, wenn sie wieder läuft.",
   ],
   "The AI Box is already shutting down.": [
     "Az AI Box már leállóban van.",
@@ -8533,6 +8670,12 @@ const M: Record<string, Tri> = {
   Reindex: ["Újraindexelés", "Genindeksér", "Neu indizieren"],
   "ViVeSecBox drive": ["ViVeSecBox meghajtó", "ViVeSecBox-drev", "ViVeSecBox-Laufwerk"],
   "Room on this box": ["Szoba ezen a boxon", "Rum på denne boks", "Raum auf dieser Box"],
+  "These are the rooms of this app on this box; every app has its own. ViVeSecBox drives are not rooms: they appear under Reindex drives while the ViVeSecBox is connected.":
+    [
+      "Ez az alkalmazás szobái ezen a boxon; minden alkalmazásnak saját szobái vannak. A ViVeSecBox meghajtói nem szobák: az Meghajtók újraindexelése kártyán jelennek meg, amíg a ViVeSecBox kapcsolódik.",
+      "Dette er denne apps rum på denne boks; hver app har sine egne. ViVeSecBox-drev er ikke rum: de vises under Genindeksér drev, mens ViVeSecBox er forbundet.",
+      "Das sind die Räume dieser App auf dieser Box; jede App hat eigene. ViVeSecBox-Laufwerke sind keine Räume: Sie erscheinen unter Laufwerke neu indizieren, solange die ViVeSecBox verbunden ist.",
+    ],
   "Waiting for its turn": ["Sorára vár", "Venter på tur", "Wartet auf die Reihe"],
   Reindexing: ["Újraindexelés folyik", "Genindekserer", "Wird neu indiziert"],
   Reindexed: ["Újraindexelve", "Genindekseret", "Neu indiziert"],
@@ -8660,6 +8803,103 @@ const M: Record<string, Tri> = {
     "Opdater virusdefinitionerne",
     "Virendefinitionen aktualisieren",
   ],
+  // AI26: the time zone of the AI Box on the administration page.
+  "The AI Box does not know this time zone.": [
+    "Az AI Box nem ismeri ezt az időzónát.",
+    "AI Box kender ikke denne tidszone.",
+    "Die AI Box kennt diese Zeitzone nicht.",
+  ],
+  "The time zone could not be applied. The previous zone stays in use.": [
+    "Az időzónát nem sikerült beállítani. Az előző zóna marad érvényben.",
+    "Tidszonen kunne ikke anvendes. Den tidligere zone bevares.",
+    "Die Zeitzone konnte nicht übernommen werden. Die bisherige Zone bleibt in Gebrauch.",
+  ],
+  "The time zone cannot be set from here on this AI Box.": [
+    "Ezen az AI Boxon az időzóna innen nem állítható.",
+    "Tidszonen kan ikke indstilles herfra på denne AI Box.",
+    "Die Zeitzone kann auf dieser AI Box nicht von hier aus eingestellt werden.",
+  ],
+  "A time zone change is already waiting.": [
+    "Már vár egy időzóna-módosítás.",
+    "En ændring af tidszonen venter allerede.",
+    "Eine Änderung der Zeitzone wartet bereits.",
+  ],
+  "Time zone of the AI Box: {zone}. It is set at installation on this AI Box (MATRIX_TIMEZONE).": [
+    "Az AI Box időzónája: {zone}. Ezen az AI Boxon a telepítéskor állítják be (MATRIX_TIMEZONE).",
+    "AI Box' tidszone: {zone}. Den indstilles ved installationen på denne AI Box (MATRIX_TIMEZONE).",
+    "Zeitzone der AI Box: {zone}. Sie wird auf dieser AI Box bei der Installation eingestellt (MATRIX_TIMEZONE).",
+  ],
+  "Time zone of the AI Box: {zone}": [
+    "Az AI Box időzónája: {zone}",
+    "AI Box' tidszone: {zone}",
+    "Zeitzone der AI Box: {zone}",
+  ],
+  "Confirmed by {user} ({time}).": [
+    "Jóváhagyta: {user} ({time}).",
+    "Bekræftet af {user} ({time}).",
+    "Bestätigt von {user} ({time}).",
+  ],
+  "No administrator has set the time zone yet. The AI Box runs in {zone}, the zone of its installation; schedules, case numbers and document time stamps follow it. Confirm it or choose the zone of the customer's site.":
+    [
+      "Még egy adminisztrátor sem állította be az időzónát. Az AI Box a telepítés helyének zónájában ({zone}) fut; az ütemezések, az ügyszámok és a dokumentumok időbélyegei ezt követik. Hagyja jóvá, vagy válassza a megrendelő telephelyének zónáját.",
+      "Ingen administrator har indstillet tidszonen endnu. AI Box kører i {zone}, installationens zone; planlægninger, sagsnumre og dokumenters tidsstempler følger den. Bekræft den, eller vælg zonen for kundens lokation.",
+      "Noch kein Administrator hat die Zeitzone eingestellt. Die AI Box läuft in {zone}, der Zone ihrer Installation; Zeitpläne, Aktenzeichen und Zeitstempel von Dokumenten folgen ihr. Bestätigen Sie sie oder wählen Sie die Zone des Kundenstandorts.",
+    ],
+  "This app still runs in {zone}; it takes the new zone when it restarts.": [
+    "Ez az alkalmazás még {zone} zónában fut; az új zónát az újraindításkor veszi át.",
+    "Denne app kører stadig i {zone}; den overtager den nye zone, når den genstarter.",
+    "Diese App läuft noch in {zone}; sie übernimmt die neue Zone beim Neustart.",
+  ],
+  "The request has waited {n} s. The time zone service of the AI Box may not run (vivesec-matrix-timezone).":
+    [
+      "A kérés {n} mp óta vár. Lehet, hogy az AI Box időzóna-szolgáltatása nem fut (vivesec-matrix-timezone).",
+      "Anmodningen har ventet i {n} s. AI Box' tidszonetjeneste kører muligvis ikke (vivesec-matrix-timezone).",
+      "Die Anfrage wartet seit {n} s. Der Zeitzonendienst der AI Box läuft möglicherweise nicht (vivesec-matrix-timezone).",
+    ],
+  "The AI Box is setting the time zone. Its apps restart, which takes about a minute; this page follows by itself.":
+    [
+      "Az AI Box beállítja az időzónát. Az alkalmazásai újraindulnak, ez kb. egy percig tart; ez az oldal magától követi.",
+      "AI Box indstiller tidszonen. Dens apps genstarter, hvilket tager omkring et minut; denne side følger med af sig selv.",
+      "Die AI Box stellt die Zeitzone ein. Ihre Apps starten neu, was etwa eine Minute dauert; diese Seite folgt von selbst.",
+    ],
+  "Time zone": ["Időzóna", "Tidszone", "Zeitzone"],
+  "This computer is in {zone}.": [
+    "Ez a számítógép {zone} zónában van.",
+    "Denne computer er i {zone}.",
+    "Dieser Computer ist in {zone}.",
+  ],
+  "Changing the zone sets it for the whole AI Box (every app) and restarts the apps for about a minute: running tasks may be interrupted.":
+    [
+      "A zóna módosítása az egész AI Boxra (minden alkalmazásra) érvényes, és kb. egy percre újraindítja az alkalmazásokat: a futó feladatok megszakadhatnak.",
+      "Ændring af zonen gælder for hele AI Box (alle apps) og genstarter apps i omkring et minut: kørende opgaver kan blive afbrudt.",
+      "Die Änderung der Zone gilt für die ganze AI Box (jede App) und startet die Apps für etwa eine Minute neu: laufende Aufgaben können unterbrochen werden.",
+    ],
+  "Set {zone}": ["{zone} beállítása", "Indstil {zone}", "{zone} einstellen"],
+  "Confirm {zone}": ["{zone} jóváhagyása", "Bekræft {zone}", "{zone} bestätigen"],
+  "Set the time zone of the AI Box": [
+    "Állítsa be az AI Box időzónáját",
+    "Indstil AI Box' tidszone",
+    "Stellen Sie die Zeitzone der AI Box ein",
+  ],
+  "The AI Box is setting {zone}. Its apps restart, which takes about a minute.": [
+    "Az AI Box beállítja ezt: {zone}. Az alkalmazásai újraindulnak, ez kb. egy percig tart.",
+    "AI Box indstiller {zone}. Dens apps genstarter, hvilket tager omkring et minut.",
+    "Die AI Box stellt {zone} ein. Ihre Apps starten neu, was etwa eine Minute dauert.",
+  ],
+  "It runs in {zone}, the zone of its installation. This computer is in {browser}. Schedules, case numbers and document time stamps follow the zone of the AI Box.":
+    [
+      "A telepítés helyének zónájában ({zone}) fut. Ez a számítógép {browser} zónában van. Az ütemezések, az ügyszámok és a dokumentumok időbélyegei az AI Box zónáját követik.",
+      "Den kører i {zone}, installationens zone. Denne computer er i {browser}. Planlægninger, sagsnumre og dokumenters tidsstempler følger AI Box' zone.",
+      "Sie läuft in {zone}, der Zone ihrer Installation. Dieser Computer ist in {browser}. Zeitpläne, Aktenzeichen und Zeitstempel von Dokumenten folgen der Zone der AI Box.",
+    ],
+  "It runs in {zone}, the zone of its installation. Schedules, case numbers and document time stamps follow the zone of the AI Box.":
+    [
+      "A telepítés helyének zónájában ({zone}) fut. Az ütemezések, az ügyszámok és a dokumentumok időbélyegei az AI Box zónáját követik.",
+      "Den kører i {zone}, installationens zone. Planlægninger, sagsnumre og dokumenters tidsstempler følger AI Box' zone.",
+      "Sie läuft in {zone}, der Zone ihrer Installation. Zeitpläne, Aktenzeichen und Zeitstempel von Dokumenten folgen der Zone der AI Box.",
+    ],
+  "Use {zone}": ["{zone} használata", "Brug {zone}", "{zone} verwenden"],
+  "Choose another zone": ["Másik zóna választása", "Vælg en anden zone", "Andere Zone wählen"],
   "Last: {action}, {status} ({time}, {user})": [
     "Utoljára: {action}, {status} ({time}, {user})",
     "Senest: {action}, {status} ({time}, {user})",

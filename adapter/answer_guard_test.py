@@ -313,6 +313,8 @@ class EnglishSlipTest(unittest.TestCase):
                  None),
                 # an English stem with a Hungarian ending: asked again, never guessed
                 ("A figuredbeli eltérés nem igazolt.", ["figuredbeli"], None),
+                # no ending of the list, but a Hungarian letter after the stem (50/10)
+                ("A figuredtetési szabály nem igazolt.", ["figuredtetési"], None),
                 ("A fájlbase-n szereplő tételek hiányoznak.", ["fájlbase-n"], None),
                 ("A volumen- és áreffect-bontáshoz kell a szeptemberi export.",
                  ["áreffect-bontáshoz"], None)):

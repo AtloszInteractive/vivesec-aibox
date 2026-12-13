@@ -59,6 +59,7 @@ import re
 import domain_profile
 from domain_profile import normalize_value
 from extraction import LocalEntity, fold
+from resolution import _attr_value
 from ingest import parse_document_payload
 from model import KEY_ONLY_ATTR, PERSON_KEY_ATTR, PROTECTED_DIR, RECORD_KIND
 import table_formats
@@ -628,10 +629,17 @@ def _resolve_person(resolver, doc_id, ref, item, attrs, contacts, salt=None) -> 
         new_id = ""
     if not item["name"]:
         with resolver.lock:
-            holders = resolver.by_key.get("attr:registry_number:%s" % fold(reg), set())
-            pid = next(iter(holders)) if len(holders) == 1 else (
-                new_id or "person:" + hashlib.sha1(("%s\0%s" % (doc_id, ref)).encode()
-                                                   ).hexdigest()[:16])
+            holders = resolver.by_key.get("attr:registry_number:%s" % _attr_value(
+                "registry_number", reg), set())
+            fallback = "person:" + hashlib.sha1(("%s\0%s" % (doc_id, ref)).encode()
+                                                ).hexdigest()[:16]
+            if len(holders) == 1:
+                pid = next(iter(holders))
+            elif holders:
+                # Several people hold the number: it names none of them for sure.
+                pid = fallback
+            else:
+                pid = new_id or fallback
             pid = resolver.survivor(pid)
             resolver.remember_person(pid, [], {k: v for k, (v, _) in attrs.items()},
                                      doc_id=doc_id)

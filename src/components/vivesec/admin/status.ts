@@ -37,12 +37,24 @@ export function rulesLevel(system: AdapterSystem | null): Level {
   return system.acl.configured ? "ok" : "warn";
 }
 
+/** AI26: a box whose zone no administrator confirmed yet (it runs in the zone of its installation). */
+export function timezoneLevel(system: AdapterSystem | null): Level {
+  if (!system) return "unknown";
+  const zone = system.timezone;
+  if (!zone?.available) return "ok";
+  return zone.confirmed ? "ok" : "warn";
+}
+
 /** True when anything is not fine; unknown (not readable) counts as a warning. */
 export function needsAttention(
   auth: AuthSystemReading | null,
   adapter: AdapterSystem | null,
 ): boolean {
-  return [clockLevel(auth), scannerLevel(adapter), directoryLevel(auth), rulesLevel(adapter)].some(
-    (level) => level !== "ok",
-  );
+  return [
+    clockLevel(auth),
+    scannerLevel(adapter),
+    directoryLevel(auth),
+    rulesLevel(adapter),
+    timezoneLevel(adapter),
+  ].some((level) => level !== "ok");
 }

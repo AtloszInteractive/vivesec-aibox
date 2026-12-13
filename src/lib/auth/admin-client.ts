@@ -130,6 +130,7 @@ export const regenerateDocQuestions = (drive: string) =>
 export type AdminSchedule = {
   schedule_id: string;
   owner: string;
+  owner_name?: string;
   drive: string;
   kind: "matrix" | "office";
   title: string | null;
@@ -255,6 +256,8 @@ export type AdapterSystem = {
   clamd: ScannerState;
   max_age_days: number;
   store: boolean;
+  /** AI26: absent from an older adapter. */
+  timezone?: TimezoneSummary;
   acl: {
     mode: string;
     configured: boolean;
@@ -433,8 +436,11 @@ export type WorkCalendarYear = {
   /** verified: the decree is in the kit; unverified: not published yet; computed: no data. */
   status: "verified" | "unverified" | "computed";
   source?: string | null;
+  /** The span the decree version in the kit is in force (ISO dates). */
+  in_force?: string | null;
   checked?: string | null;
-  note?: string | null;
+  /** One text, or the texts per UI language. */
+  note?: string | Partial<Record<"en" | "hu" | "da" | "de", string>> | null;
   rest_days: { date: string; kind?: string }[];
   working_weekend_days: { date: string; kind?: string }[];
   /** The administrator's own days of the year. */
@@ -968,6 +974,48 @@ export const discardClamavUploads = () => adapterAdmin<ClamavDefs>("clamav/disca
 export const downloadClamavDefs = () => adapterAdmin<ClamavDefs>("clamav/download", {});
 
 export const installClamavUploads = () => adapterAdmin<ClamavDefs>("clamav/install", {});
+
+/* ------------------------------------------------------------ box time zone (AI26) */
+
+/** The machine's zone as the adapter passes on the host's state (adapter/box_timezone.py). */
+export type TimezoneSummary = {
+  /** False: no host side (Jetson, an older kit); only `zone` (the adapter's own) is known. */
+  available: boolean;
+  zone: string | null;
+  running_zone: string | null;
+  /** An administrator confirmed the zone matrix.conf holds (else the pages warn). */
+  confirmed: boolean;
+  confirmed_by?: string | null;
+  confirmed_at?: string | null;
+  conf_zone?: string | null;
+  host_zone?: string | null;
+  status?: "running" | "applied" | "failed" | null;
+  requested?: string | null;
+  by?: string | null;
+  at?: string | null;
+  finished_at?: string | null;
+  error?: string | null;
+  restarted?: boolean;
+  pending?: { since_seconds: number; stuck: boolean; zone: string | null } | null;
+};
+
+export type TimezoneView = TimezoneSummary & {
+  /** The zones the host accepts (timedatectl list-timezones); empty when it did not tell. */
+  zones: string[];
+};
+
+export const readTimezone = () => adapterAdmin<TimezoneView>("timezone");
+
+export const setTimezone = (zone: string) => adapterAdmin<TimezoneView>("timezone/set", { zone });
+
+/** The browser's IANA zone, or null. */
+export function browserTimezone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
 
 /* ------------------------------------------------------------------ box power (E70) */
 

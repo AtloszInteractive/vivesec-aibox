@@ -50,9 +50,19 @@ def _key_label(key: str) -> str:
     return "same personal data" if name == PERSON_KEY_ATTR else "same " + name
 
 
+def _attr_value(name: str, value: str) -> str:
+    """The comparable form of an attribute. A personal or registry number is read
+    without its separators, so "123 456-78" from a table and "12345678" from a
+    document are one number; a number that is only separators stays a plain fold."""
+    text = fold(value)
+    if name in ("id_number", "registry_number"):
+        return "".join(c for c in text if c.isalnum()) or text
+    return text
+
+
 def _attr_keys(attrs: dict) -> set[str]:
     """Index keys for the ID numbers a person record states."""
-    return {"attr:%s:%s" % (k, fold(v)) for k, v in attrs.items()
+    return {"attr:%s:%s" % (k, _attr_value(k, v)) for k, v in attrs.items()
             if k in ID_ATTRS and isinstance(v, str) and v.strip()}
 
 
@@ -152,7 +162,7 @@ class Resolver:
             self.by_initial.setdefault(initial, set()).add(pid)
         for k, v in attrs.items():
             if k != KEY_ONLY_ATTR:
-                p["attrs"].setdefault(k, set()).add(fold(v))
+                p["attrs"].setdefault(k, set()).add(_attr_value(k, v))
                 if doc_id:
                     p["attr_docs"].setdefault((k, fold(v)), set()).add(doc_id)
 
@@ -250,7 +260,7 @@ class Resolver:
         if last is not None and last[0] is ent and last[1] == keys:
             return last[2]
         attrs = {k: v for k, (v, _) in ent.attrs.items()}
-        probe = ({k: fold(v) for k, v in attrs.items()}, set(keys) | _attr_keys(attrs),
+        probe = ({k: _attr_value(k, v) for k, v in attrs.items()}, set(keys) | _attr_keys(attrs),
                  {_person_keys(n)[0] for n in ent.names},
                  {_person_keys(n)[1] for n in ent.names})
         self._last_probe = (ent, keys, probe)
@@ -355,6 +365,14 @@ class Resolver:
                     ent, target, keys, contacts, key_only)[1].startswith("conflicting"):
                 self.remember_person(target, ent.names, attrs, keys, contacts, key_only, doc_id)
                 return target
+            if new_id in self.people and self._score(ent, new_id, keys, contacts, key_only)[
+                    1].endswith("different name"):
+                # The id this record's number gives is already another person's (a
+                # number several people share, e.g. a licence plate mapped as a
+                # registry number): never join them by it; at most a review pair below.
+                new_id = "person:" + hashlib.sha1("\0".join(
+                    [new_id] + sorted(fold(n) for n in ent.names)).encode("utf-8")
+                ).hexdigest()[:16]
             scored = sorted(((*self._score(ent, pid, keys, contacts, key_only), pid)
                              for pid in self._candidates(ent, keys, contacts) - {new_id}),
                             reverse=True)
