@@ -429,10 +429,12 @@ export function Dialog({
     return () => document.removeEventListener("keydown", onKey);
   }, []);
   // On document.body: inside a panel (the task list) the panel's stacking context
-  // would let the drive side panel paint over the dialog.
+  // would let the drive side panel paint over the dialog. Above every overlay that
+  // is itself portalled to the body (the embedded administration is z-[100], the
+  // link dialog z-[120]), or the dialog opens unseen behind it.
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 py-6"
+      className="fixed inset-0 z-[130] flex items-center justify-center bg-black/60 px-4 py-6"
       role="presentation"
     >
       <div
