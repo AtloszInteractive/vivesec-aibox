@@ -2915,6 +2915,49 @@ class DocumentPointsTest(StoreCase):
         self.assertNotIn("DOCUMENT POINTS", model.calls[0]["user"])
         self.assertNotIn("document_points", [t["name"] for t in self.store.catalog()])
 
+    CLAUSES = ("| Kód | Téma | Jóváhagyott álláspont |\n|---|---|---|\n"
+               "| JK-01 | Definíciók | a \"Díj\" fogalma nem szűkíthető |\n"
+               "| JK-06 | Fizetés | Ptk. szerinti késedelmi kamat |\n"
+               "| JK-14 | Jogvita | rendes bíróság |\n")
+
+    def test_the_code_writes_the_positions_the_questions_and_the_order(self):
+        # 51/5 (AI24): the model typed the positions, answered "Igen" for a question and
+        # sorted the points as text
+        model = ScriptedModel(
+            plan(step("matrix", output=True, uses=["document_point_pairs"],
+                      title="Eltérési mátrix")),
+            sql("SELECT point_no AS \"Pont\", text_a AS \"Régi szöveg\", text_b AS "
+                "\"Új szöveg\", 'kitalált' AS \"Jóváhagyott álláspont\", 'Igen' AS "
+                "\"Tárgyalási kérdés\" FROM document_point_pairs WHERE document_a = "
+                "'szerzodes_v2.md' AND document_b = 'szerzodes_v3.md' AND same_text = 0 "
+                "ORDER BY point_no"),
+            json.dumps({"questions": {"1.4": "Visszakerül-e a licencdíj a Díj fogalmába?",
+                                      "14.2": "Igen"}}, ensure_ascii=False))
+        result = self.run_task(model, texts=[("szerzodes_v2.md", self.V2),
+                                             ("szerzodes_v3.md", self.V3),
+                                             ("klauzulak.md", self.CLAUSES)])
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertIn("POINT REFERENCES", model.calls[0]["user"])
+        self.assertIn("POINT 6.1", model.calls[2]["user"])
+        matrix = result["tables"][0]
+        self.assertEqual([row[0] for row in matrix["rows"]], ["1.4", "6.1", "6.3", "14.2"])
+        self.assertEqual([row[3] for row in matrix["rows"]], [
+            'JK-01: a "Díj" fogalma nem szűkíthető', "JK-06: Ptk. szerinti késedelmi kamat",
+            "JK-06: Ptk. szerinti késedelmi kamat", "JK-14: rendes bíróság"])
+        self.assertEqual([row[4] for row in matrix["rows"]], [
+            "Visszakerül-e a licencdíj a Díj fogalmába?",
+            "Elfogadható-e a 6.1 pont módosítása (JK-06), vagy a korábbi szöveg "
+            "visszaállítását kérjük?",
+            "Elfogadható-e a 6.3 pont módosítása (JK-06), vagy a korábbi szöveg "
+            "visszaállítását kérjük?",
+            "Elfogadható-e a 14.2 pont módosítása (JK-14), vagy a korábbi szöveg "
+            "visszaállítását kérjük?"])
+        log = result["steps"][0]["points"]
+        self.assertTrue(log["reordered"])
+        self.assertEqual([(item["point"], item["how"]) for item in log["questions"]],
+                         [("1.4", "written"), ("14.2", "template"), ("6.1", "template"),
+                          ("6.3", "template")])
+
 
 if __name__ == "__main__":
     unittest.main()
