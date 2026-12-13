@@ -420,15 +420,48 @@ export function Dialog({
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
+    const focusable = () =>
+      Array.from(
+        ref.current?.querySelectorAll<HTMLElement>(
+          "input, select, textarea, button, [href], [tabindex]:not([tabindex='-1'])",
+        ) ?? [],
+      ).filter((el) => !(el as HTMLButtonElement).disabled && el.tabIndex >= 0);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close.current();
+      if (e.key !== "Tab") return;
+      // Modal: Tab cycles inside the dialog, never out to the page behind it.
+      const items = focusable();
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || !ref.current?.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
+    const opener = document.activeElement as HTMLElement | null;
     document.addEventListener("keydown", onKey);
-    ref.current?.querySelector<HTMLElement>("input, select, textarea")?.focus();
-    return () => document.removeEventListener("keydown", onKey);
+    // A field first; otherwise the confirming button (the last one in the footer).
+    const field = ref.current?.querySelector<HTMLElement>("input, select, textarea");
+    const buttons = Array.from(
+      footerRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [],
+    );
+    (field ?? buttons[buttons.length - 1] ?? focusable()[0])?.focus();
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      if (opener && opener.isConnected) opener.focus();
+    };
   }, []);
   // On document.body: inside a panel (the task list) the panel's stacking context
   // would let the drive side panel paint over the dialog. Above every overlay that
@@ -457,7 +490,9 @@ export function Dialog({
           </button>
         </div>
         <div className="flex-1 space-y-3 overflow-y-auto px-4 py-4">{children}</div>
-        <div className="flex justify-end gap-2 border-t border-ink/10 px-4 py-3">{footer}</div>
+        <div ref={footerRef} className="flex justify-end gap-2 border-t border-ink/10 px-4 py-3">
+          {footer}
+        </div>
       </div>
     </div>,
     document.body,
