@@ -1,4 +1,6 @@
+import os
 import unittest
+from unittest import mock
 
 import dossier
 
@@ -52,6 +54,14 @@ class DossierAttributesTest(unittest.TestCase):
         self.assertIn("kozos \u203a DEMO \u203a Mappa \u203a a.pdf", text)
         self.assertNotIn("/storage", text)
         self.assertNotIn("~records", text)
+
+    def test_the_time_stamp_names_the_box_zone(self):
+        node = {"id": "p", "type": "person", "subtype": "", "label": "X", "aliases": [],
+                "mentions": 0, "documents": [], "attributes": []}
+        with mock.patch.dict(os.environ, {"TZ": "Europe/Budapest"}):
+            text, _ = dossier.build(FakeGraph(node, {}), {}, lambda path: True, "p", lang="en")
+        stamp = [line for line in text.splitlines() if line.startswith("Generated")][0]
+        self.assertTrue(stamp.endswith(" (Europe/Budapest)"), stamp)
 
 
 if __name__ == "__main__":

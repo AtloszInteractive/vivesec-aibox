@@ -9,6 +9,7 @@ out; a relation left without evidence is left out.
 import re
 import time
 
+import recurrence
 import source_label
 TEXT = {
     "title": {"en": "Dossier", "hu": "Dosszié", "da": "Dossier", "de": "Dossier"},
@@ -105,7 +106,8 @@ def build(client, scope_body, visible, entity_id, lang="en", user="", scope_name
 
     title = "%s: %s" % (_t("title", lang), node["label"])
     lines = ["# " + title, ""]
-    meta = "%s %s" % (_t("generated", lang), time.strftime("%Y-%m-%d %H:%M"))
+    meta = "%s %s (%s)" % (_t("generated", lang), time.strftime("%Y-%m-%d %H:%M"),
+                           recurrence.box_zone()[1])
     if user:
         meta += " · %s %s" % (_t("by", lang), user)
     lines.append(meta)

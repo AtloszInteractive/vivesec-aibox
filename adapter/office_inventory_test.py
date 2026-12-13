@@ -1,5 +1,6 @@
 """R-K3: the file inventory answers questions about the files themselves, over
 the whole selection, without a model."""
+import time
 import unittest
 
 import office_inventory as inv
@@ -84,7 +85,8 @@ class ResultTest(unittest.TestCase):
         self.assertEqual(len(listing["rows"]), 250)
         self.assertEqual(listing["columns"], ["Mappa", "Fájl", "Típus", "Méret (MB)",
                                               "Módosítva"])
-        self.assertEqual(listing["rows"][0][4], "2023-11-14")
+        # The modification date is the box's local date (TZ), not UTC's.
+        self.assertEqual(listing["rows"][0][4], time.strftime("%Y-%m-%d", time.localtime(1700000000)))
 
 
 if __name__ == "__main__":

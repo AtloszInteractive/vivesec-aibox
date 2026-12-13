@@ -91,6 +91,7 @@ import letter_findings
 import period_checks
 import pptx_master
 import rank_claims
+import recurrence
 import report_layout
 import source_instruction
 import spelling
@@ -3779,6 +3780,15 @@ def local_time(now=None, offset=None):
     return time.gmtime(now + offset * 60) if offset is not None else time.localtime(now)
 
 
+def zone_label(offset=None):
+    """The zone of `local_time`'s stamp: the box's IANA zone ("Europe/Budapest"; "UTC" when
+    the container has none), or "UTC+02:00" for the caller's offset in minutes."""
+    if offset is None:
+        return recurrence.box_zone()[1]
+    sign = "-" if offset < 0 else "+"
+    return "UTC%s%02d:%02d" % (sign, abs(offset) // 60, abs(offset) % 60)
+
+
 def render_docx(report, frame=None, now=None, offset=None, logo=None):
     """The report as a short .docx (bytes): see the module doc. `frame` is an
     organisation's templates.DocxFrame or None for the built-in look, whose page
@@ -3953,7 +3963,8 @@ def _overview(report, sheets, now, offset=None, listed=True):
         labelled(phrase("request", lang), str(report["request"]))
     if report["summary"]:
         labelled(phrase("summary", lang), report["summary"])
-    labelled(phrase("created", lang), time.strftime("%Y-%m-%d %H:%M", local_time(now, offset)))
+    labelled(phrase("created", lang), "%s (%s)" % (
+        time.strftime("%Y-%m-%d %H:%M", local_time(now, offset)), zone_label(offset)))
     if report["tables"]:
         line([])
         line([phrase("tables", lang)], "label")
