@@ -1122,6 +1122,22 @@ class NotFoundWordingTest(unittest.TestCase):
                       'claim about it."', llm.office_hybrid_rule(None))
 
 
+class TitleWordsTest(unittest.TestCase):
+    """50/13 (AI14): a thread title written with a word form nobody wrote."""
+
+    def test_an_unwritten_word_form_takes_its_twin_from_the_texts(self):
+        text = "USER: Hasonlítsd össze a szerződés változatait\nASSISTANT: A szerződések eltérnek"
+        self.assertEqual(llm._title_in_words_of("Szerződő változatok összevetése", text),
+                         "Szerződés változatok összevetése")
+        # a word the texts write, a word with no twin and a short word stay
+        for kept in ("Szerződések összevetése", "Kötbér áttekintése", "Az ügy"):
+            self.assertEqual(llm._title_in_words_of(kept, text), kept)
+        # two twins: no guess
+        both = text + " szerződők szerződés"
+        self.assertEqual(llm._title_in_words_of("Szerződő lista", both + " szerződőt"),
+                         "Szerződő lista")
+
+
 class SamplingTest(unittest.TestCase):
     """ADAPTER_SAMPLING (test 6, V4): the sampling options of every model call."""
 

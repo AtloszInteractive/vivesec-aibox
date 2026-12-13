@@ -2132,6 +2132,9 @@ request shown to you, written as shown there. When a figure you want is not show
 the table by its title instead of writing a number.
 - Say what the tables show, what the controls found, and what is assumed or still open. Do \
 not invent causes, facts or recommendations the input does not support.
+- When a document is compared with a list of points, the table tells which listed points the \
+document mentions, not everything it mentions: never write that it mentions "only" some \
+points or nothing else.
 - In a section's "tables", list the ids of the tables the section discusses, each table at \
 most once in the whole report. "In the document" under TABLES tells how the code shows a \
 table: whole, as an extract of a few rows, or in the workbook only. A table you do not place \
@@ -3246,11 +3249,30 @@ def _near_source_labels(report, result, store, texts, labels):
             holder[key][index] = value
 
 
+_JOINED_SUM = re.compile(r"(?<![\w+])(\d+)\+([^\W\d_]+)\+(\d+)[+ ]?\2\b")
+
+
+def joined_sums(text):
+    """50/13 (AI14): a sum of two durations a writer ran together with plus signs
+    ("24+hó+12 hó") written out again ("24 hó + 12 hó")."""
+    return _JOINED_SUM.sub(r"\1 \2 + \3 \2", text) if isinstance(text, str) and "+" in text \
+        else text
+
+
 def _collapse(report):
     """42/7 (AE18): the degenerate runs of the editor's own text (answer_guard.
-    collapse_degenerate): its title, summary, sections, notes and questions."""
+    collapse_degenerate): its title, summary, sections, notes and questions. 50/13 (AI14):
+    and the sums of durations the writer's text cells and sentences ran together."""
     def one(text):
-        return answer_guard.collapse_degenerate(text)[0] if isinstance(text, str) else text
+        return joined_sums(answer_guard.collapse_degenerate(text)[0]) \
+            if isinstance(text, str) else text
+    for table in (report.get("tables") or []) + (report.get("data_tables") or []):
+        formats = table.get("formats") or []
+        for row in table.get("rows") or []:
+            for column, cell in enumerate(row):
+                if isinstance(cell, str) and (column >= len(formats)
+                                              or formats[column] in ("auto", "text")):
+                    row[column] = joined_sums(cell)
     report["title"] = one(report["title"])
     report["summary"] = one(report["summary"])
     for section in report["sections"]:

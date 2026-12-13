@@ -144,6 +144,13 @@ class ResultNameTest(unittest.TestCase):
         # a title that fits, or whose cut leaves a noun, is untouched; so is a short head
         self.assertEqual(office_task.cut_title("Alpha beta gamma delta epsilon", 20), "Alpha beta gamma")
         self.assertEqual(office_task.cut_title("Az " + "x" * 50, 20), "Az " + "x" * 17)
+
+    def test_a_cut_title_does_not_end_on_a_dative_or_an_ordinal(self):
+        # 50/13 (AI14): "SZ-ZL-2025-04 szerződés 2. és 3. változatának.docx" read as cut off
+        title = "SZ-ZL-2025-04 szerződés 2. és 3. változatának pontonkénti eltéréselemzése"
+        self.assertEqual(office_task.cut_title(title, 50), "SZ-ZL-2025-04 szerződés")
+        self.assertEqual(office_task.cut_title("Szerződés összevetése a partner kísérőlevelének és más", 40),
+                         "Szerződés összevetése a partner")
     def test_the_time_is_the_callers_when_the_request_gives_its_offset(self):
         # 2026-12-03 07:04 UTC, saved at 08:04 in Budapest (E57)
         now = 1796281440

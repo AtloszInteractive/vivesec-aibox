@@ -1904,5 +1904,16 @@ class LetterSummaryTest(unittest.TestCase):
         self.assertEqual(tr.value_counts({"columns": ["A"], "rows": [["x"], ["y"]]}), [])
 
 
+class JoinedSumTest(unittest.TestCase):
+    """50/13 (AI14): "24+hó+12 hó" in a text is two durations run together."""
+
+    def test_two_durations_run_together_are_written_out(self):
+        self.assertEqual(tr.joined_sums("változik 24+hó+12 hó határozott időre"),
+                         "változik 24 hó + 12 hó határozott időre")
+        self.assertEqual(tr.joined_sums("24+hó+12+hó"), "24 hó + 12 hó")
+        for kept in ("24 hó + 12 hó", "C++ és 3+2", "2026-11-10", "a+b"):
+            self.assertEqual(tr.joined_sums(kept), kept)
+
+
 if __name__ == "__main__":
     unittest.main()
