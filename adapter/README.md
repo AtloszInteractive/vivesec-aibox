@@ -3328,6 +3328,17 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   (`_placeholder_cells`); the result keeps the English word its guards read. A failed file-total
   control names its figures (row, engine total, file total, difference: UC14's
   380 000 Ft);
+- AJ9: company names spelt differently by the tables compared ("Példa Kft." / "Példa
+  Korlátolt Felelősségű Társaság", "FelhőTár Zrt." / "Felhotar Zrt", Ltd / Limited,
+  GmbH, A/S, ApS...) are one company (`company_names.py`): the engine offers
+  `company_key(name)` to the model's SQL (legal form, accents, case, spaces and
+  punctuation dropped) and the analyst is told to match and group names with it. An
+  output computed from two tables that writes one company under both spellings in
+  different rows fails `item_name_variant_<table>` (to the reviewer, then partial,
+  `control_name_variant`); a short name without a legal form beside a full one
+  ("Adatpark" / "Adatpark Informatikai Kft.") is never merged: a note among the
+  assumptions says they may be the same company. Two names that both write a legal form
+  ("Példa Kft." / "Példa Plusz Kft.") stay two companies;
 - an output step whose source column is empty in some rows while the request asks for
   sources (X26: UC14's KOV-04..12 written as "no commitment" from one template) is
   asked once, naming those rows, to look each up in the documents; a row that stays
