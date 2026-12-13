@@ -37,7 +37,14 @@ written on the documents are read here by the code instead:
 
 The number, customer and date a document writes tell its duplicates (AF3): the
 same number, the same customer, date and amount, or the same text; AG1: the same net
-and gross too (a calculation issued again), unless the customers differ.
+and gross too, unless the customers differ. AI20 (the real 292 PDFs): a document
+repeats another only when it says the same: the same amounts, and one only adds to
+what the other says (a retailer's block, a "copy" stamp), compared on their words and
+identifiers, the amount labels, currencies, month names and plain numbers aside
+("BRUTTÓ LISTAÁR" or "NETTÓ LISTAÁR" is the same price list). Another colour or finish
+with the same amounts, the same content under a number of its own (a calculation issued
+again as a new one) and the same number with other amounts are documents of their own:
+counted, and listed as similar (similar()).
 
 Every document of the selection gets a row, the ones without a labelled amount
 and those without text too, so the count, the sums (also without the duplicates)
@@ -55,7 +62,7 @@ TABLE = "document_amounts"
 COLUMNS = ["document", "net", "vat", "gross", "currency", "check", "status", "quote"]
 # a row's further fields, after COLUMNS (AF3)
 EXTRA = ["number", "customer", "date", "gross_from", "number_key", "customer_key", "content",
-         "vat_from", "minimum"]
+         "vat_from", "minimum", "words"]
 READ, NO_AMOUNT, UNREADABLE = "read", "no_amount", "unreadable"
 CHECK_OK, CHECK_OFF = "ok", "mismatch"
 MIN_DOCUMENTS = 2           # a table only when this many documents write an amount
@@ -124,6 +131,10 @@ SAME_NUMBER, SAME_CUSTOMER, SAME_CONTENT = ("same_number", "same_customer_date_a
                                             "same_content")
 SAME_AMOUNTS = "same_amounts"
 FIRST, COPY = "first", "copy"
+# AI20: documents alike but not repeating one another (counted, listed as similar)
+SIMILAR = "similar"
+OTHER_CONTENT, OTHER_NUMBER, OTHER_AMOUNTS = ("other_content", "other_number",
+                                              "other_amounts")
 
 
 def _fold(text):
@@ -606,16 +617,52 @@ def _customer(value):
     return (text, key) if key else (None, None)
 
 
+_MONTH_WORDS = frozenset(_MONTHS + (
+    "jan", "febr", "marc", "apr", "maj", "jun", "jul", "aug", "szept", "okt", "nov", "dec",
+    "january", "february", "march", "april", "may", "june", "july", "august", "september",
+    "october", "december", "marz", "mai", "juni", "juli", "oktober", "dezember", "marts"))
+_TOKEN = re.compile(r"[a-z0-9]+(?:[/_\-][a-z0-9]+)*")
+_DATE_TOKEN = re.compile(r"\d{4}[/\-]\d{1,2}[/\-]\d{1,2}|\d{1,2}[/\-]\d{1,2}[/\-]\d{4}")
+MIN_ID_DIGITS = 3
+
+
+def _words(text):
+    """AI20: what a document says, apart from how it writes its amounts and dates: its
+    words (folded, two letters at least) without the amount labels ("BRUTTÓ LISTAÁR" or
+    "NETTÓ LISTAÁR" is the same price list), the currencies and the month names, and its
+    identifiers ("2021/16667/6", "BR-2021-0001", "NA150": letters or a separator with at
+    least MIN_ID_DIGITS digits, a date aside). Plain numbers (amounts, quantities, days,
+    phone numbers) are left out. A frozenset."""
+    out = set()
+    for token in _TOKEN.findall(_fold(_dashes(text))):
+        if token.isdigit():
+            continue
+        if any(c.isdigit() for c in token):
+            if sum(c.isdigit() for c in token) >= MIN_ID_DIGITS and \
+                    not _DATE_TOKEN.fullmatch(token):
+                out.add(token)
+            continue
+        if len(token) < 2 or token in _MONTH_WORDS or token in _CURRENCY_NAMES or \
+                _LABEL.fullmatch(token):
+            continue
+        out.add(token)
+    return frozenset(out)
+
+
+def _is_id(token):
+    return any(c.isdigit() for c in token)
+
+
 def identify(fields, text):
-    """{number, number_key, customer, customer_key, date, content}: what tells a document
-    apart from another (AF3: its duplicates)."""
+    """{number, number_key, customer, customer_key, date, content, words}: what tells a
+    document apart from another (AF3: its duplicates; AI20: words, what it says)."""
     number, number_key = _number_key(fields.get("number"))
     customer, customer_key = _customer(fields.get("customer"))
     content = hashlib.sha1(re.sub(r"\s+", " ", _fold(str(text or ""))).strip()
                            .encode("utf-8")).hexdigest()
     return {"number": number, "number_key": number_key, "customer": customer,
             "customer_key": customer_key, "date": _date(fields.get("date")),
-            "content": content}
+            "content": content, "words": _words(text)}
 
 
 def read(text):
@@ -795,7 +842,8 @@ def collect(files):
         found, fields = _read(text)
         ident = identify(fields, text)
         extra = [ident["number"], ident["customer"], ident["date"], None,
-                 ident["number_key"], ident["customer_key"], ident["content"], None, None]
+                 ident["number_key"], ident["customer_key"], ident["content"], None, None,
+                 ident["words"]]
         if found is None or (found["gross"] is None and found["net"] is None):
             rows.append([path, None, None, None, None, None, NO_AMOUNT, None] + extra)
             continue
@@ -818,9 +866,72 @@ def _field_of(row, name):
 
 
 def _same(row, other):
-    """Why `row` repeats `other` (SAME_*), else None. AG1: the same net and gross (to the
-    unit, of MIN_SAME_AMOUNT at least) repeat a document too, whatever its number and
-    date, unless the two name different customers: a calculation issued again."""
+    """Why `row` repeats `other` (SAME_*), else None. See _match()."""
+    found = _match(row, other)
+    return found[1] if found and found[0] == COPY else None
+
+
+def _alike(row, other):
+    """Why `row` is like `other` without repeating it (OTHER_*), else None (AI20)."""
+    found = _match(row, other)
+    return found[1] if found and found[0] == SIMILAR else None
+
+
+def _match(row, other):
+    """(COPY, SAME_*) when `row` repeats `other`, (SIMILAR, OTHER_*) when it only looks
+    like it, else None.
+
+    A candidate (AF3, AG1) has the same number, the same customer, date and amount, the
+    same text, or the same net and gross (to the unit, of MIN_SAME_AMOUNT at least,
+    unless the two name different customers). AI20: it repeats the other only when it
+    says the same: the same amounts, and one of them only adds to what the other says (a
+    retailer's block, a "copy" stamp; _words()). Else it is a document of its own, listed
+    as similar: the same number with other amounts, the same content under another
+    identifier of its own (a calculation issued again as a new one), or other content
+    with the same amounts (another colour or finish of the same offer)."""
+    basis = _candidate(row, other)
+    if basis is None:
+        return None
+    if basis == SAME_CONTENT:
+        return COPY, basis
+    if not _amounts_agree(row, other):
+        return SIMILAR, OTHER_AMOUNTS
+    relation = _relation(_field_of(row, "words"), _field_of(other, "words"))
+    if relation is None:
+        return COPY, basis
+    return (COPY, basis) if relation == "same" else (SIMILAR, relation)
+
+
+def _amounts_agree(row, other):
+    if row[6] != READ and other[6] != READ:
+        return True
+    if row[6] != READ or other[6] != READ or row[4] != other[4]:
+        return False
+    for i in (1, 3):
+        if (row[i] is None) != (other[i] is None) or \
+                (row[i] is not None and abs(row[i] - other[i]) > TOLERANCE):
+            return False
+    return True
+
+
+def _relation(words, other):
+    """"same" when one of two documents' words (_words()) only adds to the other's,
+    OTHER_NUMBER when they say the same but each writes an identifier of its own,
+    OTHER_CONTENT otherwise; None when a document's words are not known."""
+    if words is None or other is None:
+        return None
+    mine, theirs = words - other, other - words
+    if not mine or not theirs:
+        return "same"
+    ids = [{token for token in side if _is_id(token)} for side in (mine, theirs)]
+    said = [side - own for side, own in zip((mine, theirs), ids)]
+    if not all(said) and all(ids):
+        return OTHER_NUMBER
+    return OTHER_CONTENT
+
+
+def _candidate(row, other):
+    """Why `row` may repeat `other` (SAME_*), else None: see _match()."""
     number = _field_of(row, "number_key")
     if number and number == _field_of(other, "number_key"):
         return SAME_NUMBER
@@ -859,9 +970,26 @@ def _first_order(path):
 
 def duplicates(rows):
     """The documents that repeat another (AF3): the same number, the same customer, date
-    and amount, the same text, or (AG1) the same net and gross. [[(row index, basis)]],
-    one list a group; its first entry, the first document by path, has the basis FIRST."""
-    candidates = [i for i, row in enumerate(rows) if row[6] != UNREADABLE]
+    and amount, the same text, or (AG1) the same net and gross, and (AI20) saying the
+    same (_match()). [[(row index, basis)]], one list a group; its first entry, the first
+    document by path, has the basis FIRST."""
+    return _groups(rows, [i for i, row in enumerate(rows) if row[6] != UNREADABLE], _same,
+                   SAME_CONTENT)
+
+
+def similar(rows, groups=None):
+    """AI20: the documents that only look like another (_match(): another colour or
+    finish with the same amounts, a calculation issued again under a number of its own,
+    the same number with other amounts), each a document of its own; a duplicate
+    (`groups`, duplicates()'s) is left to its first. [[(row index, basis)]] as
+    duplicates()'s."""
+    groups = duplicates(rows) if groups is None else groups
+    copies = {i for group in groups for i, basis in group if basis != FIRST}
+    return _groups(rows, [i for i, row in enumerate(rows)
+                          if row[6] != UNREADABLE and i not in copies], _alike, OTHER_CONTENT)
+
+
+def _groups(rows, candidates, test, fallback):
     parent = {i: i for i in candidates}
 
     def root(i):
@@ -884,7 +1012,7 @@ def duplicates(rows):
             keys.append(("a", row[4], int(round(row[1]))))
         for key in keys:
             for j in buckets.get(key, []):
-                if _same(row, rows[j]):
+                if test(row, rows[j]):
                     parent[root(i)] = root(j)
             buckets.setdefault(key, []).append(i)
     groups = {}
@@ -897,8 +1025,8 @@ def duplicates(rows):
         members.sort(key=lambda i: _first_order(rows[i][0]) + (i,))
         group = [(members[0], FIRST)]
         for i in members[1:]:
-            basis = next((b for b in (_same(rows[i], rows[j]) for j in members if j != i)
-                          if b), SAME_CONTENT)
+            basis = next((b for b in (test(rows[i], rows[j]) for j in members if j != i)
+                          if b), fallback)
             group.append((i, basis))
         out.append(group)
     out.sort(key=lambda group: str(rows[group[0][0]][0]))
@@ -1015,6 +1143,16 @@ LABELS = {
     SAME_CONTENT: ("same text", "azonos szöveg", "samme tekst", "gleicher Text"),
     SAME_AMOUNTS: ("same net and gross", "azonos nettó és bruttó összeg",
                    "samme netto- og bruttobeløb", "gleicher Netto- und Bruttobetrag"),
+    "similar_list": ("Similar documents (not duplicates, counted)",
+                     "Hasonló dokumentumok (nem ismétlődések, beszámítva)",
+                     "Lignende dokumenter (ikke dubletter, medregnet)",
+                     "Ähnliche Dokumente (keine Duplikate, mitgezählt)"),
+    OTHER_CONTENT: ("same amounts, other content", "azonos összeg, eltérő tartalom",
+                    "samme beløb, andet indhold", "gleiche Beträge, anderer Inhalt"),
+    OTHER_NUMBER: ("same content, a number of its own", "azonos tartalom, saját számmal",
+                   "samme indhold, eget nummer", "gleicher Inhalt, eigene Nummer"),
+    OTHER_AMOUNTS: ("same number, other amounts", "azonos szám, eltérő összeg",
+                    "samme nummer, andre beløb", "gleiche Nummer, andere Beträge"),
     "no_duplicates": ("No document repeats another (compared on number, customer + date + "
                       "amount, net and gross, text)",
                       "Nincs ismétlődő dokumentum (összevetve: szám, ügyfél + dátum + összeg, "
@@ -1189,6 +1327,18 @@ def tables(rows, lang, duplicates_asked=False):
         out.append(_table(label("duplicate_list", lang), keys,
                           [label(key, lang) for key in keys], listed,
                           "document_duplicates"))
+    alike = similar(rows, groups)
+    if alike:
+        listed = []
+        for number, group in enumerate(alike, 1):
+            for i, basis in group:
+                row = rows[i]
+                listed.append([number, row[0], worded(basis) if basis != FIRST else None,
+                               _field_of(row, "number"), _field_of(row, "customer"),
+                               _field_of(row, "date"), row[1], row[3]])
+        keys = ["group", "document", "basis", "number", "customer", "date", "net", "gross"]
+        out.append(_table(label("similar_list", lang), keys,
+                          [label(key, lang) for key in keys], listed, "document_similar"))
     missing = [[row[0], worded(row[6])] for row in rows if row[6] != READ]
     if missing:
         out.append(_table(label("missing_list", lang), ["document", "reason"],
