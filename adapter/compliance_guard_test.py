@@ -1770,5 +1770,120 @@ class Computed59Test(unittest.TestCase):
                          [("K09", "off_subject")])
 
 
+class StatesFollowDeviations63Test(unittest.TestCase):
+    """50/9 (AI10, UC20 .63/.64): the table of states follows the list of deviations: K11
+    "ELTÉR" beside its own source "100 db-ig 6 hét", K13 "KÉSZ" while the list holds it,
+    K14 without a state."""
+
+    @staticmethod
+    def final(tables, found):
+        out = {table["name"]: [list(row) for row in table["rows"]] for table in tables}
+        for change in found["changes"]:
+            table = next(table for table in tables if table["name"] == change["table"])
+            out[change["table"]][change["row"]][table["columns"].index(change["column"])] = \
+                change["new"]
+        for addition in found["additions"]:
+            out[addition["table"]].append(addition["row"])
+        return {name: {row[0]: row for row in rows} for name, rows in out.items()}
+
+    def test_the_checklist_holding_the_states_follows_the_list_of_deviations(self):
+        checklist = {"name": "Beadási ellenőrzőlista",
+                     "columns": ["kerdes_azon", "kerdes", "forras", "allapot", "megjegyzes"],
+                     "labels": {"kerdes": "Kérdés", "forras": "Forrás", "allapot": "Állapot",
+                                "megjegyzes": "Megjegyzés"},
+                     "rows": rows(
+                         ("K09", "Jótállás legalább 24 hónap", "AS-05: jótállás 24 hónap",
+                          "KÉSZ", ""),
+                         ("K11", "85 db szállítása 8 héten belül",
+                          "AS-05: szállítási határidő 100 db-ig 6 hét", "ELTÉR",
+                          "a standard eltér"),
+                         ("K12", "Hibaelhárítás a bejelentéstől számított 24 órán belül",
+                          "AS-05: hibaelhárítás 48 órán belül", "ELTÉR", ""),
+                         ("K13", "Nettó egységár mérettartományonként (HUF)",
+                          "AS-05: ár csak jóváhagyott árkalkulációból", "KÉSZ", ""),
+                         ("K14", "Helyszíni kezelői oktatás", "AS-05: 1 alkalom, 4 óra", "",
+                          ""))}
+        deviations = {"name": "Eltéréslista",
+                      "columns": ["kerdes_azon", "kerdes", "elteres"], "labels": {},
+                      "rows": rows(("K12", "Hibaelhárítás 24 órán belül", "48 óra a standard"),
+                                   ("K13", "Nettó egységár", "nincs jóváhagyott árkalkuláció"))}
+        tables = [checklist, deviations]
+        found = guard.cross_check(tables, texts=[], lang="Hungarian")
+        states = self.final(tables, found)["Beadási ellenőrzőlista"]
+        self.assertEqual({code: row[3] for code, row in states.items()},
+                         {"K09": "KÉSZ", "K11": "KÉSZ", "K12": "ELTÉR", "K13": "ELTÉR",
+                          "K14": states["K14"][3]})
+        self.assertIn("a rendszer számolta", states["K11"][4])
+        self.assertIn("Eltéréslista", states["K13"][4])
+        self.assertIsNotNone(guard._state(states["K14"][3], False))
+        self.assertEqual([item["code"] for item in found["additions"]
+                          if item["table"] == "Eltéréslista"], [])
+
+    def test_a_met_item_the_list_holds_is_open_in_the_matrix_and_the_checklist(self):
+        matrix = {"name": "Válaszmátrix", "columns": COLUMNS, "labels": LABELS,
+                  "rows": rows(("K09", "Jótállás legalább 24 hónap", "24 hónap jótállás",
+                                "Teljesül"),
+                               ("K13", "Nettó egységár mérettartományonként (HUF)",
+                                "Nettó egységár mérettartományonként a kalkuláció szerint",
+                                "Teljesül"))}
+        checklist = {"name": "Beadási ellenőrzőlista",
+                     "columns": ["azonosito", "allapot"], "labels": {"allapot": "Állapot"},
+                     "rows": rows(("K09", "kész"), ("K13", "kész"))}
+        deviations = {"name": "Eltéréslista", "columns": ["azonosito", "elteres"],
+                      "labels": {},
+                      "rows": rows(("K13", "nincs jóváhagyott árkalkuláció"))}
+        tables = [matrix, checklist, deviations]
+        found = guard.cross_check(tables, texts=[], lang="Hungarian")
+        final = self.final(tables, found)
+        self.assertEqual(final["Válaszmátrix"]["K13"][3], "Eltérés")
+        self.assertEqual(final["Beadási ellenőrzőlista"]["K13"][1], "Eltérés")
+        self.assertEqual(final["Beadási ellenőrzőlista"]["K09"][1], "kész")
+        self.assertEqual(found["contradicted"], [])
+
+    def test_a_short_deviation_word_is_an_open_state(self):
+        self.assertEqual((guard._state("ELTÉR", False), guard._kind("ELTÉR")),
+                         ("open", "deviation"))
+        self.assertEqual(guard._state("nem tér el", False), "met")
+        self.assertEqual(guard._state("szintén teljesül", False), "met")
+
+    def test_a_value_of_the_row_keeps_the_requirement_and_every_row_holds_a_state(self):
+        # UC20 50/9 run 3: the plan's "meglevo_ertek" holds the standard; K11 "eltérés" in
+        # the plan and the checklist, K14 "nem kötelező" (no state); K12 restates it
+        plan = {"name": "Vállalás-tervezet",
+                "columns": ["kerdes_azon", "kerdes", "allapot", "meglevo_ertek",
+                            "kert_ertek", "elteres_leiras"],
+                "labels": {"allapot": "Állapot", "kerdes": "Kérdés"},
+                "rows": rows(
+                    ("K09", "Jótállás legalább 24 hónap", "szintén teljesül",
+                     "Standard vállalás: 24 hónap", "24 hónap", None),
+                    ("K11", "85 db szállítása 8 héten belül", "eltérés",
+                     "Standard vállalás: 100 db-ig 6 hét", "85 db, 8 hét",
+                     "A standard 100 db-ig 6 hét"),
+                    ("K12", "Hibaelhárítás a bejelentéstől számított 24 órán belül",
+                     "eltérés", "Hibaelhárítás 24 órán belül", "24 óra", None),
+                    ("K14", "Helyszíni kezelői oktatás", "nem kötelező",
+                     "Standard vállalás: 1 alkalom, 4 óra", "", None))}
+        checklist = {"name": "Beadási ellenőrzőlista",
+                     "columns": ["kerdes_azon", "allapot", "teendo"],
+                     "labels": {"allapot": "Állapot", "teendo": "Teendő"},
+                     "rows": rows(("K09", "szintén teljesül", "Nincs teendő"),
+                                  ("K11", "eltérés", "A standard 100 db-ig 6 hét"),
+                                  ("K12", "eltérés", "SLA"),
+                                  ("K14", "nem kötelező", None))}
+        deviations = {"name": "Eltéréslista", "columns": ["kerdes_azon", "elteres"],
+                      "labels": {}, "rows": rows(("K12", "48 óra a standard"))}
+        tables = [plan, checklist, deviations]
+        found = guard.cross_check(tables, texts=[], lang="Hungarian")
+        final = self.final(tables, found)
+        for name, position in (("Vállalás-tervezet", 2), ("Beadási ellenőrzőlista", 1)):
+            states = {code: row[position] for code, row in final[name].items()}
+            self.assertEqual(states["K11"], "szintén teljesül", name)
+            self.assertEqual(states["K12"], "eltérés", name)
+            self.assertIsNotNone(guard._state(states["K14"], False), name)
+            self.assertIn("nem kötelező", states["K14"])
+        self.assertIn("a rendszer számolta", final["Beadási ellenőrzőlista"]["K11"][2])
+        self.assertEqual([item["code"] for item in found["additions"]], [])
+
+
 if __name__ == "__main__":
     unittest.main()
