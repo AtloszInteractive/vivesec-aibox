@@ -5295,16 +5295,25 @@ silently (`office_batch.py`):
   is none. A document without a currency counts in the single one the
   others write. The documents' number, customer and date are read too, and a
   document is a duplicate of another (AF3) with the same number, the same
-  customer, date and amount, the same text, or (AG1: a calculation issued again
-  under a new number or date) the same net and gross, at least 1000, unless the
-  two name different customers; a file named as a copy ("x (1).pdf") is the
+  customer, date and amount, the same text, or (AG1) the same net and gross, at
+  least 1000, unless the two name different customers; AI20 (the real 292 PDFs:
+  colour variants of an offer with the same amounts were counted as duplicates):
+  only when it also says the same, the same amounts and one only adding to what the
+  other says (a retailer's block, a "copy" stamp), compared on their words and
+  identifiers, the amount labels ("BRUTTÓ/NETTÓ LISTAÁR"), currencies, month names
+  and plain numbers aside. Another colour or finish with the same amounts, the same
+  content under a number of its own (a calculation issued again as a new one) and the
+  same number with other amounts are documents of their own: counted, and listed in
+  `document_similar` ("Similar documents (not duplicates, counted)"). A file named as
+  a copy ("x (1).pdf") is the
   duplicate, not its original. When at least two documents and half of
   those with text write one, the merged result starts with the tables computed
   by the code: the count and totals per currency (also how many grosses were
   computed, the duplicates, and the totals without them), every document's
   amounts with the line they stand on, the duplicate documents
   (`document_duplicates`, when there are some, and whenever the request asks
-  about repeated documents: then a row says when none repeats another), and the
+  about repeated documents: then a row says when none repeats another), the similar
+  ones (`document_similar`, when there are some), and the
   files without a text or a labelled amount. A run
   whose batches all stopped (a model call past its time-out) is then `partial`
   with these tables instead of `failed` without any. Beside them, the tables of a

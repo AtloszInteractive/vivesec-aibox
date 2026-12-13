@@ -298,7 +298,7 @@ def calculation(number, customer, date, net, gross):
 
 
 class DuplicatesTest(unittest.TestCase):
-    def test_a_copy_and_a_reissue_are_duplicates_and_left_out_of_the_unique_totals(self):
+    def test_a_copy_is_a_duplicate_a_reissue_under_a_number_of_its_own_is_similar(self):
         found = doc_amounts.collect([
             ("a/k1 (1).pdf", calculation("BR\u00ad2021\u00ad0001", "Kiss Kft.", "2021.05.01.",
                                          "1 000", "1 270") + "\nmásolat", None),
@@ -311,29 +311,66 @@ class DuplicatesTest(unittest.TestCase):
             ("a/k3.pdf", calculation("BR-2021-0003", "Nagy Bt.", "2021.06.01.", "3 000",
                                      "3 810"), None),
         ])
-        summary, _, listed = doc_amounts.tables(found["rows"], "hu")
-        self.assertEqual(summary["rows"], [["HUF", 5, 5, 0, 0, 9000, 2430, 11430, 0, 0, 0, 2,
-                                            6000, 7620]])
+        summary, _, listed, alike = doc_amounts.tables(found["rows"], "hu")
+        self.assertEqual(summary["rows"], [["HUF", 5, 5, 0, 0, 9000, 2430, 11430, 0, 0, 0, 1,
+                                            8000, 10160]])
         self.assertEqual(listed["step"], "document_duplicates")
         self.assertEqual([(row[0], row[1], row[2], row[8]) for row in listed["rows"]], [
             (1, "a/k1.pdf", None, "első"),
-            (1, "a/k1 (1).pdf", "azonos szám", "ismétlődés"),
-            (2, "a/k2.pdf", None, "első"),
-            (2, "a/k9.pdf", "azonos ügyfél, dátum és összeg", "ismétlődés")])
+            (1, "a/k1 (1).pdf", "azonos szám", "ismétlődés")])
+        self.assertEqual(alike["step"], "document_similar")
+        self.assertEqual(alike["name"], "Hasonló dokumentumok (nem ismétlődések, beszámítva)")
+        self.assertEqual([(row[0], row[1], row[2]) for row in alike["rows"]], [
+            (1, "a/k2.pdf", None), (1, "a/k9.pdf", "azonos tartalom, saját számmal")])
 
     def test_a_calculation_issued_again_on_another_day_repeats_it(self):
         found = doc_amounts.collect([
-            ("a/k1.pdf", calculation("BR-1", "Kiss Kft.", "2021.05.01.", "1 000 000",
+            ("a/k1.pdf", calculation("BR-2021-0001", "Kiss Kft.", "2021.05.01.", "1 000 000",
                                      "1 270 000"), None),
-            ("a/k7.pdf", calculation("BR-7", "Kiss Kft.", "2021.05.03.", "1 000 000",
+            ("a/k7.pdf", calculation("BR-2021-0001", "Kiss Kft.", "2021.05.03.", "1 000 000",
                                      "1 270 000"), None),
             # the same amounts for another customer are another calculation
-            ("a/k8.pdf", calculation("BR-8", "Nagy Bt.", "2021.05.03.", "1 000 000",
+            ("a/k8.pdf", calculation("BR-2021-0008", "Nagy Bt.", "2021.05.03.", "1 000 000",
                                      "1 270 000"), None)])
         summary, _, listed = doc_amounts.tables(found["rows"], "hu")
         self.assertEqual([(row[1], row[2]) for row in listed["rows"]],
-                         [("a/k1.pdf", None), ("a/k7.pdf", "azonos nettó és bruttó összeg")])
+                         [("a/k1.pdf", None), ("a/k7.pdf", "azonos szám")])
         self.assertEqual(summary["rows"][0][-3:], [1, 2000000, 2540000])
+
+    def offer(self, colour, prices="BRUTTÓ LISTAÁR", day="május 3.", extra=()):
+        return "\n".join(["Előzetes árkalkuláció", "2021/4711/2", "2021. %s" % day,
+                          "Fém ereszcsatorna %s" % colour, prices,
+                          "Fém ereszcsatorna NA150 4m %s" % colour.lower(),
+                          "Fém lefolyócső NA100 3m %s" % colour.lower(), "3 db",
+                          "Nettó összesen", "Fizetendő (bruttó)", "100 000 Ft", "127 000 Ft"]
+                         + list(extra))
+
+    def test_saying_the_same_is_a_duplicate_another_colour_with_the_same_amounts_is_not(self):
+        found = doc_amounts.collect([
+            ("a/antracit.pdf", self.offer("Antracit"), None),
+            # issued again a week later, the prices listed net, with a retailer's block
+            ("a/antracit_0510.pdf", self.offer("Antracit", "NETTÓ LISTAÁR", "május 10.",
+                                               ["KERESKEDŐ", "Tető Kft.", "06 1 234 5678"]),
+             None),
+            # another colour of the same offer, by chance the same amounts
+            ("a/voros.pdf", self.offer("Vörös"), None)])
+        summary, _, listed, alike = doc_amounts.tables(found["rows"], "en")
+        self.assertEqual([(row[1], row[2]) for row in listed["rows"]],
+                         [("a/antracit.pdf", None),
+                          ("a/antracit_0510.pdf", "same net and gross")])
+        self.assertEqual([(row[1], row[2]) for row in alike["rows"]],
+                         [("a/antracit.pdf", None),
+                          ("a/voros.pdf", "same amounts, other content")])
+        self.assertEqual(summary["rows"][0][-3:], [1, 200000, 254000])
+
+    def test_a_document_saying_more_than_another_on_both_sides_is_not_its_duplicate(self):
+        found = doc_amounts.collect([
+            ("a/1.pdf", self.offer("Antracit", extra=["Szállítással"]), None),
+            ("a/2.pdf", self.offer("Antracit", extra=["Helyszíni átvétellel"]), None)])
+        tables = doc_amounts.tables(found["rows"], "en")
+        self.assertEqual(tables[0]["rows"][0][-3:], [0, 200000, 254000])
+        self.assertEqual([t["step"] for t in tables],
+                         ["document_amount_totals", "document_amounts", "document_similar"])
 
     def test_documents_without_a_number_are_compared_on_their_amounts(self):
         found = doc_amounts.collect([("a/%d.pdf" % i, "Nettó összesen: %d Ft" % (i * 1000), None)
@@ -362,20 +399,21 @@ class TablesTest(unittest.TestCase):
         found = self.found()
         self.assertEqual((found["documents"], found["amounts"]), (4, 2))
         self.assertTrue(doc_amounts.worth(found))
-        summary, detail, listed, missing = doc_amounts.tables(found["rows"], "hu")
+        summary, detail, alike, missing = doc_amounts.tables(found["rows"], "hu")
         self.assertEqual(summary["name"], "A dokumentumok darabszáma és összegei")
         self.assertEqual(summary["columns"][1], "Dokumentumok")
-        # the two quotes share their number: the second is a duplicate
+        # AI20: the two quotes share their number, not their gross: each is counted
         self.assertEqual(summary["rows"], [["HUF", 4, 2, 1, 1, 10916296, 2947400,
-                                            13863706, 1, 0, 0, 1, 5458148, 6931848]])
+                                            13863706, 1, 0, 0, 0, 10916296, 13863706]])
         self.assertEqual([row[0] for row in detail["rows"]],
                          ["a/1.pdf", "a/2.pdf", "a/3.pdf", "a/4.pdf"])
         self.assertEqual(detail["rows"][0][1:4], ["AJ/2021/0007", None, None])
         # 44/2 measurement: a value's label shadowed the column's ("a dokumentum bruttó sora")
-        self.assertEqual([detail["columns"][0], listed["columns"][1], missing["columns"][0]],
+        self.assertEqual([detail["columns"][0], alike["columns"][1], missing["columns"][0]],
                          ["Dokumentum"] * 3)
         self.assertEqual(detail["rows"][0][7], "a dokumentum bruttó sora")
-        self.assertEqual([row[1] for row in listed["rows"]], ["a/1.pdf", "a/2.pdf"])
+        self.assertEqual([(row[1], row[2]) for row in alike["rows"]],
+                         [("a/1.pdf", None), ("a/2.pdf", "azonos szám, eltérő összeg")])
         self.assertEqual(missing["name"], "Nem feldolgozható fájlok")
         self.assertEqual(missing["rows"], [["a/3.pdf", "nincs szöveg (szkennelt?)"],
                                            ["a/4.pdf", "nincs címkézett összeg"]])
