@@ -346,6 +346,45 @@ class DescribeTest(unittest.TestCase):
         report = tr.describe(result, model)
         self.assertEqual(report["tables"][1]["columns"], ["Line", "Darab szám"])
 
+    def _construction_result(self):
+        result = fake_result(tables=[{
+            "name": "Pótmunka", "origin": "plan", "step": "m",
+            "columns": ["subject/name/value/unit", "waterproofing_quantity", "Tétel"],
+            "keys": ["a", "b", "c"], "sourced": [False, False, True], "formats": None,
+            "rows": [["A", 1, "x"]]}])
+        result["controls"] = []
+        return result
+
+    def test_a_technical_column_name_gets_a_header_in_the_task_language(self):
+        # 52/5 (AJ5): the editor gives the technical names back as they were, twice
+        result = self._construction_result()
+        items, _ = tr._translatables(tr._base(result, "hu"))
+        same = editor(translations={items.ids["subject/name/value/unit"]: "subject/name/value/unit",
+                                    items.ids["waterproofing_quantity"]: "waterproofing_quantity"})
+        relabel = json.dumps({"labels": {"c1": "Tárgy, név, érték, egység",
+                                         "c2": "Vízszigetelés mennyisége"}}, ensure_ascii=False)
+        model = agent_test.ScriptedModel(same, same, relabel)
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "off"}):
+            report = tr.describe(result, model)
+        self.assertEqual(report["tables"][0]["columns"],
+                         ["Tárgy, név, érték, egység", "Vízszigetelés mennyisége", "Tétel"])
+
+    def test_a_technical_column_name_without_an_answer_reads_as_words(self):
+        result = self._construction_result()
+        items, _ = tr._translatables(tr._base(result, "hu"))
+        same = editor(translations={items.ids["waterproofing_quantity"]: "waterproofing_quantity"})
+        bad = json.dumps({"labels": {"c1": "tárgy_név", "c2": "unit_price"}})
+        model = agent_test.ScriptedModel(same, same, bad)
+        with patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "off"}):
+            report = tr.describe(result, model)
+        columns = report["tables"][0]["columns"]
+        self.assertEqual(columns[0], "Subject name value unit")
+        self.assertFalse(any(tr.technical_label(label) for label in columns))
+        report = tr.describe(self._construction_result(), None, lang="hu")
+        self.assertEqual(report["tables"][0]["columns"][1], "Waterproofing quantity")
+        self.assertEqual(tr.describe(self._construction_result(), None, lang="en")
+                         ["tables"][0]["columns"][0], "Subject name value unit")
+
     def test_a_reply_without_translations_gets_them_asked_for_in_the_correction(self):
         items, _ = tr._translatables(tr._base(fake_result(), "hu"))
         code = items.ids["over limit"]
