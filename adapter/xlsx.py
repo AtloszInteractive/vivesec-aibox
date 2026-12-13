@@ -341,15 +341,17 @@ def _drawing_xml(logo, row):
         _XDR, _DRAWING_A, row - 1, cx, cy, _NS_R, cx, cy)
 
 
-def with_band(sheet, title, logo=None):
+def with_band(sheet, title, logo=None, slogan=""):
     """A copy of a table `sheet` with a band above its header: a row for the logo (when
-    given), the title and an empty row; `header_row` then names the header. For a sheet
-    without row styles, heights or merges of its own (they would not move)."""
-    band = ([[]] if logo is not None else []) + [[title], []]
+    given), the title, the `slogan` (when given) and an empty row; `header_row` then names
+    the header. For a sheet without row styles, heights or merges of its own (they would
+    not move)."""
+    title_row = 2 if logo is not None else 1
+    band = ([[]] if logo is not None else []) + [[title]] + ([[slogan]] if slogan else []) + [[]]
     out = dict(sheet, rows=band + [list(r) for r in sheet.get("rows") or []],
                header_row=len(band) + 1, look=True,
-               row_styles={len(band) - 1: "title"},
-               heights={len(band) - 1: 30})
+               row_styles={title_row: "title"},
+               heights={title_row: 30})
     if logo is not None:
         out["heights"][1] = LOGO_ROW_HEIGHT
         out["logo"] = True

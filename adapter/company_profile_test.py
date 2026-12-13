@@ -1,6 +1,7 @@
 """E12 company profile: the facts and their states, history and restore, the
 background the model gets up to the caller's clearance, proposals read from
 documents (the model is mocked), and the administration endpoints."""
+import io
 import json
 import os
 import tempfile
@@ -8,14 +9,17 @@ import threading
 import time
 import types
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import company_extract
 import company_profile as cp
+import docgen
 import integration
 import llm
 import orchestrator
 import templates
+from docgen_test import _standard_fonts
 from store_http_test import ROOM, StandaloneHttpCase
 
 TODAY = "2026-11-18"
@@ -225,6 +229,49 @@ class ModelPromptTest(unittest.TestCase):
             raise OSError("unreadable")
         with patch.object(llm, "ORGANISATION", broken), patch("sys.stderr"):
             self.assertEqual(llm.organisation_block(), "")
+
+
+class SloganTest(unittest.TestCase):
+    FACTS = [fact(group="intro", field="slogan", label="hu", value="Biztonságban az adat.",
+                  state="effective"),
+             fact(group="intro", field="slogan", label="de", value="Daten sicher.",
+                  state="effective", classification="internal"),
+             fact(group="style", field="primary_language", value="hu", state="effective")]
+
+    def test_the_slogan_is_the_one_of_the_output_language_or_none(self):
+        self.assertEqual(cp.slogan(self.FACTS, "hu", today=TODAY), "Biztonságban az adat.")
+        self.assertEqual(cp.slogan(self.FACTS, "en", today=TODAY), "")
+        self.assertEqual(cp.slogan(self.FACTS, "da", today=TODAY), "")
+        self.assertEqual(cp.slogan(self.FACTS, "de", today=TODAY), "")
+        self.assertEqual(cp.slogan(self.FACTS, "de", clearance=1, today=TODAY), "Daten sicher.")
+
+    def test_a_slogan_without_a_language_belongs_to_the_profiles_own_language(self):
+        old = [fact(group="intro", field="slogan", value="Régi szlogen", state="effective"),
+               fact(group="style", field="primary_language", value="Hungarian",
+                    state="effective")]
+        self.assertEqual(cp.slogan(old, "hu", today=TODAY), "Régi szlogen")
+        self.assertEqual(cp.slogan(old, "en", today=TODAY), "")
+        self.assertEqual(cp.slogan(old[:1], "hu", today=TODAY), "")
+
+    def test_the_label_is_a_known_language(self):
+        raw = {"group": "intro", "field": "slogan", "value": "x", "label": "DA"}
+        self.assertEqual(cp.clean_fact(raw)["label"], "da")
+        with self.assertRaises(cp.ProfileInvalid):
+            cp.clean_fact(dict(raw, label="fr"))
+
+    def test_the_header_of_a_file_carries_the_slogan_of_its_language(self):
+        slogan = cp.slogan(self.FACTS, "hu", today=TODAY)
+        header = zipfile.ZipFile(io.BytesIO(
+            docgen.render("# T\n\nbody", "docx", lang="hu", slogan=slogan)[0])).read(
+            "word/header1.xml").decode()
+        self.assertIn("Biztonságban az adat.", header)
+        self.assertNotIn("word/header1.xml", zipfile.ZipFile(io.BytesIO(
+            docgen.render("# T\n\nbody", "docx", lang="en", slogan="")[0])).namelist())
+        with _standard_fonts():
+            shown = docgen.render("# T\n\nbody", "pdf", lang="en", slogan="Data secure.")[0]
+            plain = docgen.render("# T\n\nbody", "pdf", lang="en", slogan="")[0]
+        self.assertIn(b"(Data secure.)", shown)
+        self.assertNotIn(b"Data secure", plain)
 
 
 class ProposalTest(unittest.TestCase):

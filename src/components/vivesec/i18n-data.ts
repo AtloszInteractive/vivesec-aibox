@@ -6049,6 +6049,13 @@ const M: Record<string, Tri> = {
   "Value proposition": ["Értékajánlat", "Værditilbud", "Wertversprechen"],
   "Short description": ["Rövid leírás", "Kort beskrivelse", "Kurzbeschreibung"],
   "Long description": ["Részletes leírás", "Lang beskrivelse", "Ausführliche Beschreibung"],
+  Slogan: ["Szlogen", "Slogan", "Slogan"],
+  "Language of the slogan": ["A szlogen nyelve", "Sloganets sprog", "Sprache des Slogans"],
+  "The slogan appears in the header of files written in this language. A file in a language without a slogan has none.": [
+    "A szlogen az ezen a nyelven írt fájlok fejlécében jelenik meg. Az a nyelv, amelyhez nincs szlogen megadva, szlogen nélkül marad.",
+    "Sloganet vises i overskriften på filer skrevet på dette sprog. En fil på et sprog uden slogan har ikke noget.",
+    "Der Slogan erscheint in der Kopfzeile von Dateien in dieser Sprache. Eine Datei in einer Sprache ohne Slogan hat keinen.",
+  ],
   "Organisational unit": ["Szervezeti egység", "Organisatorisk enhed", "Organisationseinheit"],
   Role: ["Szerepkör", "Rolle", "Rolle"],
   Policies: ["Szabályzatok", "Politikker", "Richtlinien"],

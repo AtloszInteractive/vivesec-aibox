@@ -122,18 +122,20 @@ def _field(code):
             '<w:szCs w:val="16"/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>') % (code, GREY)
 
 
-def header_xml(text, logo_rid=None, logo=None):
+def header_xml(text, logo_rid=None, logo=None, slogan=""):
     """The page header: the title on the right; the organisation's logo (the
-    built-in frame only) on the left when `logo` is given."""
-    if logo is None:
+    built-in frame only) on the left when `logo` is given, and its `slogan`
+    after it."""
+    left = (company_logo.docx_run(logo, logo_rid) if logo is not None else "") + \
+        (_run("  " + slogan if logo is not None else slogan) if slogan else "")
+    if not left:
         return (_XML_HEAD + '<w:hdr xmlns:w="%s" xmlns:r="%s"><w:p><w:pPr><w:pBdr><w:bottom '
                 'w:val="single" w:sz="4" w:space="4" w:color="BFBFBF"/></w:pBdr><w:spacing '
                 'w:after="0"/><w:jc w:val="right"/></w:pPr>%s</w:p></w:hdr>') % (W, R, _run(text))
     return (_XML_HEAD + '<w:hdr xmlns:w="%s" xmlns:r="%s"><w:p><w:pPr><w:pBdr><w:bottom '
             'w:val="single" w:sz="4" w:space="4" w:color="BFBFBF"/></w:pBdr><w:spacing '
             'w:after="0"/></w:pPr>%s<w:r><w:ptab w:relativeTo="margin" w:alignment="right" '
-            'w:leader="none"/></w:r>%s</w:p></w:hdr>') % (
-        W, R, company_logo.docx_run(logo, logo_rid), _run(text))
+            'w:leader="none"/></w:r>%s</w:p></w:hdr>') % (W, R, left, _run(text))
 
 
 def footer_xml(left, page_words):
@@ -151,9 +153,9 @@ def footer_xml(left, page_words):
             'w:leader="none"/></w:r>%s</w:p></w:ftr>') % (W, R, _run(left), "".join(runs))
 
 
-def dress(frame, header_text, footer_left, page_words, logo=None):
+def dress(frame, header_text, footer_left, page_words, logo=None, slogan=""):
     """A copy of `frame` with the report's header and footer where it has none;
-    `logo` (a company_logo.Logo) goes in that header."""
+    `logo` (a company_logo.Logo) and the `slogan` go in that header."""
     dressed = copy.copy(frame)
     dressed.parts = dict(frame.parts)
     dressed.part_rels = dict(frame.part_rels)
@@ -163,8 +165,8 @@ def dress(frame, header_text, footer_left, page_words, logo=None):
     dressed.page = dict(frame.page)
     kinds = {kind for kind, _, _ in frame.refs}
     if "header" in kinds:
-        logo = None
-    for kind, xml in (("header", header_xml(header_text, "rIdLogo1", logo)),
+        logo, slogan = None, ""
+    for kind, xml in (("header", header_xml(header_text, "rIdLogo1", logo, slogan)),
                       ("footer", footer_xml(footer_left, page_words))):
         if kind in kinds:
             continue

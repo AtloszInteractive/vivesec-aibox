@@ -1253,6 +1253,17 @@ def _company_logo():
         return None
 
 
+def _company_slogan(lang):
+    """The company profile's slogan in `lang` for the header of a written file, or "":
+    none in that language, none shown. Public facts only, like the logo. A profile that
+    cannot be read never stops a file from being written."""
+    try:
+        return company_profile.slogan(COMPANY.facts(), lang)
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write("[adapter] company slogan not used: %s\n" % e)
+        return ""
+
+
 def _take_over_card():
     """The organisation card of the first step becomes profile facts, once."""
     try:
@@ -6128,7 +6139,8 @@ def _matrix_save(user, drive, job_id, request, payload, record, req_scope):
                                  lang=docgen.normalize_lang(lang), answer=True,
                                  master=_schedule_master(req_scope, access) if fmt == "pptx"
                                  else None,
-                                 logo=_company_logo(), sources=_answer_sources(payload))
+                                 logo=_company_logo(), sources=_answer_sources(payload),
+                                 slogan=_company_slogan(docgen.normalize_lang(lang)))
     name = _case_file_name(office_task.result_name(title, fmt, offset=_box_offset(now)), bound)
     name = _schedule_file_name(record, name, now, bound, title)
     digest = hashlib.sha256(content).hexdigest()
@@ -6880,7 +6892,7 @@ def _task_content(job, output, fmt, offset, current, access, box_user, master, n
     return office_task.render(report, fmt,
                               TEMPLATES.docx_frame() if fmt in ("docx", "xlsx") else None,
                               offset=offset, master=master() if fmt == "pptx" else None,
-                              logo=_company_logo())
+                              logo=_company_logo(), slogan=_company_slogan(report.get("lang")))
 
 
 def _deck_pictures(content):
@@ -8739,6 +8751,8 @@ class Handler(BaseHTTPRequestHandler):
                                          if docgen.normalize_format(requested) == "pptx"
                                          else None,
                                          logo=_company_logo(),
+                                         slogan=_company_slogan(docgen.normalize_lang(
+                                             payload.get("lang"))),
                                          sources=docgen.clean_sources(payload.get("sources")))
             name = docgen.with_extension(name, fmt)
         else:
@@ -11270,7 +11284,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         content, fmt = docgen.render(text, fmt, title=title, frame=TEMPLATES.docx_frame(),
                                      lang=docgen.normalize_lang(payload.get("lang")),
-                                     logo=_company_logo())
+                                     logo=_company_logo(),
+                                     slogan=_company_slogan(docgen.normalize_lang(
+                                         payload.get("lang"))))
         safe = re.sub(r"[^\w\- ]+", "", title, flags=re.UNICODE).strip().replace(" ", "_")
         sys.stderr.write("[adapter] graph: dossier (%s) by %s\n" % (fmt, user))
         self._send(200, {"ok": True, "name": docgen.with_extension(safe or "dossier", fmt),

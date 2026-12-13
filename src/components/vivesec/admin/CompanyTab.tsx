@@ -230,6 +230,14 @@ function FactRow({
 
 type EditTarget = { fact: FactInput; current: CompanyFact | null };
 
+// The slogan is kept per language; these names are the languages' own.
+const SLOGAN_LANGUAGES = [
+  { value: "en", label: "English" },
+  { value: "hu", label: "Magyar" },
+  { value: "da", label: "Dansk" },
+  { value: "de", label: "Deutsch" },
+];
+
 function FactDialog({
   target,
   state,
@@ -250,6 +258,7 @@ function FactDialog({
   const ready =
     fact.value.trim() !== "" &&
     (!field?.named || fact.label.trim() !== "") &&
+    (field?.id !== "slogan" || fact.label !== "") &&
     (!fact.valid_from || !fact.valid_to || fact.valid_from <= fact.valid_to);
 
   async function save() {
@@ -285,10 +294,25 @@ function FactDialog({
           label={tm("Field")}
           value={fact.field}
           options={group.fields.map((f) => ({ value: f.id, label: tm(f.label) }))}
-          onChange={(value) => set({ field: value })}
+          onChange={(value) => set({ field: value, label: value === "slogan" ? "en" : fact.label })}
         />
       )}
-      {field?.repeatable && (
+      {field?.repeatable && field.id === "slogan" && (
+        <>
+          <SelectField
+            label={tm("Language of the slogan")}
+            value={fact.label}
+            options={SLOGAN_LANGUAGES}
+            onChange={(value) => set({ label: value })}
+          />
+          <p className="-mt-2 text-[11px] text-ink/45">
+            {tm(
+              "The slogan appears in the header of files written in this language. A file in a language without a slogan has none.",
+            )}
+          </p>
+        </>
+      )}
+      {field?.repeatable && field.id !== "slogan" && (
         <TextField
           label={field.named ? tm("Name") : tm("Name (optional)")}
           hint={tm("For example the name of the unit, the role, the policy or the term.")}
