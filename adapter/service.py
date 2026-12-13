@@ -146,6 +146,10 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
                                               under way and the last one; the caller's instance jobs)
     POST /api/v1/ui/admin/power/request       {action: poweroff|reboot, mode: wait|now}, while
                                               draining {action: cancel|now}  (202; the host acts)
+    GET|POST /api/v1/ui/admin/timezone        (AI26 box_timezone.py: the machine's zone, whether an
+                                              administrator confirmed it, the zones the host accepts)
+    POST /api/v1/ui/admin/timezone/set        {zone}  (confirm or change it; 202, the host recreates
+                                              every instance's containers when it changes)
     POST /api/v1/ui/profile/get               (F1 user_profile.py: the caller's own profile)
     POST /api/v1/ui/profile/save              {profile, base}  (409 profile_changed)
     POST /api/v1/ui/profile/snooze            {}  (the "Later" of the profile reminder, kept 14 days)
@@ -223,6 +227,7 @@ import aggregate  # noqa: E402
 import analysis_checkpoint  # noqa: E402
 import asked_amounts  # noqa: E402
 import authlink  # noqa: E402
+import box_timezone  # noqa: E402
 import build_info  # noqa: E402
 import clamd  # noqa: E402
 import clamav_defs  # noqa: E402
@@ -5060,6 +5065,8 @@ SCHEDULES = schedstore.ScheduleStore.from_env()
 WORK_CALENDAR = workcalendar.AdminStore.from_env()
 workcalendar.reload(WORK_CALENDAR)
 BOX_TZ, BOX_TZ_NAME = recurrence.box_zone()
+# The machine's zone set from the administration page (AI26 box_timezone.py): the host acts.
+BOX_TIMEZONE = box_timezone.ZoneChannel.from_env(BOX_TZ_NAME)
 _ADDED_INSTRUCTIONS = {"Hungarian": "Kiegészítő utasítások:", "Danish": "Yderligere instruktioner:",
                        "German": "Zusätzliche Anweisungen:"}
 # What a scheduled run takes over from the approved task's request: never the
@@ -7461,6 +7468,7 @@ class Handler(BaseHTTPRequestHandler):
                        "/api/v1/ui/admin/update": self._admin_update,
                        "/api/v1/ui/admin/clamav": self._admin_clamav,
                        "/api/v1/ui/admin/power": self._admin_power,
+                       "/api/v1/ui/admin/timezone": self._admin_timezone,
                        "/api/v1/ui/admin/company/documents": self._admin_company_documents}.get(path)
         if admin_route is not None:
             try:
@@ -7630,6 +7638,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/clamav/download": self._admin_clamav_download,
                 "/api/v1/ui/admin/clamav/install": self._admin_clamav_install,
                 "/api/v1/ui/admin/power/request": self._admin_power_request,
+                "/api/v1/ui/admin/timezone": self._admin_timezone,
+                "/api/v1/ui/admin/timezone/set": self._admin_timezone_set,
                 "/api/v1/ui/admin/questions/list": self._admin_questions_list,
                 "/api/v1/ui/admin/questions/hide": self._admin_questions_hide,
                 "/api/v1/ui/admin/questions/regenerate": self._admin_questions_regenerate,
@@ -12344,6 +12354,33 @@ class Handler(BaseHTTPRequestHandler):
         self._admin_event("power_" + body["action"], caller, body.get("mode") or "-")
         self._send(202, dict(self._power_view(), ok=True, enabled=True, request=body))
 
+    def _admin_timezone(self, _query=""):
+        """The machine's zone, whether an administrator confirmed it, the zones the host accepts (AI26)."""
+        if self._admin_caller() is None:
+            return
+        self._send(200, dict(BOX_TIMEZONE.view(), ok=True))
+
+    def _admin_timezone_set(self):
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        payload = payload if isinstance(payload, dict) else {}
+        if POWER.draining():
+            self._send(409, {"ok": False, "error": "box_shutting_down"})
+            return
+        try:
+            body = BOX_TIMEZONE.request(payload.get("zone"), caller.user)
+        except box_timezone.ZoneRefused as e:
+            self._send(e.status, {"ok": False, "error": e.code})
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] time zone request not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "timezone_unavailable"})
+            return
+        self._admin_event("timezone_set", caller, body["zone"])
+        self._send(202, dict(BOX_TIMEZONE.view(), ok=True, request=body))
+
     def _admin_system(self, _query=""):
         """Virus scanner and definitions, the rules file, the box time."""
         if self._admin_caller() is None:
@@ -12361,6 +12398,7 @@ class Handler(BaseHTTPRequestHandler):
             scanner["stale"] = scanner["age_days"] > CLAMAV_MAX_AGE_DAYS
         self._send(200, {"ok": True, "now": now, "scan": UPLOAD_SCAN, "clamd": scanner,
                          "max_age_days": CLAMAV_MAX_AGE_DAYS, "store": STORE.enabled,
+                         "timezone": BOX_TIMEZONE.summary(),
                          "acl": dict(ACL.settings(), configured=bool(ACL.rules_path))})
 
     def _admin_rooms(self, _query=""):

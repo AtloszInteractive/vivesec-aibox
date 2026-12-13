@@ -217,6 +217,42 @@ class AdminHttpTest(StandaloneHttpCase):
         self.assertIn("clamav_upload", actions)
         self.assertIn("clamav_install", actions)
 
+    # -- the box's time zone (AI26) ---------------------------------------------------
+    def test_time_zone_from_the_admin_page(self):
+        import box_timezone
+        folder = os.path.join(self.dir.name, "updates")
+        os.makedirs(folder)
+        channel = box_timezone.ZoneChannel(folder, "Etc/UTC")
+        with patch.object(self.service, "BOX_TIMEZONE", channel):
+            status, body = self.admin("GET", "/api/v1/ui/admin/timezone")
+            self.assertEqual((status, body["available"], body["zone"]), (200, False, "Etc/UTC"))
+            status, body = self.admin("POST", "/api/v1/ui/admin/timezone/set", {"zone": "Europe/Berlin"})
+            self.assertEqual((status, body["error"]), (404, "timezone_unavailable"))
+            with open(os.path.join(folder, box_timezone.STATE), "w") as handle:
+                json.dump({"zone": "Europe/Budapest", "conf_zone": "Europe/Budapest", "confirmed": False,
+                           "zones": ["Europe/Berlin", "Europe/Budapest"]}, handle)
+            status, body = self.admin("GET", "/api/v1/ui/admin/system")
+            self.assertEqual((body["timezone"]["zone"], body["timezone"]["confirmed"]), ("Europe/Budapest", False))
+            self.assertNotIn("zones", body["timezone"])
+            for roles in (("analyst",), ("leader",)):
+                status, body = self.admin("POST", "/api/v1/ui/admin/timezone/set", {"zone": "Europe/Berlin"},
+                                          roles=roles)
+                self.assertEqual(status, 403)
+            with patch.object(self.service, "INTEGRATION", integration.MODE_VIVESECBOX):
+                status, _ = self.admin("POST", "/api/v1/ui/admin/timezone/set", {"zone": "Europe/Berlin"})
+                self.assertEqual(status, 404)
+            self.assertFalse(os.path.exists(os.path.join(folder, box_timezone.REQUEST)))
+            status, body = self.admin("POST", "/api/v1/ui/admin/timezone/set", {"zone": "Asia/Tokyo"})
+            self.assertEqual((status, body["error"]), (400, "unknown_zone"))
+            status, body = self.admin("POST", "/api/v1/ui/admin/timezone/set", {"zone": "Europe/Berlin"})
+            self.assertEqual((status, body["pending"]["zone"], body["zones"]),
+                             (202, "Europe/Berlin", ["Europe/Berlin", "Europe/Budapest"]))
+            with open(os.path.join(folder, box_timezone.REQUEST), encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["zone"], "Europe/Berlin")
+            status, body = self.admin("POST", "/api/v1/ui/admin/timezone/set", {"zone": "Europe/Budapest"})
+            self.assertEqual((status, body["error"]), (409, "request_pending"))
+        self.assertIn("timezone_set", [e["action"] for e in self.store.tail_events()])
+
     # -- rooms -------------------------------------------------------------------
     def test_create_list_and_delete_rooms(self):
         status, body = self.admin("POST", "/api/v1/ui/admin/rooms/create", {"name": "Ügyek"})
