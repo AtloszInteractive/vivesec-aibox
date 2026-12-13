@@ -3432,7 +3432,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   "2026-W46" or "46. hét", a month, a quarter) and no source table has a date in it
   (another week's data stood in for it); an output column of the plan is empty in
   every row; an output has at least twice the rows of all the source tables
-  together (a join that multiplied rows); the request asks for sources or evidence
+  together (a join that multiplied rows; AJ8: not when one of its columns holds a
+  source table's column headers as values, "Hétfő" .. "Péntek" of a register with a
+  column per day, up to the source rows times those headers); the request asks for sources or evidence
   and an output column holding them (a source, evidence column; not one of what is
   missing, nor a note) is empty in some rows (UC31: half the questions without a
   source); an output whose title names a ranking, a breakdown or a summary
@@ -3440,6 +3442,28 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   "összesítő") has no row while the source tables have rows: every row was filtered
   out (W2, UC10). A list of exceptions (its title names missing, excluded, expired
   items, deviations, anomalies, errors ...) may rightly be empty and stays `done`;
+- AJ8 (the .64 test, no model; the reviewer sees each first, what remains is
+  `incomplete`): an item with more dated records (a device calibrated again: two
+  certificates, or two rows of a log) is judged by its latest one
+  (`latest_records.py`): an output with one row per item whose row gives a date of an
+  earlier record, not the latest record's date of the same label, fails
+  (`control_item_latest`); a document naming more items of one kind (a list) is no
+  record of any of them. `item_checks.validity` keeps an item's latest validity too (a
+  renewed certificate is not expired). A comparison table (`value_compare.py`: a
+  verdict column, "eltér" / "egyezik" or yes/no under a header asking it, and two
+  value columns the code reads in one form: time ranges, "8–12" = "8:00-12:00" =
+  "08.00–12.00 óra", a day without hours "-" = "zárva" = "closed", dates, numbers)
+  whose verdict contradicts the normalized values fails (`control_compare_verdict`);
+  a compared column holding what the documents write (the one agreeing with them in
+  most rows) fails on a row whose value is not the one the document writes on the
+  row's line (the document naming a text cell of the row, its line naming another:
+  "Csütörtök: 13:00 - 17:00"; `control_compare_source`). The table engine gives the
+  queries `same_value(a, b)` and `norm_value(x)` (`tablestore.py`, the same reading),
+  named in every SQL prompt and in the reviewer's hint;
+  one of at least three rows that differs in every row while the code cannot compare
+  its values (no list of exceptions) fails as suspicious
+  (`control_compare_all_differ`); a cell holding its own column's header or a
+  document's heading line ("Consulting hours:") fails (`control_header_cells`);
 - `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
   correct, convert, replace ... in the four languages) and the column its message
   names holds no value it did not hold in the result it refines (rows dropped or

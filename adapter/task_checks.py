@@ -636,9 +636,39 @@ def fan_out(store, tables, skip=()):
     (skip), the rows come from the documents' text, not from a join: nothing to judge
     (UC04: a four-row matrix 'twice the sources', the two task parameters)."""
     source_rows = _source_rows(store, skip)
-    return [(table["name"], len(table["rows"]), source_rows) for table in tables
-            if source_rows and len(table.get("rows") or []) >= max(2 * source_rows,
-                                                                    source_rows + 2)]
+    out = []
+    for table in tables:
+        rows = len(table.get("rows") or [])
+        if not source_rows or rows < max(2 * source_rows, source_rows + 2):
+            continue
+        spread = _unpivoted(store, table, skip)
+        if spread and rows <= spread * source_rows:
+            continue
+        out.append((table["name"], rows, source_rows))
+    return out
+
+
+def _unpivoted(store, table, skip):
+    """AJ8 (.64, consulting hours per clinic and day): the number of a source table's
+    column headers one output column holds as its values ("Hétfő" .. "Péntek" of a
+    register with a column per day): the wide table turned into a row per column,
+    which multiplies its rows by design; 0 when no column does."""
+    headers = []
+    for entry in store.catalog():
+        if entry["kind"] != "source" or entry["name"] in skip:
+            continue
+        headers.append({fold((column.get("original") or "").strip() or column["name"])
+                        for column in entry.get("columns") or []})
+    best = 0
+    rows = table.get("rows") or []
+    for index in range(max((len(row) for row in rows), default=0)):
+        values = {fold(row[index]) for row in rows
+                  if index < len(row) and isinstance(row[index], str) and row[index].strip()}
+        if len(values) < 2:
+            continue
+        if any(values <= names for names in headers):
+            best = max(best, len(values))
+    return best
 
 
 # A source or evidence the request asks for (UC31: "assign a source to every question");

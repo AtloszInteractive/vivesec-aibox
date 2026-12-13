@@ -148,6 +148,7 @@ import document_points
 import gpu_gate
 import group_checks
 import item_checks
+import latest_records
 import llm
 import office_extract
 import office_methods
@@ -164,6 +165,7 @@ import sql_repair
 import task_checks
 import task_figures
 import task_report
+import value_compare
 import verdict_checks
 from tablestore import FUNCTION_HELP, ROW_COLUMN, TableError, clean_name
 from tablestore import to_date as tablestore_date
@@ -945,6 +947,11 @@ def _cell_text(value):
     return str(value)
 
 
+def _file_name(source):
+    """The file name of a source ("/storage/.../KT-2026-0133.docx" -> "KT-2026-0133.docx")."""
+    return str(source or "").rsplit("/", 1)[-1]
+
+
 # 36/2: the guard's corrections of a reasoning, reported apart from an unbacked "met";
 # 42/3: an open status the engine's own comparison shows met ("computed")
 _REASONED = ("invented", "verdict", "slipped", "count", "requirement", "overlooked",
@@ -1656,6 +1663,7 @@ class Task:
         self.validity = False       # X43: the dated validity of the sources' items, once
         self.registered = False     # 40/4: references missing from their register, once
         self.available = False      # 40/4: months below an availability threshold, once
+        self.histories = False      # AJ8: the items with an earlier and a latest record, once
         self._registers = None      # the source tables, for the compliance guard
         self._synced = {}           # 35/3: the cells the cross-check set, by (table, row, column)
         self._completed = {}        # 38/2: the rows it added to a list, by (table, code)
@@ -1926,6 +1934,17 @@ class Task:
             except Exception:  # noqa: BLE001 -- a fact the engine cannot compute: none
                 self.available = None
         return self.available
+
+    def _histories(self):
+        """AJ8: the items with more dated records, the latest of them their current one
+        (latest_records.histories), computed once."""
+        if self.histories is False:
+            try:
+                self.histories = latest_records.histories(
+                    self.store, self.sources, skip=self._own_tables())
+            except Exception:  # noqa: BLE001 -- a fact the engine cannot compute: none
+                self.histories = {}
+        return self.histories
 
     # -- rule sources --
 
@@ -3947,6 +3966,63 @@ class Task:
             findings[-1]["hint"] = "A row's status follows its findings: a gap, an expired " \
                 "or missing record makes it not met, and a row with no gap is not 'not met'; " \
                 "set the status (or the finding) of these rows right."
+        # AJ8 (.64, calibration): a device calibrated again judged by its earlier certificate
+        for title, wrong in latest_records.stale(self._histories(), outputs):
+            items = "; ".join("%s: %s (%s) instead of %s (%s)" % (
+                token, day.isoformat(), _file_name(source), now.isoformat(),
+                _file_name(now_source)) for token, day, source, now, now_source in wrong)
+            add("item_latest_" + title, "control_item_latest",
+                "%s: rows take an item's dates from an earlier record of it, though a later "
+                "one exists: %s" % (title, items), len(wrong), table=title, items=items)
+            findings[-1]["hint"] = "An item with more dated records (a device calibrated " \
+                "again, a renewed certificate) is judged by its latest record only: take its " \
+                "dates from the record with the latest dates (MAX of the date per item id), " \
+                "never from an earlier one, and judge the row again from them."
+        # AJ8 (.64, patient leaflets): "8–12" against "8:00-12:00" marked as different
+        for title, column, wrong in value_compare.verdicts(outputs):
+            items = "; ".join("%s: %s / %s -> %s" % (label, _shown(left), _shown(right),
+                                                    _shown(said))
+                              for label, left, right, said in wrong)
+            add("item_compare_" + title, "control_compare_verdict",
+                "%s: the verdict of the column %s contradicts the compared values once they "
+                "are written in one form: %s" % (title, column, items), len(wrong),
+                table=title, column=column, items=items)
+            findings[-1]["hint"] = "Compare the values in one form, not as text: a time " \
+                "range 8–12 = 8:00-12:00 = 08.00–12.00 óra, a day without hours ('-', " \
+                "'closed', 'zárva', 'nincs rendelés') is the same on both sides, a date or " \
+                "a number written otherwise is the same value. Use the engine's " \
+                "same_value(a, b) (1 when the same) for the verdict, never your own string " \
+                "handling, and set these rows' verdict right."
+        # AJ8 (live run of the fix): the leaflet's "13:00 - 17:00" typed as "13:00-16:00"
+        for title, column, wrong in value_compare.transcribed(outputs, self.sources):
+            items = "; ".join("%s: %s, %s: %s" % (label, _shown(cell), _file_name(path),
+                                                  written)
+                              for label, cell, written, path in wrong)
+            add("item_written_" + title, "control_compare_source",
+                "%s: cells of the column %s hold another value than the document's line of "
+                "their row writes: %s" % (title, column, items), len(wrong),
+                table=title, column=column, items=items)
+            findings[-1]["hint"] = "Take each of these values as the document writes it on " \
+                "the line of its row (its own document, the line naming the row), never " \
+                "from the other side of the comparison, and judge the row again."
+        for title, column, rows in value_compare.all_differ(outputs):
+            add("item_differ_" + title, "control_compare_all_differ",
+                "%s: every one of its %d rows is marked as different in the column %s, and "
+                "the code cannot compare its values: a comparison that differs everywhere is "
+                "most likely a comparison of forms, not of values" % (title, rows, column),
+                rows, table=title, column=column, n=rows)
+            findings[-1]["hint"] = "Compare the values in one form, not as text (a time " \
+                "range 8–12 = 8:00-12:00, a date or a number written otherwise): put the two " \
+                "compared values in columns of their own and mark a row as different only " \
+                "when the engine's same_value(a, b) is 0."
+        for title, cells in value_compare.header_cells(outputs, self.sources):
+            items = "; ".join("%s: %s" % (column, _shown(value)) for column, value in cells)
+            add("item_header_" + title, "control_header_cells",
+                "%s: cells hold a header or a heading instead of a value: %s" % (
+                    title, items), len(cells), table=title, items=items)
+            findings[-1]["hint"] = "These cells hold the text of a column header or of a " \
+                "document's heading ('Consulting hours:'), not a value: take the value that " \
+                "stands under or after that heading in the source."
         # 44/3 (AF4): a sheet's row of the result agrees with the sheet's own total row,
         # and a change of the part year is computed against the same period
         for found in period_checks.findings(self.store, outputs):

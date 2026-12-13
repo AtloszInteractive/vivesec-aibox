@@ -553,6 +553,33 @@ def in_period(value, period):
                                     not value[len(period)].isalnum()) else 0
 
 
+def norm_value(value):
+    """AJ8: a value in one form, for comparing two sources: time ranges as
+    '08:00-12:00, 14:00-16:00' ('8–12', '08.00–12.00 óra'), a day without hours as
+    'closed' ('-', 'zárva'), a date as ISO text, a number as its figure; other text as
+    fold() gives it."""
+    import value_compare  # noqa: PLC0415 -- it reads tablestore's helpers in turn
+    if value is None:
+        return None
+    found = value_compare.normalized(value)
+    if not found:
+        return fold(value)
+    kind, read = found
+    if kind == "time":
+        return "closed" if read == value_compare.CLOSED else ", ".join(
+            "%02d:%02d-%02d:%02d" % (a // 60, a % 60, b // 60, b % 60) for a, b in read)
+    if kind == "date":
+        return ", ".join(day.isoformat() for day in read)
+    return "%.12g" % read
+
+
+def same_value(a, b):
+    """1 when two values are the same in one form (norm_value), else 0."""
+    if a is None or b is None:
+        return None
+    return 1 if norm_value(a) == norm_value(b) else 0
+
+
 FUNCTIONS = {
     "round_half_up": [(1, round_half_up), (2, round_half_up)],
     "days_between": [(2, days_between)],
@@ -565,6 +592,8 @@ FUNCTIONS = {
     "fold": [(1, fold)],
     "company_key": [(1, company_names.key)],
     "in_period": [(2, in_period)],
+    "norm_value": [(1, norm_value)],
+    "same_value": [(2, same_value)],
 }
 
 FUNCTION_HELP = (
@@ -574,7 +603,10 @@ FUNCTION_HELP = (
     "company_key(name) is a company's name without its legal form, accents, case, spaces and "
     "punctuation ('Példa Kft.' and 'Pelda Korlátolt Felelősségű Társaság' give 'pelda'), for "
     "matching and grouping companies whose tables spell them differently; "
-    "in_period(value, period) is 1 when a date or label falls in a period such as '2026-09'. "
+    "in_period(value, period) is 1 when a date or label falls in a period such as '2026-09'; "
+    "same_value(a, b) is 1 when two values are the same once written in one form (time "
+    "ranges '8–12' = '8:00-12:00' = '08.00–12.00 óra', '-' = 'closed', dates, numbers), "
+    "norm_value(x) gives that form: compare values of two sources with them, never as text. "
     "Dates are ISO text (YYYY-MM-DD). to_date(text) reads a date written as text in any "
     "common form (2027-03-10, 2027.03.10., 10/03/2027, 10.03.2027, '2027. március 10.', "
     "'10 March 2027') as YYYY-MM-DD, NULL when it is none; days_between, add_days and "
