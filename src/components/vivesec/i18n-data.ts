@@ -8613,6 +8613,12 @@ const M: Record<string, Tri> = {
   Reindex: ["Újraindexelés", "Genindeksér", "Neu indizieren"],
   "ViVeSecBox drive": ["ViVeSecBox meghajtó", "ViVeSecBox-drev", "ViVeSecBox-Laufwerk"],
   "Room on this box": ["Szoba ezen a boxon", "Rum på denne boks", "Raum auf dieser Box"],
+  "These are the rooms of this app on this box; every app has its own. ViVeSecBox drives are not rooms: they appear under Reindex drives while the ViVeSecBox is connected.":
+    [
+      "Ez az alkalmazás szobái ezen a boxon; minden alkalmazásnak saját szobái vannak. A ViVeSecBox meghajtói nem szobák: az Meghajtók újraindexelése kártyán jelennek meg, amíg a ViVeSecBox kapcsolódik.",
+      "Dette er denne apps rum på denne boks; hver app har sine egne. ViVeSecBox-drev er ikke rum: de vises under Genindeksér drev, mens ViVeSecBox er forbundet.",
+      "Das sind die Räume dieser App auf dieser Box; jede App hat eigene. ViVeSecBox-Laufwerke sind keine Räume: Sie erscheinen unter Laufwerke neu indizieren, solange die ViVeSecBox verbunden ist.",
+    ],
   "Waiting for its turn": ["Sorára vár", "Venter på tur", "Wartet auf die Reihe"],
   Reindexing: ["Újraindexelés folyik", "Genindekserer", "Wird neu indiziert"],
   Reindexed: ["Újraindexelve", "Genindekseret", "Neu indiziert"],
