@@ -73,7 +73,9 @@ RULES = (
                 r"plate|plate number|kennzeichen|nummerplade)\b"),
     ("bank_account", r"\b(bankszamla\w*|szamlaszam\w*|bank account|account number|iban|"
                      r"kontonummer|bankkonto|bankverbindung|kontonr)\b"),
-    ("registry_number", r"\b(nyilvantartasi|nyilv|torzsszam|registry|register|reg no|regnr)\b"),
+    ("registry_number", r"\b(nyilvantartasi|nyilv|torzsszam|registry|register|reg no|regnr|"
+                        r"ugyfelazonosito|ugyfelkod|ugyfelszam|ugyfel szam|ugyfel kod|"
+                        r"partnerkod|customer (number|no|nr)|kundennummer|kundenr|kundenummer)\b"),
     ("id_number", r"\b(szemelyi (szam|azonosito|igazolvany\w*)|szemelyiszam|szig\w*|taj\w*|"
                   r"adoazonosito\w*|id number|id no|personal id|national id|passport\w*|"
                   r"utlevel\w*|personnummer|cpr\w*|ausweis\w*)\b"),

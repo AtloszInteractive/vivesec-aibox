@@ -59,6 +59,7 @@ import re
 import domain_profile
 from domain_profile import normalize_value
 from extraction import LocalEntity, fold
+from resolution import _attr_value
 from ingest import parse_document_payload
 from model import KEY_ONLY_ATTR, PERSON_KEY_ATTR, PROTECTED_DIR, RECORD_KIND
 import table_formats
@@ -628,7 +629,8 @@ def _resolve_person(resolver, doc_id, ref, item, attrs, contacts, salt=None) -> 
         new_id = ""
     if not item["name"]:
         with resolver.lock:
-            holders = resolver.by_key.get("attr:registry_number:%s" % fold(reg), set())
+            holders = resolver.by_key.get("attr:registry_number:%s" % _attr_value(
+                "registry_number", reg), set())
             fallback = "person:" + hashlib.sha1(("%s\0%s" % (doc_id, ref)).encode()
                                                 ).hexdigest()[:16]
             if len(holders) == 1:

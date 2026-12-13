@@ -65,6 +65,11 @@ class LearnTest(unittest.TestCase):
         self.profile = domain_profile.load("bv")
         self.raw = csv_bytes(HEADER, ROWS)
 
+    def test_a_customer_number_column_is_the_persons_registry_number(self):
+        for header in ("Ügyfélazonosító", "Ügyfélkód", "Customer number", "Kundennummer"):
+            self.assertEqual("registry_number", sl.rule_roles([header, "Név"], ["", ""])[0],
+                             header)
+
     def test_name_rules_read_an_unknown_contact_list_without_the_model(self):
         draft = sl.learn(self.profile, self.raw, "kapcsolattartok_2026.csv")
         got = roles(draft)
