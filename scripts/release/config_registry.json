@@ -6359,7 +6359,7 @@
       "default": "",
       "allowed": "empty, or an IANA time zone name the box knows (Europe/Berlin, America/New_York)",
       "fail_safe": "Empty keeps the host's zone (Etc/UTC on a fresh DGX OS; verify warns about UTC). An unknown name stops the installation, it never falls back to UTC.",
-      "impact": "The zone of the box: the core phase sets the host (timedatectl set-timezone) and every adapter's TZ to it. Schedules and their working-day rule, case-number resets, file-name dates and document time stamps run in it; the screens show it next to each time. There is no default zone. Change with --only core (and --instance <id>).",
+      "impact": "The zone of the box: the core phase sets the host (timedatectl set-timezone) and every adapter's TZ to it. Schedules and their working-day rule, case-number resets, file-name dates and document time stamps run in it; the screens show it next to each time. There is no default zone. Normally the customer sets it: an administrator of any instance confirms or changes it on the administration page (Overview, Time), which writes this line and reruns the core phase (matrix_updater/box_timezone.py, root); until confirmed the pages warn. A value given at installation is only where the box starts; a later installation keeps what the page wrote. By hand: change the line, then --only core (and --instance <id>).",
       "change": "install",
       "secret": false,
       "internal": false

@@ -109,7 +109,31 @@ class SettingsTest(unittest.TestCase):
                 si.watch_instance_updates(office)  # the updater is off, the definitions' unit is there
             self.assertIn("instances/office/adapter/updates/clamav-request.json",
                           (Path(tmp) / si.CLAMAV_DEFS_PATH).read_text())
-            self.assertEqual(calls[-1], ("systemctl", "restart", si.CLAMAV_DEFS_PATH))
+            self.assertIn(("systemctl", "restart", si.CLAMAV_DEFS_PATH), calls)
+
+    def test_time_zone_requests_are_watched_on_every_instance_whatever_the_updater(self):
+        office = si.settings("MATRIX_INSTANCES=office\n", env={}, read_instance={"office": OFFICE}.get)[0]
+        units = si.timezone_units(office)
+        self.assertIn("PathExists=/var/lib/vivesec-matrix/adapter/updates/timezone-request.json\n"
+                      "PathExists=/var/lib/vivesec-matrix/instances/office/adapter/updates/timezone-request.json\n",
+                      units[si.TIMEZONE_PATH])
+        self.assertIn("ExecStart=/usr/bin/python3 -S -B /opt/vivesec-matrix-kit/src/matrix_updater/box_timezone.py "
+                      "request", units["vivesec-matrix-timezone.service"])
+        self.assertIn(si.TIMEZONE_PATH, si.VAULT_REARM + si.VAULT_TRIGGERS)
+        self.assertIn("vivesec-matrix-timezone.service", si.VAULT_DEPENDENTS)
+        self.assertTrue((si.SRC / si.TIMEZONE_TOOL).is_file())
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            fake_run = lambda *args, **_: calls.append(args)  # noqa: E731
+            with mock.patch.multiple(si, ROOT=Path(tmp), UNIT_DIR=Path(tmp), run=fake_run,
+                                     prepare_update_share=lambda share: None):
+                si.phase_updater(office)  # MATRIX_UPDATE=off
+                self.assertIn(("systemctl", "enable", si.TIMEZONE_PATH), calls)
+                self.assertTrue(any(call[-2:] == (str(si.SRC / si.TIMEZONE_TOOL), "publish") for call in calls))
+                calls.clear()
+                si.watch_instance_updates(office)
+            self.assertIn(("systemctl", "restart", si.TIMEZONE_PATH), calls)
+            self.assertEqual(calls[-1][-1], "publish")
 
     def test_power_control_is_on_unless_turned_off_and_unclear_values_stop(self):
         conf, _ = si.settings("", env={})
@@ -162,7 +186,7 @@ class SettingsTest(unittest.TestCase):
         self.assertIn("AIBOX_VAULT_SIZE=1T\n", text)
         self.assertIn("AIBOX_VAULT_LINKS=/var/lib/vivesec-matrix\n", text)
         self.assertIn("AIBOX_VAULT_REARM=vivesec-matrix-updater-request.path vivesec-matrix-clamav-defs.path "
-                      "vivesec-matrix-power-request.path\n", text)
+                      "vivesec-matrix-power-request.path vivesec-matrix-timezone.path\n", text)
         self.assertIn("Requires=aibox-vault.service", si.vault_dropin_text())
 
     def test_graph_is_off_unless_asked_and_unknown_values_fall_back(self):
