@@ -118,7 +118,7 @@ export function ReindexCard() {
         )}
       </p>
       {error && <Notice tone="error">{error}</Notice>}
-      {channel === false && drives?.some((d) => d.kind === "box") && (
+      {channel === false && (
         <div className="mt-2">
           <Notice tone="warn">{tm(REASON_TEXT.no_channel)}</Notice>
         </div>
