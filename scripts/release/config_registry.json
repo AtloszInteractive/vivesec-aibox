@@ -3887,6 +3887,36 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_RECORD_TABLE",
+      "component": "adapter",
+      "category": "chat",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "values": [
+        "on",
+        "off"
+      ],
+      "fail_safe": "Only off disables it; any other value keeps the records tool. A graph that cannot be asked leaves the plan without it; a query that never runs gives a note, never a 'none'.",
+      "impact": "Analyst app: a question over an imported register whose source keeps its rows (the source wizard's sources, profile key table) is computed on every visible row (grouping, time windows, distinct counts) by one read-only SQL query, and the result cites the records. Template sources (bv) do not keep rows. off: such questions go to the graph tools again.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_RECORD_TABLE_ROWS",
+      "component": "adapter",
+      "category": "chat",
+      "type": "int",
+      "default": "5000",
+      "allowed": "1..20000",
+      "fail_safe": "A value that is not a number gives 5000; outside the range it is clamped. A register with more rows is computed on the first ones and the answer says so.",
+      "impact": "The most rows of one register the records tool reads for one question.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_RECORD_PIN",
       "component": "adapter",
       "category": "chat",

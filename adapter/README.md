@@ -1900,6 +1900,33 @@ below) carry `display`, the verbatim rows of their file: the source card's snipp
 (`citations`, `hits`, the export) shows those rows, never the English instructions
 (X31); the card still cites the table's path.
 
+**Questions over an imported register** (`record_table.py`, `ADAPTER_RECORD_TABLE`,
+default `on`, `ADAPTER_RECORD_TABLE_ROWS`, default 5000; 52/10, AJ10): "Melyik
+karbantartó javítása után tér vissza ugyanaz a hiba 7 napon belül?" over 120 fault
+tickets imported into the Matrix named the trap or said there was none: the import
+(E28) makes people and identifiers of a row, so a time window between two tickets of
+one machine and fault, or the lines of one supplier, cannot be read off the graph.
+A structured source with `table` (every source the source wizard creates; a
+template source such as bv's does not have it) keeps each record's whole open row
+(every column of the export but the protected ones), and the analyst planner gets
+the `records {source?, question}` tool, listing the visible registers and their
+columns (graph `/query/records`, `rows: false`). The tool reads every visible row of
+the register (graph `/query/records`, the caller's scope, the folder's and the
+record's own rule applied there, each row's path checked here again), loads them
+into the table engine (`tablestore.py`, `_row` numbering them), and the model writes
+one read-only SELECT (grouping, `COUNT(DISTINCT)`, a self-join with `days_between`
+for a time window); an error is sent back to it (at most 3 calls), an empty result
+once. The question goes to it as the user wrote it; the planner's standalone wording
+only in a follow-up (on a first question it added its own reading). A result row
+whose group is an empty value is left out, and the result says so. The result is
+the first context (origin `record-table`: computed over every
+row, each result row with the ids of the records it rests on), followed by those
+records verbatim (up to 30), all outside the facts cap; `record_tables` in the
+graph info carries the query. A query that never runs gives a note instead (no
+count, ranking or "none" as if every record had been checked). Records imported
+before their row was kept are read back from their text (their mapped columns only,
+said in the result) until the source is imported again. Only `off` switches it off.
+
 **A named record in the context** (`record_pin.py`, `ADAPTER_RECORD_PIN`, default
 `on`; test 8, X16): "Hány óra telt el az ML-2026-0456 munkalap bejelentése és a
 kiszállás között?" was answered from another work order's row, because the
