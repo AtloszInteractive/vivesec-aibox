@@ -101,7 +101,8 @@ def _years_of(raw):
 
 
 def load_builtin(path=None):
-    """The kit's data: {year: {status, source, checked, note, rest_days, workdays}}.
+    """The kit's data: {year: {status, source, in_force, checked, note, rest_days, workdays}}; the
+    note is a text or {en, hu, da, de} texts.
     A file that cannot be read gives {} (computed holidays and weekends only)."""
     try:
         with open(path or BUILTIN_PATH, "r", encoding="utf-8") as handle:
@@ -121,7 +122,7 @@ def load_builtin(path=None):
         out[year] = {"status": status if status in (STATUS_VERIFIED, STATUS_UNVERIFIED)
                      else STATUS_UNVERIFIED,
                      "source": entry.get("source"), "checked": entry.get("checked"),
-                     "note": entry.get("note"),
+                     "in_force": entry.get("in_force"), "note": entry.get("note"),
                      "rest_days": set(rest) - set(work), "workdays": set(work) - set(rest)}
     return out
 
@@ -250,6 +251,7 @@ class Calendar:
             day += datetime.timedelta(days=1)
         admin = self.admin["years"].get(str(year)) or {"holidays": [], "workdays": []}
         return {"year": year, "status": self.year_status(year), "source": entry.get("source"),
+                "in_force": entry.get("in_force"),
                 "checked": entry.get("checked"), "note": entry.get("note"),
                 "rest_days": rest, "working_weekend_days": work, "admin": admin}
 

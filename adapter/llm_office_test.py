@@ -771,6 +771,17 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertIn("hibásan tagolt szám szerepel (226 00)", answer)
         self.assertIn(llm.GROUPING_NOTED_LABEL, backend)
         self.assertNotIn(llm.GROUPING_FIXED_LABEL, backend)
+
+    def test_the_broken_figure_note_is_in_the_answer_s_language(self):
+        # 50/10: a Hungarian mail asked for in English got the English note
+        contexts = [{"text": "T-200 többlet: 100 000 Ft. T-220 többlet: 125 000 Ft.",
+                     "source_path": "/d/a.txt"}]
+        first = "A két tétel többlete összesen 226 00 Ft [#1], ezt jelentjük a vezetőnek."
+        answer, _, _ = self.generate([first], lang="English", office=OFFICE,
+                                     contexts=contexts)
+        self.assertIn("hibásan tagolt szám szerepel (226 00)", answer)
+        self.assertNotIn("wrongly grouped", answer)
+
     def test_the_rules_name_organisations_only_as_the_sources_do(self):
         # test 9 (X32, Matrix M5-4): a made-up authority name
         self.assertIn("only as CONTEXT writes its name", llm._build_guard("Hungarian"))

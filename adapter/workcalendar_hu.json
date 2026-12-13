@@ -4,11 +4,17 @@
   "years": {
     "2026": {
       "status": "verified",
-      "source": "10/2025. (IV. 30.) NGM rendelet a 2026. évi munkaszüneti napok körüli munkarendről (net.jogtar.hu A2500010.NGM), version in force 2026-11-14..2026-12-31",
+      "source": "10/2025. (IV. 30.) NGM rendelet a 2026. évi munkaszüneti napok körüli munkarendről (net.jogtar.hu A2500010.NGM)",
+      "in_force": "2026-11-14..2026-12-31",
       "checked": "2026-12-12",
       "rest_days": ["2026-01-02", "2026-08-21"],
       "workdays": ["2026-01-10", "2026-08-08"],
-      "note": "The decree's third pair (Saturday 2026-12-12 working day for Thursday 2026-12-24) is repealed in the version in force: 24 December is a statutory rest day from 2026 and 12 December stays free."
+      "note": {
+        "en": "The decree's third pair (Saturday 2026-12-12 working day for Thursday 2026-12-24) is repealed in the version in force: 24 December is a statutory rest day from 2026 and 12 December stays free.",
+        "hu": "A rendelet harmadik párja (2026. december 12., szombat munkanap 2026. december 24., csütörtök helyett) a hatályos változatban hatályon kívül van: december 24. 2026-tól törvényes pihenőnap, december 12. pedig szabad marad.",
+        "da": "Dekretets tredje par (lørdag den 12. december 2026 som arbejdsdag for torsdag den 24. december 2026) er ophævet i den gældende version: den 24. december er fra 2026 en lovbestemt fridag, og den 12. december forbliver fri.",
+        "de": "Das dritte Paar des Erlasses (Samstag, 12. Dezember 2026, als Arbeitstag für Donnerstag, den 24. Dezember 2026) ist in der geltenden Fassung aufgehoben: Der 24. Dezember ist ab 2026 ein gesetzlicher Ruhetag, und der 12. Dezember bleibt frei."
+      }
     },
     "2027": {
       "status": "unverified",
@@ -16,7 +22,12 @@
       "checked": "2026-12-12",
       "rest_days": [],
       "workdays": [],
-      "note": "The NGM decree on the 2027 working schedule was not published when this was checked (2026-12-12); no moved rest day or working Saturday is known, none is invented. Every statutory 2027 holiday on a weekday falls on a Monday or a Friday, so a bridge day is not expected. Check the decree and add its days as admin data (or update this file) once it is out."
+      "note": {
+        "en": "The NGM decree on the 2027 working schedule was not published when this was checked (2026-12-12); no moved rest day or working Saturday is known, none is invented. Every statutory 2027 holiday on a weekday falls on a Monday or a Friday, so a bridge day is not expected. Check the decree and add its days as admin data (or update this file) once it is out.",
+        "hu": "A 2027. évi munkarendről szóló NGM-rendelet az ellenőrzés időpontjában (2026-12-12) még nem jelent meg; áthelyezett pihenőnap vagy munkanapnak minősülő szombat nem ismert, a doboz nem talál ki ilyet. A 2027-es törvényes ünnepek közül a hétköznapra esők hétfőre vagy péntekre esnek, ezért áthidaló nap nem várható. A rendelet megjelenése után ellenőrizze, és vegye fel a napjait adminisztrátori adatként (vagy frissítse ezt a fájlt).",
+        "da": "NGM-dekretet om arbejdsplanen for 2027 var ikke udkommet, da det blev kontrolleret (2026-12-12); ingen flyttet fridag eller arbejdslørdag er kendt, og ingen er opfundet. Alle lovbestemte helligdage i 2027 på en hverdag falder på en mandag eller en fredag, så en brodag forventes ikke. Kontroller dekretet, og tilføj dets dage som administratordata (eller opdater denne fil), når det er udkommet.",
+        "de": "Der NGM-Erlass zum Arbeitsplan 2027 war zum Zeitpunkt der Prüfung (2026-12-12) nicht veröffentlicht; ein verlegter Ruhetag oder Arbeitssamstag ist nicht bekannt, es wird keiner erfunden. Jeder gesetzliche Feiertag 2027 an einem Wochentag fällt auf einen Montag oder Freitag, ein Brückentag ist daher nicht zu erwarten. Prüfen Sie den Erlass und tragen Sie seine Tage nach der Veröffentlichung als Administratordaten ein (oder aktualisieren Sie diese Datei)."
+      }
     }
   }
 }

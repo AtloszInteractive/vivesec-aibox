@@ -919,7 +919,8 @@ def glued_words(text, allowed=""):
         for match in _GLUED.finditer(blank):
             word, pre = match.group(0), match.group("pre")
             post = match.group("post").lstrip("-").lower()
-            if pre and not _HU_LETTERS.search(pre) or not pre and post not in _GLUED_ENDINGS:
+            if pre and not _HU_LETTERS.search(pre) or not pre and post not in _GLUED_ENDINGS \
+                    and not _HU_LETTERS.search(post):
                 continue
             if not word[0].islower() and not (word[1:].islower()
                                                and _sentence_start(blank, match.start())):

@@ -4374,7 +4374,8 @@ the margin gets the same pre-calculation over the files of its work pack
 (`service._task_figures`, the chat's `_cost_margin`, read whole from the index; a
 failure or nothing worked out leaves the task as before). `task_figures.py` loads it as
 the task table `box_precalculation` (client, figure, item, amount, currency: each
-client's surplus with its fee items, hours, cost, billed revenue, margin), puts the
+client's surplus with its fee items, hours, cost, billed revenue, margin; the figure and
+unit cells are written in the task's language, 50/10: "Fedezet", not `margin`), puts the
 pre-calculation's text into every prompt of the task with the instruction to SELECT the
 figures from that table and never work them out again, and an engine control
 (`control_box_surplus`, `control_box_margin`) holds the result to them: a result whose
