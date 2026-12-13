@@ -231,6 +231,42 @@ class TableStoreTest(unittest.TestCase):
             "iso_week('2026-12-31'), iso_year('2027-01-01'), add_months('nonsense', 1)")["rows"][0]
         self.assertEqual(row, [2, "2027-01-01", "2026-02-28", "2024-02-29", 53, 2026, None])
 
+    def test_dates_written_in_the_common_forms_are_read(self):
+        """AJ7: driver data sheets wrote their expiries as 10/03/2027, 2027.03.10. and
+        '2027. március 10.'; the model's own substr() rebuilding dropped a quarter of them."""
+        forms = ["2027-03-10", "2027.03.10.", "10/03/2027", "10.03.2027", "10-03-2027",
+                 "2027. március 10.", "2027. márc. 10.", "10 March 2027", "March 10, 2027",
+                 "10. März 2027", "10. marts 2027"]
+        self.store.load("forms", ["d"], [[form] for form in forms])
+        rows = self.store.query("SELECT to_date(d), days_between('2027-03-01', d) FROM forms")
+        self.assertEqual(rows["rows"], [["2027-03-10", 9]] * len(forms))
+        self.assertNotIn("unread_dates", rows)
+        row = self.store.query("SELECT to_date('03/20/2027'), to_date('01/02/2027'), "
+                               "to_date('31/02/2027'), to_date('BJ-11-1370')")["rows"][0]
+        self.assertEqual(row, ["2027-03-20", "2027-02-01", None, None])
+
+    def test_a_column_of_dates_is_typed_when_its_day_order_is_settled(self):
+        self.store.load("dmy", ["d"], [["20/12/2026"], ["01/02/2027"]])
+        self.store.load("mdy", ["d"], [["12/20/2026"], ["01/02/2027"]])
+        self.store.load("open", ["d"], [["01/02/2027"], ["03/04/2027"]])
+        self.store.load("mixed", ["d"], [["10.03.2027"], ["2027. február 28."], ["2027-01-05"]])
+        found = {name: self.store.table(name)["rows"] for name in ("dmy", "mdy", "mixed")}
+        self.assertEqual(found["dmy"], [[2, "2026-12-20"], [3, "2027-02-01"]])
+        self.assertEqual(found["mdy"], [[2, "2026-12-20"], [3, "2027-01-02"]])
+        self.assertEqual(found["mixed"], [[2, "2027-03-10"], [3, "2027-02-28"], [4, "2027-01-05"]])
+        self.assertIn("d text", self.store.schema_text(["open"]))
+
+    def test_unread_dates_of_a_query_are_reported(self):
+        self.store.load("sheet", ["code", "d"], [["BJ-11-1370", "20/12/2026"],
+                                                 ["INV-2027-0001", "2027.13.01."]])
+        result = self.store.query(
+            "SELECT substr(d, 7, 4) || '-' || substr(d, 1, 2) || '-' || substr(d, 4, 2) AS x, "
+            "replace(d, '.', '-') AS y, days_between('2026-12-13', d) AS n, to_date(code) AS c "
+            "FROM sheet")
+        self.assertEqual(result["unread_dates"], ["2026-20-12", "2027-13-01-", "2027.13.01."])
+        self.assertEqual(self.store.trace()[-1]["unread_dates"], result["unread_dates"])
+        self.assertNotIn("unread_dates", self.store.query("SELECT to_date(code) FROM sheet"))
+
     def test_strftime_week_is_the_iso_week(self):
         # X1: SQLite's %W made 2026-11-23..28 (ISO week 48) week 47
         self.store.load("days", ["datum"], [["2026-11-23"], ["2026-11-28"], ["2027-01-01"]])

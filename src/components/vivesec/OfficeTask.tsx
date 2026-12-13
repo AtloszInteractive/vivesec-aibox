@@ -2584,6 +2584,7 @@ const PARAM_SOURCES: Record<string, string> = {
   default: "default",
   assumption: "assumed",
   unverified: "not verified",
+  box: "the box's date",
 };
 
 function controlText(control: Rec, tm: Tm) {

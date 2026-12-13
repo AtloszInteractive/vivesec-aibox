@@ -130,6 +130,7 @@ replies. A call may also get `sampling` (a retry of a looping reply) and `think`
 
 Stdlib only.
 """
+import datetime
 import difflib
 import json
 import os
@@ -163,6 +164,7 @@ import task_figures
 import task_report
 import verdict_checks
 from tablestore import FUNCTION_HELP, ROW_COLUMN, TableError, clean_name
+from tablestore import to_date as tablestore_date
 
 DEFAULT_MAX_MODEL_CALLS = 40
 DEFAULT_MAX_SECONDS = 1800.0
@@ -226,6 +228,41 @@ SOURCE_GAP_AGAIN = (
     "anything about it, and leave its source empty then. Do not give many rows one shared "
     "wording. Reply with the whole query as {\"sql\": \"...\"}; if every row is right as it "
     "is, reply with the same query.")
+# AJ7 (test 20, 36 documents of 12 data sheets): the analyst rebuilt the sheets' dates
+# (10/03/2027, 2027.03.10., "2027. március 10.") with substr() and CASE; the ones it got
+# wrong were no date, and their rows fell out of the 90-day filter without a word. A
+# query that passes a date the engine cannot read, or writes one that is none, is asked
+# once more with the values.
+UNREAD_DATES_AGAIN = (
+    "The query ran, but these values are no date the engine can read: %s. A row whose "
+    "date is unread drops out of every date filter and calculation, so the result misses "
+    "it. Read each date written as text with to_date(column) (it reads 2027-03-10, "
+    "2027.03.10., 10/03/2027, 10.03.2027, '2027. március 10.' and '10 March 2027'), and "
+    "never rebuild a date with substr(), replace() or CASE. Keep every row of the inputs "
+    "whose date can be read. Reply with the whole query as {\"sql\": \"...\"}.")
+# AJ7: a step's row count against the source tables it reads, asked once; the same query
+# back confirms it.
+ROWS_REPEATED_AGAIN = (
+    "The query ran, but it returns %d rows, more than its %d source tables hold together "
+    "(%d rows): a join repeats rows (each row of one table joined to every row of another "
+    "with the same key). Join on a key that pairs one row with one row (for items written "
+    "as label/value rows, pair each item's rows by the item's name in the label), or read "
+    "each item from one row. If every row is right, reply with the same query; otherwise "
+    "reply with the corrected one, as {\"sql\": \"...\"}.")
+ROW_PER_FILE_AGAIN = (
+    "The query ran, but it returns %d rows, one for each of its %d files, though the files' "
+    "tables hold %d rows: a file (a data sheet, a form) may hold several items (documents, "
+    "lines, entries), and each item is a row of its own. Keep one row per item unless the "
+    "task asks for one row per file. If one row per file is right, reply with the same "
+    "query; otherwise reply with the corrected one, as {\"sql\": \"...\"}.")
+# The box's date (AJ7: "which documents expire within 90 days" counted from the date a
+# form was filled in): every prompt names it, as the day relative periods count from.
+TODAY_LINE = (
+    "TODAY: %s (the box's date). A period the request counts from now (the next 90 "
+    "days, within a month, expired, overdue, this year) counts from today, unless the "
+    "request names another date. A date the documents write (when a form was filled in, "
+    "printed or signed) is not today. A step that needs today reads it from the "
+    "parameters: list it there as today, with source \"box\" and the date as its value.")
 # With the model's thinking on (ADAPTER_THINK=on) the reasoning comes out of the
 # same num_predict: it gets a budget of its own on top of the answer's. A SQL step
 # often reasons for 10k tokens: 8192 left about one call in five with no answer.
@@ -311,7 +348,8 @@ NEED_CONDITION = re.compile(r"\s+(?:where|when|like|between|is\s+(?:not\s+)?null
 FILE_SUFFIXES = frozenset(("xlsx", "xlsm", "xls", "csv", "docx", "doc", "pdf", "txt", "md"))
 PARAMS_TABLE = "task_parameters"
 PARAM_COLUMNS = ["name", "value", "value_text", "unit", "source", "quote"]
-PARAM_SOURCES = ("request", "document", "method", "answer", "user", "default", "assumption")
+PARAM_SOURCES = ("request", "document", "method", "answer", "user", "default", "assumption",
+                 "box")
 # A plan output column the analyst lists under "percent" holds a fraction (0.08 = 8%);
 # one whose values do not read as one kind of share is not formatted (Q7).
 PERCENT_FORMAT = "percent:1"
@@ -1524,8 +1562,11 @@ class Task:
                  lang=None, params=None, cancel=None, clock=time.monotonic, methods=None,
                  rules=True, ask=ASK_STOP, recipes=True, context=None, origin=None,
                  answered=None, sample=False, background=None, prose=False, before=None,
-                 figures=None):
+                 figures=None, today=None):
         self.request = str(request or "").strip()
+        # AJ7: the box's date (service: today in the box's zone), the day the request's
+        # relative periods count from
+        self.today = today if isinstance(today, datetime.date) else datetime.date.today()
         # 44/7: the box's own pre-calculation of the request's figures over the task's
         # files ([(key, result)] of service._task_figures, task_figures.py): a task table,
         # every prompt's data, and the figures the result must state
@@ -1708,7 +1749,7 @@ class Task:
     def _context(self, planner=False):
         """What every prompt starts with; the planner's with its own, larger
         document text budget."""
-        lines = ["REQUEST: %s" % self.request]
+        lines = ["REQUEST: %s" % self.request, TODAY_LINE % self.today.isoformat()]
         if self.params:
             lines.append("PARAMETERS: %s" % json.dumps(self.params, ensure_ascii=False))
         unset = sorted(({clean_name(str(name), "") for name, value in self.params.items()
@@ -1902,6 +1943,12 @@ class Task:
     def _check_parameter(self, item):
         """The planner's parameter with its quote checked in the request or the documents;
         one that cannot be checked is kept as unverified."""
+        if item["source"] == "box":
+            # AJ7: the box's date is the one the prompts name, never another one
+            day = tablestore_date(item.get("value_text") or item.get("value"))
+            if day != self.today.isoformat():
+                return dict(item, source="unverified")
+            return dict(item, value=None, value_text=day, quote=None)
         if item["source"] not in ("request", "document", "answer"):
             return item
         quote = office_extract.normalize(item["quote"] or "")
@@ -2675,8 +2722,7 @@ class Task:
         for _ in range(RESPELL_ROUNDS + 1):
             step["sql"] = sql
             try:
-                return self._guard(step, self._shaped(self.store.query(sql, name=step["name"]),
-                                                      shape))
+                return self._guarded(step, sql, shape)
             except TableError as e:
                 respelt = self._respell(sql, e)
                 if respelt:
@@ -2690,7 +2736,14 @@ class Task:
                 repaired, sql = True, fixed[0]
                 step["respelt"].append("syntax: %s" % "; ".join(fixed[1]))
         step["sql"] = sql
-        return self._guard(step, self._shaped(self.store.query(sql, name=step["name"]), shape))
+        return self._guarded(step, sql, shape)
+
+    def _guarded(self, step, sql, shape):
+        found = self.store.query(sql, name=step["name"])
+        result = self._guard(step, self._shaped(found, shape))
+        if found.get("unread_dates") and isinstance(result, dict):
+            result.setdefault("unread_dates", found["unread_dates"])
+        return result
 
     def _shaped(self, result, shape):
         problem = shape(result) if shape else None
@@ -2861,6 +2914,28 @@ class Task:
         rows = {entry["name"]: entry["rows"] for entry in self.store.catalog()}
         return any(rows.get(name) for name in sources)
 
+    def _row_shape(self, result):
+        """AJ7: what the result's row count says against the source tables the query
+        reads (none of them an earlier result): a prompt asking once more, or None.
+        More rows than all of them hold is a join that repeats rows (a date row joined
+        to every number row of its sheet: 122 rows of 36 documents); one row per file
+        of files that hold several rows each is an item list cut to one item a file
+        (12 rows of 36 documents)."""
+        entries = {entry["name"]: entry for entry in self.store.catalog()}
+        own = {self.params_table, self.rules_table, self.figures_table} - {None}
+        read = [entries[name] for name in result.get("sources") or () if name in entries]
+        if not read or any(entry["kind"] != "source" for entry in read):
+            return None
+        read = [entry for entry in read if entry["name"] not in own]
+        total = sum(entry["rows"] or 0 for entry in read)
+        files = {(entry.get("source") or {}).get("file") for entry in read} - {None}
+        count = result["row_count"]
+        if total and count > total:
+            return ROWS_REPEATED_AGAIN % (count, len(read), total)
+        if len(files) >= 3 and count == len(files) and total >= 2 * count:
+            return ROW_PER_FILE_AGAIN % (count, len(files), total)
+        return None
+
     def _run_step(self, step, done):
         system = ANALYST.replace("{lang}", self.lang).replace("{functions}", FUNCTION_HELP)
         if llm.strict():
@@ -2868,6 +2943,7 @@ class Task:
         user = self._analyst_prompt(step, done)
         history, prompt, shown_empty, last = [], user, False, None
         budget, asked_sources, kept = SQL_NUM_PREDICT, False, None
+        asked_dates = asked_shape = False
         for attempt in range(1, self.limits.sql_attempts + 1):
             reply = self._call("sql", step["name"], system, prompt, history or None,
                                budget, retry=attempt > 1)
@@ -2907,6 +2983,19 @@ class Task:
             step["rows"] = result["row_count"]
             step["error"] = None
             step["percent"] = parse_percent(reply)
+            unread = result.get("unread_dates")
+            if unread and not asked_dates and attempt < self.limits.sql_attempts:
+                asked_dates = True
+                kept = kept or (step["sql"], step["percent"])
+                prompt = UNREAD_DATES_AGAIN % ", ".join("'%s'" % value for value in unread)
+                continue
+            shape = None if asked_shape or attempt >= self.limits.sql_attempts \
+                else self._row_shape(result)
+            if shape:
+                asked_shape = True
+                kept = kept or (step["sql"], step["percent"])
+                prompt = shape
+                continue
             if not shown_empty and self._empty_inputs(step, result):
                 shown_empty = True
                 prompt = ("The query ran but returned no rows, although the tables it reads "

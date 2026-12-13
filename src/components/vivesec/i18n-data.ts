@@ -7546,6 +7546,7 @@ const M: Record<string, Tri> = {
   default: ["alapértelmezett", "standard", "Standardwert"],
   assumed: ["feltételezett", "antaget", "angenommen"],
   "not verified": ["nem ellenőrzött", "ikke verificeret", "nicht überprüft"],
+  "the box's date": ["a box dátuma", "boksens dato", "Datum der Box"],
   "Working on the task": ["A feladat fut", "Opgaven er i gang", "Die Aufgabe läuft"],
   "method check": ["módszerkontroll", "metodekontrol", "Methodenprüfung"],
   "task control": ["feladatkontroll", "opgavekontrol", "Aufgabenkontrolle"],
