@@ -3379,7 +3379,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   "2026-W46" or "46. hét", a month, a quarter) and no source table has a date in it
   (another week's data stood in for it); an output column of the plan is empty in
   every row; an output has at least twice the rows of all the source tables
-  together (a join that multiplied rows); the request asks for sources or evidence
+  together (a join that multiplied rows; AJ8: not when one of its columns holds a
+  source table's column headers as values, "Hétfő" .. "Péntek" of a register with a
+  column per day, up to the source rows times those headers); the request asks for sources or evidence
   and an output column holding them (a source, evidence column; not one of what is
   missing, nor a note) is empty in some rows (UC31: half the questions without a
   source); an output whose title names a ranking, a breakdown or a summary

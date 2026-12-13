@@ -381,6 +381,20 @@ class OutputTest(Case):
         self.assertEqual(task_checks.fan_out(store, result["tables"], skip=set()),
                          [("Eltérésmátrix", 4, 1)])
 
+    def test_a_wide_table_turned_into_a_row_per_column_is_no_fan_out(self):
+        # AJ8 (.64): consulting hours per clinic and day from a register with a day column
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("rendelesi_idok", ["Rendelő", "Hétfő", "Kedd", "Szerda"],
+                   [["Belgyógyászat", "8-12", "8-12", "13-17"],
+                    ["Szemészet", "9-13", "9-13", "14-18"]], source={"file": "r.xlsx"})
+        rows = [[clinic, day, "8-12"] for clinic in ("Belgyógyászat", "Szemészet")
+                for day in ("Hétfő", "Kedd", "Szerda")]
+        self.assertEqual(task_checks.fan_out(store, [{"name": "T", "rows": rows}]), [])
+        twice = rows + rows
+        self.assertEqual(task_checks.fan_out(store, [{"name": "T", "rows": twice}]),
+                         [("T", 12, 2)])
+
     def test_a_complete_result_stays_done(self):
         model = ScriptedModel(plan(step("lista", output=True, title="Panaszok")),
                               sql("SELECT panasz, hibakod FROM panaszok"))
