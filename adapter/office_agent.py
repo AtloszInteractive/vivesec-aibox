@@ -99,6 +99,15 @@ plan is empty in every row, no output has twice the rows of all the sources; a
 failure leaves the result partial (incomplete). A plan whose needs the pack seems to
 lack is shown back to the planner once before they count as missing.
 
+Repeated rows (AJ2, repeated_rows.py). Every query's result is compared with the rows
+of the base tables it was derived from: identical rows the sources hold fewer times
+than the result (a UNION ALL over overlapping tables, the same list twice) are taken
+out by the engine before a later step reads the table, on every path (a retry, a
+correction); the result says so in a control of its own. Rows that repeat one source
+row but differ in a column (a join matching two rules) are shown to the analyst once;
+the same item held once by each of two files is a failed control (one file may
+restate the other), never removed by the code.
+
 Partial results (K1). When no output step could be computed, the steps that were
 (intermediate tables) are the result's tables, marked `working`, so the user sees what
 the engine computed and why the rest is missing; with none the result is failed and
@@ -153,6 +162,7 @@ import offer_lookup
 import period_checks
 import point_matrix
 import reasoning_regen
+import repeated_rows
 import requirement_register
 import source_instruction
 import secondary_source
@@ -226,6 +236,16 @@ SOURCE_GAP_AGAIN = (
     "anything about it, and leave its source empty then. Do not give many rows one shared "
     "wording. Reply with the whole query as {\"sql\": \"...\"}; if every row is right as it "
     "is, reply with the same query.")
+# AJ2: a query that repeats rows of its sources (a UNION ALL over tables that hold the
+# same rows, a join matching two rules of one item); identical repeats the engine takes
+# out itself (repeated_rows.py), these differ in a column and are asked about once
+REPEATED_AGAIN = (
+    "The query ran, but it repeats rows of the tables it reads: %s. Each row of a source "
+    "is one item and is one row of the result: a UNION ALL over tables that hold the same "
+    "rows, or a join that matches an item more than once (two rules, rates or limits of "
+    "the same kind), repeats it. Correct the query so that each item is one row (join on "
+    "the key that picks the one matching rule). If one row for each match is what the step "
+    "asks for, reply with the same query. Reply as {\"sql\": \"...\"}.")
 # With the model's thinking on (ADAPTER_THINK=on) the reasoning comes out of the
 # same num_predict: it gets a budget of its own on top of the answer's. A SQL step
 # often reasons for 10k tokens: 8192 left about one call in five with no answer.
@@ -2675,8 +2695,8 @@ class Task:
         for _ in range(RESPELL_ROUNDS + 1):
             step["sql"] = sql
             try:
-                return self._guard(step, self._shaped(self.store.query(sql, name=step["name"]),
-                                                      shape))
+                return self._repeats(step, self._guard(step, self._shaped(
+                    self.store.query(sql, name=step["name"]), shape)))
             except TableError as e:
                 respelt = self._respell(sql, e)
                 if respelt:
@@ -2690,7 +2710,29 @@ class Task:
                 repaired, sql = True, fixed[0]
                 step["respelt"].append("syntax: %s" % "; ".join(fixed[1]))
         step["sql"] = sql
-        return self._guard(step, self._shaped(self.store.query(sql, name=step["name"]), shape))
+        return self._repeats(step, self._guard(step, self._shaped(
+            self.store.query(sql, name=step["name"]), shape)))
+
+    def _repeats(self, step, result):
+        """AJ2: the rows the query repeated, against the base tables it was derived from and
+        the documents' text (repeated_rows.find): identical surplus copies go from the
+        stored table before any later step reads it; what was found is the step's
+        "repeated" (the groups removed, the same item of two files, a join's repeats)."""
+        step["repeated"] = None
+        try:
+            bases = repeated_rows.base_tables(self.store, result.get("sources") or ())
+        except TableError:
+            return result
+        found = repeated_rows.find(result["rows"], bases, self.sources)
+        if found["surplus"]:
+            self.store.delete_rows(result["name"], found["surplus"])
+            gone = set(found["surplus"])
+            result["rows"] = [row for index, row in enumerate(result["rows"])
+                              if index not in gone]
+            result["row_count"] = len(result["rows"])
+        if found["groups"] or found["files"] or found["joined"]:
+            step["repeated"] = {key: found[key] for key in ("groups", "files", "joined")}
+        return result
 
     def _shaped(self, result, shape):
         problem = shape(result) if shape else None
@@ -2867,7 +2909,7 @@ class Task:
             system += STRICT_LABEL_RULE.replace("{lang}", self.lang)
         user = self._analyst_prompt(step, done)
         history, prompt, shown_empty, last = [], user, False, None
-        budget, asked_sources, kept = SQL_NUM_PREDICT, False, None
+        budget, asked_sources, kept, asked_repeats = SQL_NUM_PREDICT, False, None, False
         for attempt in range(1, self.limits.sql_attempts + 1):
             reply = self._call("sql", step["name"], system, prompt, history or None,
                                budget, retry=attempt > 1)
@@ -2914,6 +2956,14 @@ class Task:
                           "compares (seconds and minutes), the join keys, and the text values "
                           "against the sample rows. If no rows is right, reply with the same "
                           'query; otherwise reply with the corrected one, as {"sql": "..."}.')
+                continue
+            joined = (step.get("repeated") or {}).get("joined")
+            if joined and not asked_repeats:
+                asked_repeats = True
+                prompt = REPEATED_AGAIN % "; ".join(
+                    "%s (%d rows, the sources hold it %d times)" % (
+                        repeated_rows.shown(item["row"]), item["copies"], item["held"])
+                    for item in joined[:repeated_rows.MAX_SHOWN])
                 continue
             gaps = None if asked_sources else self._source_gaps(step, result)
             if gaps:
@@ -3374,7 +3424,7 @@ class Task:
                     self.plan["methods"].append(record["method"])
             steps = [dict(step, status=STEP_PENDING, sql=None, table=None, rows=None,
                           attempts=0, respelt=[], error=None, percent=[], guarded=[], piped=[],
-                          restored=[])
+                          restored=[], repeated=None)
                      for step in self.plan["steps"]]
             self.plan["steps"] = steps
             missing = self._missing_inputs()
@@ -3963,6 +4013,35 @@ class Task:
                 "%s: %d rows, at least twice as many as all the source tables together "
                 "(%d): a join counted rows more than once" % (title, rows, source),
                 table=title, n=rows, source=source)
+        for step in steps:
+            # AJ2: the rows the query repeated: the copies the engine took out (a passed
+            # control saying so), the same item of two files (failed: one may restate the
+            # other)
+            repeated = step.get("repeated") if step["status"] == STEP_DONE else None
+            if not repeated:
+                continue
+            title = step["title"] or step["name"]
+            if repeated["groups"]:
+                removed = sum(group["copies"] - group["kept"] for group in repeated["groups"])
+                items = "; ".join(repeated_rows.shown(group["row"], 4)
+                                  for group in repeated["groups"][:repeated_rows.MAX_SHOWN])
+                self.controls.append({
+                    "name": clean_name("content_repeats_" + step["name"]),
+                    "rule": "%s: every item is one row (the box took out %d rows the query "
+                            "repeated: %s)" % (title, removed, items),
+                    "uses": [step["name"]], "engine": True,
+                    "wording": {"key": "control_repeats_removed", "table": title,
+                                "n": removed, "items": items},
+                    "sql": None, "table": None, "rows": 0, "sample": None,
+                    "status": CHECK_PASSED, "error": None, "unchecked": None})
+            if repeated["files"]:
+                items = "; ".join("%s (%s)" % (repeated_rows.shown(item["row"], 4),
+                                               ", ".join(item["files"]))
+                                  for item in repeated["files"][:repeated_rows.MAX_SHOWN])
+                add("content_repeats_files_" + step["name"], "control_repeats_files",
+                    "%s: no item is listed twice (%d rows are the same item in two files: %s)"
+                    % (title, len(repeated["files"]), items), rows=len(repeated["files"]),
+                    table=title, n=len(repeated["files"]), items=items)
         for step in steps:
             # X26: the engine downgraded a "met" nothing backed; the result shows the
             # corrected status, and is not done: the pairing of the step was wrong
@@ -4622,7 +4701,7 @@ class Task:
             "steps": [{key: step.get(key) for key in
                        ("name", "title", "task", "uses", "output", "status", "sql", "table",
                         "rows", "attempts", "respelt", "percent", "guarded", "regenerated",
-                        "restored", "overlooked", "piped", "points", "error")}
+                        "restored", "overlooked", "piped", "points", "repeated", "error")}
                       for step in steps],
             "trace": self.store.trace(),
             "sources": self._source_list(),

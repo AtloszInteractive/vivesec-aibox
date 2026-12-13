@@ -403,6 +403,42 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(report["summary"], "Az L1 OEE-je 84,6%, a sor azonban jó.")
         self.assertEqual(report["sections"][0]["text"], "A szabály azonban egyértelmű.")
 
+    def test_a_count_the_tables_do_not_give_is_asked_again_then_left_out(self):
+        # AJ2 (.64): "hat munkavállaló" over a check of seven, whose 28 rows the editor saw
+        # only the first 25 of
+        result = fake_result(controls=[])
+        names = ["Kovács Anna", "Nagy Péter", "Szabó Eszter", "Tóth Gábor", "Horváth Lilla",
+                 "Varga Bence", "Kiss Dóra"]
+        result["tables"].append({
+            "name": "Ellenőrzés", "table": "ellenorzes", "origin": "plan",
+            "step": "ellenorzes", "columns": ["Munkavállaló", "Tétel", "Eltérés"],
+            "keys": ["munkavallalo", "tetel", "elteres"], "formats": None,
+            "rows": [[name, item, 0 if name == "Kovács Anna" else 500]
+                     for name in names for item in ("Napidíj", "Szállás", "Parkolás",
+                                                    "Útdíj")]})
+        wrong = editor(summary="Hat munkavállaló elszámolását ellenőriztük. Hat "
+                               "munkavállalónál találtunk eltérést.",
+                       sections=[{"heading": "Eltérések", "text": "Lásd a táblát.",
+                                  "tables": ["t3"]}])
+        model = agent_test.ScriptedModel(wrong, wrong)
+        report = tr.describe(result, model)
+        self.assertIn("different values in all rows (how many of each there are): "
+                      "Munkavállaló: 7; Tétel: 4", model.calls[0]["user"])
+        self.assertIn("(3 more rows, not shown", model.calls[0]["user"])
+        self.assertIn("Your text gives counts the tables do not: \"Hat munkavállaló\" (the "
+                      "table \"Ellenőrzés\" holds 7 different values of \"Munkavállaló\" in "
+                      "28 rows)", model.calls[1]["user"])
+        # the part ("hat munkavállalónál ... eltérés") is a count the table gives
+        self.assertEqual(report["summary"], "Hat munkavállalónál találtunk eltérést.")
+        self.assertEqual(report["editor"]["count_claims"],
+                         ["Hat munkavállaló elszámolását ellenőriztük."])
+        right = editor(summary="Hét munkavállaló elszámolását ellenőriztük.")
+        model = agent_test.ScriptedModel(right, right)
+        self.assertEqual(tr.describe(result, model)["summary"],
+                         "Hét munkavállaló elszámolását ellenőriztük.")
+        self.assertFalse(any("counts the tables do not" in call["user"]
+                             for call in model.calls))
+
     def test_a_ranking_other_than_the_tables_own_is_asked_again_then_left_out(self):
         # 44/3 (AF4): the second of the table left out of "the largest decreases"
         result = fake_result(controls=[])

@@ -58,6 +58,10 @@ class VerifyTest(unittest.TestCase):
     def test_repeated_items_are_kept_once(self):
         kept, _ = verify([item(), item(), item(subject="Béta Kft")], TEXTS)
         self.assertEqual([row["subject"] for row in kept], ["Alfa Kft", "Béta Kft"])
+        # AJ2: the same words, document and value listed again under another name and kind
+        kept, _ = verify([item(), item(kind="record", name="price_increase"),
+                          item(name="index", subject="alfa kft")], TEXTS)
+        self.assertEqual([row["name"] for row in kept], ["indexation_rate"])
 
 
 class NumbersTest(unittest.TestCase):
