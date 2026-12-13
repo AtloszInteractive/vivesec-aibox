@@ -1858,6 +1858,12 @@ class LetterSummaryTest(unittest.TestCase):
         self.assertEqual(tr.letter_summary(kept, title, "hu"), kept)
         self.assertEqual(tr.letter_summary("", title, "hu"), "")
 
+    def test_the_editor_gets_the_counts_of_a_few_valued_column(self):
+        table = {"columns": ["Pont", "Szint"], "rows": [[str(i), "Piros" if i < 4 else "Sárga"]
+                                                        for i in range(8)]}
+        self.assertEqual(tr.value_counts(table), [("Szint", [("Piros", 4), ("Sárga", 4)])])
+        self.assertEqual(tr.value_counts({"columns": ["A"], "rows": [["x"], ["y"]]}), [])
+
 
 if __name__ == "__main__":
     unittest.main()
