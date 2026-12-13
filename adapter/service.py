@@ -269,6 +269,7 @@ import named_files  # noqa: E402
 import negative_claim  # noqa: E402
 import chat_focus  # noqa: E402
 import chat_followup  # noqa: E402
+import cross_lingual  # noqa: E402
 import office_grounding  # noqa: E402
 import office_agent  # noqa: E402
 import office_batch  # noqa: E402
@@ -362,6 +363,9 @@ def _chat_top_k(value):
 
 
 OFFICE_CHAT_TOP_K = _chat_top_k(os.environ.get("ADAPTER_CHAT_TOP_K"))
+# AJ16: an Office chat question in another language than its passages is searched in
+# theirs too (cross_lingual.py); ADAPTER_CROSS_LINGUAL=off turns it off.
+CROSS_LINGUAL = cross_lingual.enabled()
 # Whole-document analysis (#analyze) feeds the ENTIRE file to the model, so it
 # needs both a wider context budget and a matching model context window —
 # without the latter Ollama truncates the prompt and the tail of the document
@@ -3439,8 +3443,9 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         # the caller's whole scope (the same search, ACL and access), and the box then
         # says it searched there, not in the guessed folders.
         try:
-            wide, wide_info = _office_widened(retrieval_query, top_k, req_scope, access, lang,
-                                              deadline=widen_until)
+            wide, wide_info = _office_widened(
+                retrieval_query, top_k, req_scope, access, lang, deadline=widen_until,
+                alternates=(office_focus.get("cross_lingual") or {}).get("alternates"))
         except Exception as e:  # noqa: BLE001 -- the focus's answer stays
             sys.stderr.write("[adapter] office chat: wide search skipped, the focus's answer "
                              "stays (%s: %s)\n" % (type(e).__name__, e))
@@ -6339,11 +6344,14 @@ def _scope_readable(req_scope, access):
                for path in _suggest_files(req_scope, access))
 
 
-def _office_search(req_scope, access, deadline=None):
+def _office_search(req_scope, access, deadline=None, alternates=None):
     """The Office chat's RAG search for the caller: search(question, top_k,
     max_tokens, source_paths) inside its scope and access (empty source_paths:
     the whole scope). `deadline` (time.monotonic()): every search must end by
-    then (TimeoutError once it passed)."""
+    then (TimeoutError once it passed). `alternates`: the question in the
+    documents' language too (AJ16, cross_lingual.py)."""
+    extra = {"alternates": list(alternates)} if alternates else {}
+
     def search(text, k, tokens, paths):
         bound = {}
         if deadline is not None:
@@ -6356,10 +6364,31 @@ def _office_search(req_scope, access, deadline=None):
                              "corpus_ids": list(req_scope.corpus_ids),
                              "question": text, "top_k": k, "max_context_tokens": tokens,
                              "source_paths": list(paths or []), "evidence_chunk_ids": [],
-                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS},
+                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS,
+                             **extra},
                             **bound)
         return _visible_contexts(res.get("contexts") or [], access)
     return search
+
+
+def _cross_lingual(question, req_scope, access):
+    """AJ16: (retarget, cross) of an Office chat question for chat_focus.retrieve:
+    given the passages of its first search, the search that sends the question
+    translated into their language too when they are written in another language
+    than it (cross_lingual.prepare), else None; `cross` gets {lang, alternates}
+    (or {lang, alternates: [], failed} when the translation failed)."""
+    cross = {}
+    if not CROSS_LINGUAL:
+        return None, cross
+
+    def retarget(contexts):
+        cross.update(cross_lingual.prepare(question, contexts, llm.detect_lang(question),
+                                           llm.detect_lang, llm.translate_query))
+        if not cross.get("alternates"):
+            return None
+        return (_office_search(req_scope, access, alternates=cross["alternates"]),
+                cross["alternates"][0])
+    return retarget, cross
 
 
 def _office_chat_contexts(query, question, top_k, req_scope, access, source_paths,
@@ -6369,34 +6398,43 @@ def _office_chat_contexts(query, question, top_k, req_scope, access, source_path
     ("UC11") or a folder name; else the files the proposal's weighing picks from
     a wider search, our own outputs taken out before the cut. Everything inside
     the caller's scope and access; a translation of a file in the answer's
-    language `lang` gives way to it (AA9). ADAPTER_CHAT_TOP_K, when set, replaces
+    language `lang` gives way to it (AA9). A question written in another language
+    than the passages is searched in theirs too, and a folder's single weak passage
+    beside the main folders' gives way (AJ16). ADAPTER_CHAT_TOP_K, when set, replaces
     the request's top_k. Returns (contexts, info)."""
     top_k = OFFICE_CHAT_TOP_K or top_k
     result_folder = OFFICE_TASK["result_folder"]
     roots = list(req_scope.drive_roots)
-    search = _office_search(req_scope, access)
     named = [str(path) for path in source_paths or () if path]
     files = [] if named else _suggest_files(req_scope, access)
     keep = (lambda path: True) if named else (lambda path: not workpack.not_a_source(
         path or "", result_folder, roots))
+    retarget, cross = _cross_lingual(question, req_scope, access)
     naming = query if question == query else "%s\n%s" % (query, question)
-    return chat_focus.retrieve(question, search, top_k, MAX_CONTEXT_TOKENS, files, roots,
-                               named=named, keep=keep,
-                               headers=lambda: _suggest_headers(req_scope, access, files),
-                               naming=naming, lang=lang, lang_of=llm.detect_lang)
+    contexts, info = chat_focus.retrieve(
+        question, _office_search(req_scope, access), top_k, MAX_CONTEXT_TOKENS, files, roots,
+        named=named, keep=keep, headers=lambda: _suggest_headers(req_scope, access, files),
+        naming=naming, lang=lang, lang_of=llm.detect_lang, retarget=retarget)
+    if cross:
+        info["cross_lingual"] = cross
+    return contexts, info
 
 
-def _office_widened(question, top_k, req_scope, access, lang=None, deadline=None):
+def _office_widened(question, top_k, req_scope, access, lang=None, deadline=None,
+                    alternates=None):
     """X17: the wide search's passages over the caller's whole scope (its ACL and
-    access, never wider), our own outputs left out as on the first search:
-    (contexts, info) of chat_focus.widen; done by `deadline` (_office_search)."""
+    access, never wider), our own outputs left out as on the first search, with the
+    first search's `alternates` (AJ16): (contexts, info) of chat_focus.widen; done by
+    `deadline` (_office_search)."""
     top_k = OFFICE_CHAT_TOP_K or top_k
     result_folder = OFFICE_TASK["result_folder"]
     roots = list(req_scope.drive_roots)
     contexts, info = chat_focus.widen(
-        question, _office_search(req_scope, access, deadline), top_k, MAX_CONTEXT_TOKENS,
+        question, _office_search(req_scope, access, deadline, alternates), top_k,
+        MAX_CONTEXT_TOKENS,
         keep=lambda path: not workpack.not_a_source(path or "", result_folder, roots),
-        lang=lang, lang_of=llm.detect_lang)
+        lang=lang, lang_of=llm.detect_lang, files=_suggest_files(req_scope, access),
+        roots=roots)
     return [c for c in contexts if not docgen.has_audit(c.get("text"))], info
 
 

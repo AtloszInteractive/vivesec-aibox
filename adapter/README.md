@@ -62,6 +62,8 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_WATCHDOG_SECONDS`   | `90`                    | status watchdog window           |
 | `ADAPTER_MAX_CONTEXT_TOKENS` | `4000`                  | query context budget             |
 | `ADAPTER_CHAT_TOP_K`         | *(unset: the request's)* | passages of an Office chat question (1..20; Spark qwen4: `10`) |
+| `ADAPTER_CROSS_LINGUAL`      | `on`                    | `off`: an Office chat question in another language than its passages is not searched in theirs too (AJ16, below) |
+| `ADAPTER_TRANSLATE_TIMEOUT`  | `60`                    | seconds of that translation call, its GPU wait included |
 | `ADAPTER_SECONDARY_SOURCES`  | `on`                    | `off`: presentations, summaries and guides are not set apart from the primary documents (40/7, 41/4, below) |
 | `ADAPTER_INTEGRATION`        | `vivesecbox`            | `vivesecbox` or `standalone` (E27) |
 | `ADAPTER_THINK` / `ADAPTER_THINK_LEVEL` | *(unset)*  | `think: false/true`, or a named level (`think: "low"`) in place of it |
@@ -4060,7 +4062,7 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
   other language holds, stay; named or selected files are never touched. The
   reply's `office_focus.translations` counts the passages that gave way.
 - The reply carries `office_focus` `{basis (named|code|folder|focus|search),
-  folders, codes, units[, fallback, narrowed, translations]}` and `retrieval_debug.retrieval:
+  folders, codes, units[, fallback, narrowed, translations, strays, cross_lingual]}` and `retrieval_debug.retrieval:
   "office-focus"`.
 - **How many passages**: the request's `top_k` (the UI sends 5), or
   `ADAPTER_CHAT_TOP_K` when set (1..20, larger values capped at 20; empty,
@@ -4089,8 +4091,30 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
 - **Word stems** (R-K11): every search of the Office chat asks the RAG for the
   keyword search by word stems (`lexical_stems`, `chat_focus.SEARCH_OPTIONS`):
   "titkosítással" and "vivesecboxon" find "titkosítást" and "ViVeSecBox".
+- **Another language** (AJ16, `cross_lingual.py`): when most passages of the
+  question's first search (at least 2, at least half of those of a known language)
+  are written in another language than the question (an English question on a
+  Hungarian knowledge pack), the question is translated into theirs once
+  (`llm.translate_query`, ADAPTER_TRANSLATE_TIMEOUT) and every search of the
+  request sends it to the RAG as `alternates` (one more vector run, its words in
+  the keyword search, which cannot match across languages); the first search is
+  made again with it. The weighed focus is checked (`uncertain`, `weak`) with the
+  question's terms and, apart, with the translation's: a focus doubtful in either
+  gives way. A failed or untrusted translation (empty, unchanged, far longer)
+  leaves the search as it was. `office_focus.cross_lingual` says `{lang,
+  alternates[, failed]}`. `ADAPTER_CROSS_LINGUAL=off` turns it off.
+- **One or two folders** (AJ16, `chat_focus.coherent`): the passages of the wide
+  search and of a weighed focus come from the main folders: the one most of them
+  come from and the one of the passage nearest the question by score. A folder
+  with a single passage that stands `STRAY_MARGIN` (0.05) or more below their best
+  and writes no more of the question's terms than their passages gives its place
+  to the next passage of a main folder. The folders are the first ones below the
+  deepest folder holding every file of the scope on the drive, so the sub-folders
+  of one pack count as one. Named files, a code and a named folder are not
+  touched. `office_focus.strays` counts the passages that gave way.
 
-No new variable. The Matrix AI is unchanged. Measured without a box by
+No new variable for R-K9 (AJ16 added `ADAPTER_CROSS_LINGUAL` and
+`ADAPTER_TRANSLATE_TIMEOUT`). The Matrix AI is unchanged. Measured without a box by
 `harness/usecase_eval.py chat` (fallback embedding; the real embedding's ranking
 decides the absolute figures).
 
