@@ -1950,10 +1950,11 @@ def _source_headers(store):
     return {name: header for name, header in found.items() if name not in clash}
 
 
-def _readable_headers(report, heads, lang):
+def _readable_headers(report, heads, lang, tables=None):
     """The engine's own column (`_row`) as words, and a result column that only shows
-    its query alias ("ervenyes_ig") as the header of the source column it keeps."""
-    for table in report["tables"]:
+    its query alias ("ervenyes_ig") as the header of the source column it keeps.
+    `tables`: the tables to see to, the report's result tables by default."""
+    for table in report["tables"] if tables is None else tables:
         keys = table.get("keys") or []
         for index, label in enumerate(table["columns"]):
             key = str(keys[index]) if index < len(keys) else str(label)
@@ -2005,7 +2006,7 @@ def _accent_forms(store, texts, query):
     return forms
 
 
-def _accented_headers(report, store, texts, query, lang):
+def _accented_headers(report, store, texts, query, lang, tables=None):
     """Q8 (R-M4, 4th part): a column label written without accents ("Tanusitvany
     azonosito", "ervenyes ig": a query alias or an extracted field that names no source
     column exactly) gets the accents its words have in the sources ("Tanúsítvány
@@ -2013,14 +2014,16 @@ def _accented_headers(report, store, texts, query, lang):
     has an accent already, and an English report, stay as they are. A parameter's label
     gets them too: its name is an ASCII snake_case one ("elteresi_szintek"), shown as it
     is when no editor translated it (a failed task's report has none; UC04: "Elteresi
-    szintek")."""
+    szintek"). `tables`: the tables to see to, the report's result tables by default
+    (50/3: the workbook's tables behind a letter)."""
     if lang == "en":
         return
+    tables = report["tables"] if tables is None else tables
 
     def plain(label):
         return isinstance(label, str) and label.isascii() and _WORD.search(label)
 
-    labels = [label for table in report["tables"] for label in table["columns"]
+    labels = [label for table in tables for label in table["columns"]
               if plain(label)] + \
         [row.get("label") for row in report.get("parameters") or [] if plain(row.get("label"))]
     if not labels:
@@ -2038,7 +2041,7 @@ def _accented_headers(report, store, texts, query, lang):
             return spelt.upper()
         return spelt[:1].upper() + spelt[1:] if word[:1].isupper() else spelt
 
-    for table in report["tables"]:
+    for table in tables:
         table["columns"] = [_WORD.sub(swap, label)
                             if isinstance(label, str) and label.isascii() else label
                             for label in table["columns"]]
@@ -2806,6 +2809,10 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     report["data_tables"] = [dict(table, name=pretty_label(table["name"]),
                                   columns=[pretty_label(c) for c in table["columns"]])
                              for table in _tables(result, lang) if table["rows"]]
+    # 50/3 (AI3): their headers read as the result tables' do (source headers, accents)
+    _readable_headers(report, _source_headers(store), lang, tables=report["data_tables"])
+    _accented_headers(report, store, texts, result.get("request"), lang,
+                      tables=report["data_tables"])
     report["status_line"] = phrase("status_prose", lang)
     # the planner's words are about a calculation that did not take place
     report["assumptions"], report["not_covered"] = [], []

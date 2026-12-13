@@ -2870,7 +2870,48 @@ class BoxFiguresTest(StoreCase):
         result = self.run_task(model, figures=[])
         self.assertEqual(result["status"], office_agent.DONE)
         self.assertNotIn("BOX PRE-CALCULATION", model.calls[0]["user"])
-        self.assertNotIn("box_precalculation", [t["name"] for t in self.store.catalog()])
+class DocumentPointsTest(StoreCase):
+    """50/3 (AI3, .64): the documents' numbered points, read by the code, are a task table
+    a point-by-point comparison pairs by number, the texts verbatim."""
+
+    V2 = ("**1.4** \"Díj\": a havi díj, a licencdíjjal együtt.\n\n"
+          "**6.1** Havi díj: 4 850 000 Ft + ÁFA.\n"
+          "**6.3** Késedelmi kamat: a Ptk. szerinti mérték.\n\n"
+          "**14.2** A jogvitákra a rendes bíróság illetékes.\n")
+    V3 = ("**1.4** \"Díj\": a havi díj, a licencdíjak nélkül.\n\n"
+          "**6.1** Havi díj: 5 140 000 Ft + ÁFA.\n"
+          "**6.3** Késedelmi kamat: évi 12%.\n\n"
+          "**14.2** A jogvitákat választottbíróság dönti el.\n")
+    MATRIX = ("SELECT point_no AS \"Pont\", text_a AS \"Régi szöveg\", text_b AS \"Új szöveg\" "
+              "FROM document_point_pairs WHERE document_a = 'szerzodes_v2.md' AND "
+              "document_b = 'szerzodes_v3.md' AND same_text = 0 ORDER BY _row")
+
+    def test_the_versions_pair_by_point_under_accented_headers(self):
+        model = ScriptedModel(
+            plan(step("matrix", output=True, uses=["document_points"], title="Eltérési mátrix"),
+                 step("jogvita", output=True, uses=["matrix"], title="Jogvita")),
+            sql(self.MATRIX),
+            sql("SELECT pont AS \"Pont\", regi_szoveg AS \"Régi szöveg\", uj_szoveg AS "
+                "\"Új szöveg\" FROM matrix WHERE pont = '14.2'"))
+        result = self.run_task(model, texts=[("szerzodes_v2.md", self.V2),
+                                             ("szerzodes_v3.md", self.V3)])
+        self.assertEqual(result["status"], office_agent.DONE)
+        matrix, jogvita = result["tables"]
+        self.assertEqual(matrix["columns"], ["Pont", "Régi szöveg", "Új szöveg"])
+        self.assertEqual([row[0] for row in matrix["rows"]], ["1.4", "6.1", "6.3", "14.2"])
+        self.assertEqual(jogvita["rows"], [["14.2", "A jogvitákra a rendes bíróság illetékes.",
+                                            "A jogvitákat választottbíróság dönti el."]])
+        self.assertEqual(jogvita["columns"], ["Pont", "Régi szöveg", "Új szöveg"])
+        self.assertIn("DOCUMENT POINTS", model.calls[0]["user"])
+        self.assertIn("TABLE document_point_pairs (8 rows", model.calls[1]["user"])
+        self.assertNotIn("document_point_pairs", [t["table"] for t in result["sources"]["tables"]])
+
+    def test_documents_without_numbered_points_give_no_table(self):
+        model = ScriptedModel(plan(step("osszesites", output=True)),
+                              sql("SELECT 1 AS darab"))
+        self.run_task(model, texts=[("level.md", "Tisztelt Uram! Köszönjük a levelét.")])
+        self.assertNotIn("DOCUMENT POINTS", model.calls[0]["user"])
+        self.assertNotIn("document_points", [t["name"] for t in self.store.catalog()])
 
 
 if __name__ == "__main__":

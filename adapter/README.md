@@ -4361,6 +4361,24 @@ figures from that table and never work them out again, and an engine control
 tables state no number within 1 of a client's surplus or margin is partial (incomplete),
 never "every step done".
 
+50/3 (AI3 .64: in the task's own workbook the 14.2 row held the 3rd version's text
+under "Régi szöveg", 6.3 and 9.1 had no old text, 1.4 held the 6.1 fee): a point-by-point
+comparison of document versions was put together from the extracted rules, the point
+guessed from each rule's name. `document_points.py` now reads the numbered points of the
+documents (a line starting "6.1", "**14.2**", "3.", "5. §"; its text verbatim, a sentence
+cut over lines or listed items running on) into the task table `document_points`
+(document_name, point_no as text, point_text; a document needs two points at least),
+and pairs two documents that share two point numbers or more (versions) in
+`document_point_pairs` (document_a, document_b, point_no, text_a, text_b, same_text; both
+orders), so a comparison only chooses the old and the new document: a live run joined
+the points itself with the documents' filters in a FULL JOIN's ON clause and listed
+every point three times. Every prompt shows a few rows of both and says to read the
+pairs, never the rules. An output step's aliases are quoted headers with their accents (`AS "Régi
+szöveg"`), and the workbook behind a letter (`data_tables`) gets the source headers and
+the accents of the sources as the report's tables do. `xlsx.sheet_names` shortens a name
+over 31 characters where it reads well: a trailing note in brackets first, else at a word
+boundary with "…".
+
 36/1 (Z1, where two runs of the same request part): every model call of a task or a
 chat answer that goes through `llm._chat_call` is traced by a 16-hex SHA-256 of its
 request (messages, model, options, format; not the `stream` flag) and of its reply
