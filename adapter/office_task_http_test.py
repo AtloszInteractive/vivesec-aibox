@@ -523,6 +523,19 @@ class TaskRunTest(TaskHttpCase):
         job = restarted.get("u", "/d", "j1")
         self.assertEqual((job["status"], job["error"]), ("interrupted", "box_shutdown"))
 
+    def test_the_status_names_the_shutdown_under_way_without_who_asked(self):
+        import box_power
+        boot = "a1cae9ab-cefd-428a-8947-163eb5088a23"
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.assertIsNone(self.service.status_payload(False, False)["shutdown"])
+        with open(os.path.join(folder.name, "state.json"), "w", encoding="utf-8") as handle:
+            json.dump({"phase": "draining", "boot_id": boot, "action": "reboot", "mode": "wait",
+                       "by": "admin"}, handle)
+        with patch.object(self.service, "POWER", box_power.PowerChannel(folder.name, boot_id=boot)):
+            shutdown = self.service.status_payload(False, False)["shutdown"]
+        self.assertEqual(shutdown, {"phase": "draining", "action": "reboot"})
+
     def test_a_running_task_stops_after_its_model_call(self):
         self.model.hold = threading.Event()
         self.addCleanup(self.model.hold.set)

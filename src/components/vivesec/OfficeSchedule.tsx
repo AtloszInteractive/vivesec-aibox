@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CalendarClock, Loader2, Pause, Pencil, Play, Trash2, Zap } from "lucide-react";
 import { toast } from "sonner";
+import { shutdownSourceText } from "@/lib/rag/box-shutdown";
 import { useLang } from "./i18n";
 import { ACCENT } from "./brand";
 import { boxTimeText, ruleText, scheduleOutcomeText, skipReasonText } from "./schedule-text";
@@ -125,7 +126,7 @@ export function scheduleErrorText(err: unknown, tm: Tm): string {
     case "queue_full":
       return tm("Too many tasks are waiting: try again later.");
     case "box_shutting_down":
-      return tm("The AI Box is shutting down and takes no new tasks. Try again after it is back.");
+      return tm(shutdownSourceText());
     case "source_unavailable":
       return tm("The files cannot be reached right now: try again later.");
     case "lifecycle_unavailable":

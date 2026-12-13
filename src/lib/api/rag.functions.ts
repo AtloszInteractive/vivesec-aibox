@@ -112,6 +112,7 @@ import {
   type DocumentPreview,
 } from "../rag/adapter-client";
 import type { BoxVersion } from "../build-info";
+import type { BoxShutdown } from "../rag/box-shutdown";
 
 export type {
   ChatProfile,
@@ -259,6 +260,7 @@ export type RagHealth = {
   app?: AdapterApp;
   chatPolicy?: ChatPolicy;
   version?: BoxVersion | null;
+  shutdown?: BoxShutdown | null;
   error?: string;
 };
 
@@ -278,6 +280,7 @@ export async function ragHealth(): Promise<RagHealth> {
       app: status.app,
       chatPolicy: status.chatPolicy,
       version: status.version ?? null,
+      shutdown: status.shutdown ?? null,
       mode: status.uiReady
         ? "aibox-adapter (/api/v1/ui)"
         : status.locked

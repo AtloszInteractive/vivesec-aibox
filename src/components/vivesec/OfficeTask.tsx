@@ -30,6 +30,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
+import { shutdownSourceText } from "@/lib/rag/box-shutdown";
 import { useLang, type Lang } from "./i18n";
 import { formatDateTime } from "./date-format";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
@@ -216,7 +217,7 @@ function codeText(code: string, status: number | undefined, tm: Tm): string | nu
     case "queue_full":
       return tm("Too many of your tasks are waiting. Try again when one has finished.");
     case "box_shutting_down":
-      return tm("The AI Box is shutting down and takes no new tasks. Try again after it is back.");
+      return tm(shutdownSourceText());
     case "source_unavailable":
       return tm("The files cannot be reached right now. Try again later.");
     case "too_many_files":
@@ -308,7 +309,7 @@ export function officeErrorText(err: unknown, tm: Tm, drive = ""): string {
   if (/Missing VVS-Drive header/i.test(message)) return tm(NO_ROOM);
   // a frame socket that rejects the answer keeps only the code in the message
   if (!(err instanceof AdapterError) && /\bbox_shutting_down\b/.test(message)) {
-    return tm("The AI Box is shutting down and takes no new tasks. Try again after it is back.");
+    return tm(shutdownSourceText());
   }
   if (/unknown proposal_id/i.test(message)) {
     return tm("This proposal has expired or has already been started.");
