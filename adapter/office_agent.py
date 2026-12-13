@@ -3860,9 +3860,9 @@ class Task:
             findings[-1]["hint"] = "Compare the values in one form, not as text: a time " \
                 "range 8–12 = 8:00-12:00 = 08.00–12.00 óra, a day without hours ('-', " \
                 "'closed', 'zárva', 'nincs rendelés') is the same on both sides, a date or " \
-                "a number written otherwise is the same value. Normalize both sides before " \
-                "comparing (or judge each row from its two values), and set these rows' " \
-                "verdict right."
+                "a number written otherwise is the same value. Use the engine's " \
+                "same_value(a, b) (1 when the same) for the verdict, never your own string " \
+                "handling, and set these rows' verdict right."
         # AJ8 (live run of the fix): the leaflet's "13:00 - 17:00" typed as "13:00-16:00"
         for title, column, wrong in value_compare.transcribed(outputs, self.sources):
             items = "; ".join("%s: %s, %s: %s" % (label, _shown(cell), _file_name(path),
@@ -3883,8 +3883,8 @@ class Task:
                 rows, table=title, column=column, n=rows)
             findings[-1]["hint"] = "Compare the values in one form, not as text (a time " \
                 "range 8–12 = 8:00-12:00, a date or a number written otherwise): put the two " \
-                "compared values in columns of their own, normalized, and mark a row as " \
-                "different only when the values differ."
+                "compared values in columns of their own and mark a row as different only " \
+                "when the engine's same_value(a, b) is 0."
         for title, cells in value_compare.header_cells(outputs, self.sources):
             items = "; ".join("%s: %s" % (column, _shown(value)) for column, value in cells)
             add("item_header_" + title, "control_header_cells",

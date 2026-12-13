@@ -3402,7 +3402,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   a compared column holding what the documents write (the one agreeing with them in
   most rows) fails on a row whose value is not the one the document writes on the
   row's line (the document naming a text cell of the row, its line naming another:
-  "Csütörtök: 13:00 - 17:00"; `control_compare_source`);
+  "Csütörtök: 13:00 - 17:00"; `control_compare_source`). The table engine gives the
+  queries `same_value(a, b)` and `norm_value(x)` (`tablestore.py`, the same reading),
+  named in every SQL prompt and in the reviewer's hint;
   one of at least three rows that differs in every row while the code cannot compare
   its values (no list of exceptions) fails as suspicious
   (`control_compare_all_differ`); a cell holding its own column's header or a

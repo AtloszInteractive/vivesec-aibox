@@ -135,6 +135,19 @@ class TranscribedTest(unittest.TestCase):
         self.assertEqual(value_compare.transcribed([self.table("13–17")], self.TEXTS), [])
 
 
+class SqlFunctionsTest(unittest.TestCase):
+    def test_same_value_and_norm_value_in_a_query(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("t", ["a", "b"], [["8–12", "8:00-12:00"], ["zárva", "-"],
+                                     ["13:00 - 17:00", "13:00-16:00"],
+                                     ["2026. 01. 15.", "2026-01-15"], ["Kovács", "kovacs"]])
+        result = store.query("SELECT same_value(a, b), norm_value(a) FROM t")
+        self.assertEqual(result["rows"], [[1, "08:00-12:00"], [1, "closed"],
+                                          [0, "13:00-17:00"], [1, "2026-01-15"],
+                                          [1, "kovacs"]])
+
+
 class AgentTest(unittest.TestCase):
     """AJ8 (.64): every consulting hour marked different, the forms compared as text."""
 
