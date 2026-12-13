@@ -1193,6 +1193,11 @@ class AgentReportTest(unittest.TestCase):
 
 
 class DeckOutlineTest(unittest.TestCase):
+    def setUp(self):
+        # no rag_service here: the dictionary cannot tell (a test that needs it patches it again)
+        patcher = patch.object(tr.spelling, "rejected", lambda words, lang: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
     """E32b B3: the deck follows the slides the request or an outline file lists. The
     model is scripted: these tests say nothing about a real model's content."""
 
@@ -1419,6 +1424,44 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertIn("slideLayout4.xml", parts.read("ppt/slides/_rels/slide4.xml.rels")
                       .decode())                            # the two-content layout
         self.assertIn("stabil", parts.read("ppt/slides/slide4.xml").decode("utf-8"))
+
+    def test_a_word_nobody_wrote_is_replaced_by_the_reports_own_sentence(self):
+        # AJ13: "thassalasság", "vártpontelt" in a Hungarian deck
+        invented = {"thassalasság", "vártpontelt"}
+        asked = []
+
+        def rejected(words, lang):
+            asked.append((list(words), lang))
+            return {word for word in words if word in invented}
+
+        slides = (
+            {"kind": "cover", "title": "Az L1 sor hozza a célt"},
+            {"kind": "bullets", "title": "Gépek",
+             "bullets": ["A tábla 2 gépet vártpontelt mutat.", "stabil működés",
+                         "Teljesen thassalasság vártpontelt."],
+             "notes": "A cél 85%."},
+            {"kind": "closing", "title": "Következő lépés", "bullets": ["Mérjük újra."]})
+        with patch.object(tr.spelling, "rejected", rejected):
+            _, deck, _ = self.plan("Készíts prezentációt a Q4 értékesítésről.",
+                                   self.design(*slides))
+        shown = deck["slides"][1]
+        self.assertEqual(shown["bullets"], ["A tábla 2 gépet mutat.", "stabil működés"])
+        self.assertEqual(shown["title"], "Gépek")
+        self.assertEqual(shown["notes"], "A cél 85%.")
+        self.assertTrue(all(lang == "Hungarian" for _, lang in asked))
+        self.assertNotIn("a", [word for words, _ in asked for word in words])
+        text = json.dumps(deck, ensure_ascii=False)
+        self.assertNotIn("thassalasság", text)
+        self.assertNotIn("vártpontelt", text)
+
+    def test_a_dictionary_that_cannot_tell_leaves_the_text_and_cuts_stay_on_word_boundaries(self):
+        with patch.object(tr.spelling, "rejected", lambda words, lang: None):
+            _, deck, _ = self.plan("Készíts prezentációt a Q4 értékesítésről.",
+                                   self.design(*self.DESIGNED))
+        self.assertEqual(deck["slides"][3]["columns"][1]["bullets"], ["lassabb"])
+        self.assertEqual(deck_outline._clip("alma körte szilva", 12), "alma körte")
+        self.assertEqual(deck_outline._clip("alma körte", 10), "alma körte")
+        self.assertEqual(deck_outline._clip("almakörteszilva", 6), "almakö")
 
     def test_three_columns_of_a_designed_slide_are_kept_and_drawn(self):
         three = list(self.DESIGNED)
