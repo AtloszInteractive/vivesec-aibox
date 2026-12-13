@@ -2353,6 +2353,12 @@ def _period_asks(periods):
                         "sheet's rows, which do not add up to its own total row. Compute it "
                         "from the total row's figures: against the same period of %s it is "
                         "%s." % (wrong["said"], name, wrong["year"], wrong["want"]))
+        elif wrong["kind"] == "year":
+            # 50/2 (AI2): the two years of a sheet swapped
+            asks.append("Your text gives %s for %s in %s, but that is the sheet's figure of "
+                        "%s: its %s figure is %s (%s). Give each year its own column's "
+                        "figure." % (wrong["said"], name, wrong["year"], wrong["other"],
+                                     wrong["year"], wrong["want"], wrong["column"]))
         else:
             asks.append("Your text gives %s for %s, but the sheet's own total row gives %s "
                         "(%s): write the total row's figure." % (

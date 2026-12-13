@@ -15,10 +15,13 @@ full year of a part year halves it (.60: Bramac -49.8% instead of -48.4%).
                                "ambiguous" (45/2: a sheet's figure columns share one
                                header without a year, so no figure of it can be checked)
     text_refs(store)           the sheets and the files' total for `claims`
+    file_totals(store)         50/2: the total of a file's sheets over the same periods
     claims(text, refs, groups) [{start, end, kind, said, want, name}]: the sentences of a
                                report text that measure a change against the full year,
                                or give a sheet an amount its total row does not hold
-                               (45/2: the executive summary, not only the tables)
+                               (45/2: the executive summary, not only the tables), or
+                               (50/2) write after a year the sheet's figure of another
+                               year (kind "year")
 
 `outputs`: [{"name", "columns" (the headers), "rows"}], the result tables. Stdlib only.
 """
@@ -76,7 +79,12 @@ def _sheets(store):
     value}, "columns": {(role, year): header}, "values": {column: value} (the total row's
     additive figures), "ambiguous": [header]}. `figures` is empty unless the period
     columns resolve; `ambiguous` (45/2) lists the headers two or more figure columns
-    share without a year: which year or period each one is, nobody can tell."""
+    share without a year (which year or period each one is, nobody can tell), and
+    (50/2) the headers naming only a previous or current year ("VJ", "LJ") no year can
+    be told for. `figures` (50/2, AI2) are those of the sheet's main measure: of the
+    measures with a current and a same-period column ("MNTE HUF", "M2", "Menny."), the
+    one whose current figure is the largest (the amount, not a quantity); `years`
+    ({year: [value]}) holds every measure's figures."""
     found = []
     for entry in store.catalog():
         summary = entry.get("summary") or {}
@@ -86,20 +94,33 @@ def _sheets(store):
             continue
         columns = [column for column in entry.get("columns") or []
                    if column.get("type") == "number"]
-        context = [source.get(key) for key in ("file", "path", "title")] + \
-            [str(note) for note in source.get("notes") or [] if note]
-        kinds, _ = period_columns.resolve(
-            [(column["name"], column.get("original")) for column in columns], context)
+        context, names = _context(source)
+        pairs = [(column["name"], column.get("original")) for column in columns]
+        kinds, period_end = period_columns.resolve(pairs, context, names)
         values = _grand(summary["totals"])["values"]
         rows_sum = _grand(summary["totals"]).get("rows_sum") or {}
         headers = {column["name"]: column.get("original") or column["name"]
                    for column in columns}
-        figures, named, rows = {}, {}, {}
+        measures, years = {}, {}
         for name, kind in kinds:
-            if name in values and kind["year"]:
-                figures.setdefault((kind["role"], kind["year"]), values[name])
-                named.setdefault((kind["role"], kind["year"]), headers[name])
-                rows.setdefault((kind["role"], kind["year"]), rows_sum.get(name, values[name]))
+            if name in values and kind["year"] and values[name] is not None:
+                measure = measures.setdefault(period_columns.measure(headers[name]), {})
+                measure.setdefault((kind["role"], kind["year"]), name)
+                years.setdefault(kind["year"], []).append(values[name])
+        complete = [measure for measure in measures.values()
+                    if any(role == "current" for role, _ in measure)
+                    and any(role == "same" for role, _ in measure)]
+        main = max(complete, key=lambda measure: max(
+            abs(values[name] or 0) for (role, _), name in measure.items()
+            if role == "current")) if complete else {}
+        if not complete:
+            # the measures do not pair up by their headers: the first column of each period
+            for name, kind in kinds:
+                if name in values and kind["year"] and values[name] is not None:
+                    main.setdefault((kind["role"], kind["year"]), name)
+        figures = {key: values[name] for key, name in main.items()}
+        named = {key: headers[name] for key, name in main.items()}
+        rows = {key: rows_sum.get(name, values[name]) for key, name in main.items()}
         additive = {name: value for name, value in values.items()
                     if not summary_rows.not_additive(headers.get(name))}
         seen = {}
@@ -108,11 +129,23 @@ def _sheets(store):
             if period_columns.classify(header) is None:
                 seen.setdefault(_plain(header), []).append(header)
         ambiguous = [items[0] for key, items in seen.items() if key and len(items) > 1]
+        ambiguous += [headers[name] for name in period_columns.unresolved(pairs, context, names)
+                      if name in additive]
         found.append({"sheet": source.get("sheet") or "",
                       "file": source.get("path") or source.get("file") or entry["name"],
                       "figures": figures, "columns": named, "values": additive,
-                      "rows": rows, "ambiguous": ambiguous})
+                      "rows": rows, "years": years, "ambiguous": ambiguous,
+                      "end": period_end})
     return found
+
+
+def _context(source):
+    """(context, names) of a source table for period_columns.resolve: the texts around
+    it that may date it, and (50/2) the sheet's name and title, whose year is the current
+    year of columns that name none."""
+    context = [source.get(key) for key in ("file", "path", "title", "sheet")] + \
+        [str(note) for note in source.get("notes") or [] if note]
+    return context, [source.get("sheet"), source.get("title")]
 
 
 def _resolved(sheet):
@@ -125,6 +158,28 @@ def sheet_totals(store):
     header}}] of the source tables whose total row holds a current part year and the
     same period of an earlier year."""
     return [sheet for sheet in _sheets(store) if _resolved(sheet)]
+
+
+def file_totals(store):
+    """50/2 (AI2): the total of each file whose sheets (two or more, each with a total
+    row) all resolve their periods, over the same periods: [{"file", "sheets": [(sheet,
+    {(role, year): value})], "figures": {(role, year): sum}, "columns": [(sheet, {(role,
+    year): header})], "end"}], keyed by the periods every sheet holds."""
+    by_file = {}
+    for sheet in _sheets(store):
+        by_file.setdefault(sheet["file"], []).append(sheet)
+    out = []
+    for path, sheets in by_file.items():
+        if len(sheets) < 2 or not all(_resolved(sheet) for sheet in sheets):
+            continue
+        grand = _combined(sheets)
+        ends = {sheet["end"] for sheet in sheets}
+        if grand is None or len(ends) > 1:
+            continue
+        out.append({"file": path, "figures": grand["figures"], "end": ends.pop(),
+                    "sheets": [(sheet["sheet"], sheet["figures"]) for sheet in sheets],
+                    "columns": [(sheet["sheet"], sheet["columns"]) for sheet in sheets]})
+    return out
 
 
 def _label(row, sheets, grand):
@@ -185,6 +240,9 @@ def _shown(value):
         value = int(value)
     if isinstance(value, int):
         return "{:,}".format(value).replace(",", " ")
+    if abs(value) >= 1000:
+        # 50/2: a total row's figure in forints and fillér, not "1.02361e+09"
+        return "{:,.2f}".format(value).replace(",", " ")
     return "%g" % value
 
 
@@ -227,6 +285,9 @@ def _check_row(row, headers, ref):
             own = {key: value for key, value in figures.items() if key[1] == year}
             if not own:
                 continue
+            if any(_amount(cell, value) for value in ref.get("years", {}).get(year, ())) and \
+                    not any(_amount(cell, value) for value in own.values()):
+                continue        # 50/2: the figure of another measure of that year
             if any(_amount(cell, value) for value in own.values()):
                 full = own.get(("full", year))
                 same = own.get(("same", year))
@@ -288,14 +349,19 @@ def findings(store, outputs):
     out = []
     for output in outputs:
         headers = [str(header) for header in output.get("columns") or []]
-        totals, bases, unsure = [], [], []
+        totals, bases, unsure = [], [], {}
         for row in output.get("rows") or []:
             ref = _label(row, sheets, grand)
             if ref is None:
                 continue
             name = ref["sheet"] or "total"
             if not ref["figures"] and ref.get("ambiguous") and name not in unsure:
-                unsure.append(name)
+                unsure[name] = "%s: %s" % (name, ", ".join(ref["ambiguous"]))
+            elif not ref["figures"] and ref["sheet"] and name not in unsure and \
+                    _unchecked(row, headers, ref):
+                # 50/2 (AI2): the result gives a year to a figure of a sheet whose columns
+                # name no year the engine can read: nothing checks it, so it is not done
+                unsure[name] = "%s: no column of its total row names its year" % name
             wrong, changes = _check_row(row, headers, ref)
             totals += ["%s, %s: %s (the total row: %s)" % (
                 name, header, _shown(cell), _shown(want)) for header, cell, want in wrong]
@@ -325,17 +391,33 @@ def findings(store, outputs):
         if unsure:
             # 45/2: which year a column holds cannot be read from its header: the result
             # cannot be checked against the sheet's total row, so it is not done
-            items = ["%s: %s" % (name, ", ".join(next(
-                sheet["ambiguous"] for sheet in sheets if sheet["sheet"] == name)))
-                for name in unsure]
+            items = list(unsure.values())
             out.append({
                 "title": title, "kind": "ambiguous", "items": items[:MAX_ITEMS],
                 "count": len(items),
-                "hint": "Several figure columns of these sheets share one header and name no "
-                        "year or period: say in the result which column you took for which "
-                        "year, from the file's notes, and that the engine could not verify "
-                        "it."})
+                "hint": "The figure columns of these sheets name no year or period the "
+                        "engine can read (several share one header, or none names a year): "
+                        "say in the result which column you took for which year, from the "
+                        "file's headers, name and notes, and that the engine could not "
+                        "verify it."})
     return out
+
+
+def _unchecked(row, headers, ref):
+    """50/2: whether a result row gives a figure of a year (its column names one) that the
+    sheet's total row cannot vouch for: two or more of its figures could be it."""
+    for index, cell in enumerate(row):
+        if isinstance(cell, bool) or not isinstance(cell, (int, float)) or \
+                abs(cell) < MIN_AMOUNT:
+            continue
+        header = headers[index] if index < len(headers) else ""
+        if summary_rows.not_additive(header) or period_columns.classify(header) is None:
+            continue
+        close = [value for value in ref["values"].values() for scale in (1, 1000, 1000000)
+                 if value and 1 / PLAUSIBLE <= abs(cell * scale / value) <= PLAUSIBLE]
+        if len(close) > 1:
+            return True
+    return False
 
 # -- the report's sentences (45/2, AG2) ------------------------------------------------
 
@@ -404,6 +486,8 @@ def claims(text, refs, groups=lambda text: []):
     if not text or not refs:
         return out
     every = {value for ref in refs for value in ref["figures"].values() if value}
+    every |= {value for ref in refs for values in (ref.get("years") or {}).values()
+              for value in values if value}
     # a change between two figures of a sheet (5 608 497 733 - 10 875 529 883) is no figure
     # taken from the wrong rows
     for ref in refs:
@@ -473,7 +557,45 @@ def claims(text, refs, groups=lambda text: []):
                         break
                 if found:
                     break
+        if found is None and len(named) == 1 and named[0]["key"]:
+            found = _swapped(segment, named[0], groups)
         if found:
             found.update(start=begin, end=end)
             out.append(found)
     return out
+
+
+_YEAR_WRITTEN = re.compile(r"(?<![\d.,])((?:19|20)\d\d)(?![\d]|[.,]\d)")
+
+
+def _swapped(segment, ref, groups):
+    """50/2 (AI2): an amount a sentence naming one sheet writes after a year (".. 2023-ban
+    1 777 818 297 Ft"), which is the sheet's figure of another year and not one of that
+    year (the two years swapped). {kind "year", said, want, name, year, column} or None."""
+    figures = ref["figures"]
+    years = {year for _, year in figures}
+    marks = [(match.end(), int(match.group(1))) for match in _YEAR_WRITTEN.finditer(segment)]
+    for index, (at, year) in enumerate(marks):
+        if year not in years:
+            continue
+        stop = marks[index + 1][0] - 4 if index + 1 < len(marks) else len(segment)
+        own = [value for (_, y), value in figures.items() if y == year and value]
+        own += [value for value in ref.get("years", {}).get(year, ()) if value]
+        for readings in groups(segment[at:stop]):
+            readings = [(v, t) for v, t in readings if abs(v) >= MIN_AMOUNT]
+            if not readings:
+                continue
+            # only the first amount after a year is that year's
+            if any(abs(abs(v) - f) <= t + abs(f) * 1e-9 for v, t in readings for f in own):
+                break
+            other = [key for key, f in figures.items() if key[1] != year and f and any(
+                abs(abs(v) - abs(f)) <= t + abs(f) * 1e-9 for v, t in readings)]
+            if not other:
+                break
+            role = "current" if year == max(years) else "same"
+            key = (role, year) if (role, year) in figures else next(
+                key for key in figures if key[1] == year)
+            return {"kind": "year", "said": _shown(readings[0][0]), "name": ref["sheet"],
+                    "year": year, "other": other[0][1], "want": _shown(figures[key]),
+                    "column": ref["columns"].get(key) or "%s %s" % key}
+    return None
