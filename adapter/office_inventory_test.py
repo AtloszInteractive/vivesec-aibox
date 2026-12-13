@@ -43,6 +43,37 @@ class AskTest(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertIsNone(inv.ask(query))
 
+    def test_a_file_type_named_as_the_output_format_is_no_inventory(self):
+        for query in ("Please give me the list in Excel",
+                      "Please give me the list of expiring documents as an Excel file",
+                      "List the expiring documents in Excel",
+                      "Show the list in Excel format",
+                      "K\u00e9rem a list\u00e1t Excelben",
+                      "List\u00e1zd a lej\u00e1r\u00f3 okm\u00e1nyokat Excel form\u00e1ban",
+                      "Mutasd a list\u00e1t Excel-ben",
+                      "Giv mig listen i Excel",
+                      "Vis listen som Excel-fil",
+                      "Bitte gib mir die Liste in Excel",
+                      "Zeige die Liste als Excel-Tabelle"):
+            with self.subTest(query=query):
+                self.assertIsNone(inv.ask(query))
+
+    def test_a_request_about_the_files_with_a_format_keeps_the_type(self):
+        for query, kind in (("List the Excel files", inv.LIST),
+                            ("Which spreadsheets are in the folder?", inv.LIST),
+                            ("List the Excel files in Excel", inv.LIST),
+                            ("How many Excel files are there?", inv.COUNT),
+                            ("List\u00e1zd az Excel f\u00e1jlokat", inv.LIST),
+                            ("H\u00e1ny Excel f\u00e1jl van?", inv.COUNT),
+                            ("Vis Excel-filerne", inv.LIST),
+                            ("Hvor mange Excel-filer er der?", inv.COUNT),
+                            ("Zeige die Excel-Dateien", inv.LIST),
+                            ("Wie viele Excel-Dateien gibt es?", inv.COUNT)):
+            with self.subTest(query=query):
+                found = inv.ask(query)
+                self.assertEqual(found["kind"], kind)
+                self.assertEqual(found["types"], [".xlsx", ".xlsm", ".xls"])
+
     def test_a_folder_named_like_sales_is_not_a_content_word(self):
         self.assertEqual(inv.ask("Hány fájl van az Értékesítés mappában?")["kind"], inv.COUNT)
 

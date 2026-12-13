@@ -35,7 +35,7 @@ COUNT, LIST = "count", "list"
 # File types as people name them -> the extensions they mean.
 _TYPES = (
     (r"pdf\w*", (".pdf",)),
-    (r"xlsx?\w*|xlsm|excel\w*", (".xlsx", ".xlsm", ".xls")),
+    (r"xlsx?\w*|xlsm|excel\w*|spreadsheets?", (".xlsx", ".xlsm", ".xls")),
     (r"docx?|word(?:ot|ok|oket|s|dokument\w*)?|worddateien", (".docx", ".doc")),
     (r"pptx?|powerpoint\w*|prezentaci\w*|praesentation\w*|presentation\w*|praesentationer",
      (".pptx", ".ppt")),
@@ -173,7 +173,7 @@ def fold(value):
 
 def types_named(query):
     """The extensions of the file types the text names ("PDF", "Excel"), in order."""
-    folded = fold(query)
+    folded = " ".join(_FORMAT.sub(" ", fold(query).replace("-", " ")).split())
     out = []
     for pattern, extensions in _TYPES:
         if re.search(r"\b(?:%s)\b" % pattern, folded):
@@ -181,16 +181,46 @@ def types_named(query):
     return out
 
 
+# "in Excel", "as an Excel file", "Excelben", "als Excel-Tabelle", "i Excel": the output
+# format of the answer, not a file type to filter by. Folded text. "in Excel files" or
+# "the Excel files" (a file word follows) still names the files.
+_FILLER = re.compile(r"\b(?:me|us|please|the|all|my|mir|mig|bitte|die|den|der|de|alle|mine|az|a"
+                     r"|nekem|kerem|szepen)\b")
+_LIST_BARE = re.compile(r"\b%s\s+%s\b" % (_LIST_WORD, _FILE_WORD))
+_COUNT_BARE = re.compile(r"\b%s\s+%s\b" % (_COUNT_WORD, _FILE_WORD))
+_FORMAT_NAME = r"(?:excel|xlsx?|xlsm|csv|pdf|word|docx?)"
+_FORMAT_NOUN = (r"(?:\s+(?:file|files|format|sheet|spreadsheet|table|tabelle|datei|dateien"
+                r"|format|ark|fil|filer|regneark|tabel|fajl|fajlba|formatumban|formaban"
+                r"|tablazatban|tablazatba))")
+_FORMAT = re.compile(
+    r"\b(?:(?:in|im|i|to|into|nach|til)\s+%(n)s(?!\s+(?:files|dateien|filer|fajlok)\b)"
+    r"|(?:as|als|som|mint|gent)\s+(?:an?\s+|ein(?:e|en)?\s+|en\s+|et\s+)?%(n)s(?:%(noun)s)?"
+    r"|%(n)s\s*(?:ben|be|ban|ba|ként|kent)\b"
+    r"|%(n)s\s+(?:formaban|formatumban|tablazatban|tablazatba|formatum\w*))\b"
+    % {"n": _FORMAT_NAME, "noun": _FORMAT_NOUN})
+
+
 def ask(query):
     """{kind, types, by_folder} when the message asks about the files themselves
     (how many, in which folder, which ones), else None. A question that needs
-    their content is None (see the module doc)."""
+    their content is None (see the module doc). A file type named as the output
+    format ("the list in Excel") is no file question and no type filter."""
     folded = " ".join(fold(unicodedata.normalize("NFC", query or "")).replace("-", " ").split())
+    stripped = " ".join(_FORMAT.sub(" ", folded).split())
+    formatted = stripped != folded
+    folded = stripped
     if not folded or _CONTENT.search(folded):
         return None
     by_folder = _BREAKDOWN.search(folded) is not None
-    counted = _COUNT.search(folded) or _COUNT_AFTER.search(folded)
-    listed = _LIST.search(folded) or _WHICH.search(folded)
+    if formatted:
+        # With an output format named, only the bare "list the files" is a file question;
+        # "list the expiring documents in Excel" asks for the documents themselves.
+        bare = " ".join(_FILLER.sub(" ", folded).split())
+        counted = _COUNT_BARE.search(bare) or _COUNT_AFTER.search(bare)
+        listed = _LIST_BARE.search(bare) or _WHICH.search(bare)
+    else:
+        counted = _COUNT.search(folded) or _COUNT_AFTER.search(folded)
+        listed = _LIST.search(folded) or _WHICH.search(folded)
     if not counted and not listed and not (by_folder and re.search(
             r"\b%s\b" % _FILE_WORD, folded)):
         return None
