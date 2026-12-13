@@ -30,6 +30,12 @@ class WrongTest(unittest.TestCase):
         self.assertEqual(said("Összesen 28 tétel szerepel."), [])
         self.assertEqual(said("Négy munkavállalónál találtam eltérést."),
                          [("Négy", "munkavállalónál")])
+        # live runs: true of a part (five without a difference), and of the whole
+        self.assertEqual(said("A beadási határidőt öt munkavállaló tartotta be."), [])
+        self.assertEqual(said("Az ellenőrzés szerint öt munkavállaló tartotta be a "
+                              "határidőt."), [])
+        self.assertEqual(said("A táblázat 28 tételt tartalmaz öt munkavállalótól."),
+                         [("öt", "munkavállalótól")])
 
     def test_no_column_no_text_column_or_the_requests_number_is_no_claim(self):
         self.assertEqual(said("12 óra felett 6 000 Ft jár, két napidíjjal."), [])

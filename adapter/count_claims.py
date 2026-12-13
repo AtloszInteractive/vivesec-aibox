@@ -13,10 +13,13 @@ Mitarbeiter"), and holds each to the tables:
 - the count of that thing is the number of different non-empty values of that column in
   a table of the result, or the table's row count ("22 tétel" over a column of item
   kinds) (`counts`: the totals);
-- a count said of a part ("hat munkavállalónál volt eltérés", "of whom", "davon": the
-  clause names a finding, a part, or the noun has a locative ending) may also be the
-  count within the rows of one value of another column, or of the rows another column
-  fills, or another table's row count (the parts);
+- a count said of the whole (the clause says what was checked, what a table holds, a
+  total: "ellenőriztem", "tartalmaz", "összesen", "checked", "contains") must be a total;
+  one said of a part ("hat munkavállalónál volt eltérés", "of whom", "davon": the clause
+  names a finding or a part, or the noun ends in "-nál/-nél"), or with any other predicate
+  ("hat munkavállaló tartotta be a határidőt"), may also be the count within the rows of
+  one value of another column, or of the rows another column fills, or another table's
+  row count (the parts);
 - a number the request writes is never questioned.
 
 `wrong(text, tables, request)` gives the counts the editor is asked again about (`ask`),
@@ -54,8 +57,18 @@ _PART = re.compile(
     r"|davon|darunter|\bmit\b|\bbei\b|abweich|fehler|uberschr|verspat|fehlend|nur\b|ubrig"
     r"|heraf|blandt|\bmed\b|\bhvor\b|afvig|fejl|overskr|forsink|mangl|kun\b|ovrige",
     re.IGNORECASE)
-# a Hungarian noun in a case that counts among others: "hat munkavállalónál"
-_PART_ENDING = re.compile(r"(?:nal|nel|tol|bol|kozul)$")
+# a Hungarian noun in a case that counts among others: "hat munkavállalónál" ("-tól",
+# "-ból" name the whole: "22 tétel hat munkavállalótól")
+_PART_ENDING = re.compile(r"(?:nal|nel)$")
+# a clause that states the whole: what was checked, what a table holds, a total
+_WHOLE = re.compile(
+    r"ellenor|vizsgal|atnez|feldolgoz|osszesen|tartalmaz|szerepel|osszes\b|mind\b|minden"
+    r"|check|review|examin|cover|contain|total|in\s+all|all\b|every"
+    r"|pruf|uberpruf|enthalt|insgesamt|alle\b|kontroll|gennemg|indehold|i\s+alt|alle\b",
+    re.IGNORECASE)
+# a source the clause names ("a határidő ellenőrzése szerint"): not what it states
+_ACCORDING = re.compile(r"\w+\s+szerint|according\s+to\s+(?:the\s+)?\w+|laut\s+\w+"
+                        r"|gemass\s+\w+|if[oø]lge\s+\w+", re.IGNORECASE)
 
 
 def fold(text):
@@ -161,7 +174,10 @@ def wrong(text, tables, request=""):
         end = match.end(key)
         clause = fold(_clause(text, match.start(), end))
         part = bool(_PART.search(clause) or _PART_ENDING.search(fold(noun)))
-        if said in totals or (part and said in parts):
+        whole = not part and bool(_WHOLE.search(_ACCORDING.sub(" ", clause)))
+        # a count said of the whole is the tables' total; one said of a part, or with a
+        # predicate that may hold of some ("tartotta be a határidőt"), may be a part's count
+        if said in totals or (not whole and said in parts):
             continue
         out.append({"start": match.start("n"), "end": end, "said": match.group("n"),
                     "noun": noun, "facts": facts})
