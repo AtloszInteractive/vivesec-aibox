@@ -2123,7 +2123,9 @@ finding. Write at most three sections, each two to four sentences or up to four 
 about 150 to 250 words of text in all. The tables and \
 the workbook hold the details; never walk through them row by row.
 - Never write a table and never copy rows. Never compute a figure of your own: no sums, \
-differences, shares, averages or rankings that are not in the tables.
+differences, shares, averages or rankings that are not in the tables, and never count rows \
+(how many are red, open, late): write only the counts the tables list under "counts", \
+number words included (five, three).
 - Every number in your text must appear in the tables, the controls, the parameters or the \
 request shown to you, written as shown there. When a figure you want is not shown, refer to \
 the table by its title instead of writing a number.
@@ -2159,6 +2161,22 @@ def editor_system(lang):
     return EDITOR_SYSTEM.replace("TRANSLATE_RULE\n", TRANSLATE_RULE + "\n" if translate else "") \
         .replace("TRANSLATE_SCHEMA", ', "translations": {"x1": "..."}' if translate else "") \
         .replace("LANGUAGE", LANG_NAMES[lang])
+
+
+def value_counts(table, max_values=6, max_columns=6):
+    """[(column label, [(value, rows)])] of the text columns of a result table that hold a few
+    values over more rows (a level, a status): the counts the editor may write, so it never
+    counts rows itself (a count of 4 red and 4 yellow written as five and three)."""
+    out = []
+    for index, label in enumerate(table["columns"]):
+        counts = {}
+        for row in table["rows"]:
+            value = row[index] if index < len(row) else None
+            if isinstance(value, str) and value.strip():
+                counts[value.strip()] = counts.get(value.strip(), 0) + 1
+        if 2 <= len(counts) <= max_values and sum(counts.values()) > len(counts):
+            out.append((label, sorted(counts.items(), key=lambda item: (-item[1], item[0]))))
+    return out[:max_columns]
 
 
 def editor_prompt(report, result, items):
@@ -2229,6 +2247,11 @@ def editor_prompt(report, result, items):
         if len(table["rows"]) > PROMPT_ROWS:
             lines.append("  (%d more rows, not shown; all of them are in the report)"
                          % (len(table["rows"]) - PROMPT_ROWS))
+        counts = value_counts(table)
+        if counts:
+            lines.append("  counts of all rows by value (the only counts to write): " + "; ".join(
+                "%s: %s" % (label, ", ".join("%s %d" % item for item in found))
+                for label, found in counts))
     if not report["tables"]:
         lines.append("(none)")
     if lang != "en" and items.items:

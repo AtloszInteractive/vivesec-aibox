@@ -416,6 +416,98 @@ class BlankRowsTest(unittest.TestCase):
         self.assertNotIn("C14", xml.split("<conditionalFormatting")[1])
 
 
+class SampleRowsTest(unittest.TestCase):
+    """AI4/AI5: a list column takes only a list value, columns follow their header's
+    meaning, the request's title and subtitle and the box's date reach the sample, a text
+    is the source's own."""
+
+    STRINGS = ["Szerződés eltéréslista", "[KITÖLTENDŐ]", "Sorszám", "Tétel", "Leírás",
+               "Szint", "Álláspont", "Összesen"]
+    CLAUSE = "Késedelmi kamat: évi 12%, továbbá behajtási költségátalány."
+
+    def book(self):
+        body = rows((1, [c("A1", 0, t="s")]), (2, [c("A2", 1, t="s")]),
+                    (4, [c("A4", 2, t="s"), c("B4", 3, t="s"), c("C4", 4, t="s"),
+                         c("D4", 5, t="s"), c("E4", 6, t="s")]),
+                    *[(r, [c("A%d" % r, f='IF(B%d="","",ROW()-4)' % r), c("B%d" % r, s=1),
+                           c("C%d" % r, s=1), c("D%d" % r, s=1), c("E%d" % r, s=1)])
+                      for r in range(5, 13)],
+                    (13, [c("A13", 7, t="s"), c("B13", f='COUNTIF(D5:D12,"Sárga")')]))
+        body += ('<dataValidations count="1"><dataValidation type="list" sqref="D5:D12">'
+                 '<formula1>"Piros,Sárga,Zöld"</formula1></dataValidation></dataValidations>')
+        return workbook([("Tételek", body)], self.STRINGS)
+
+    def inputs(self, request):
+        rows_ = [["6.2", "Fizetési határidő: 15 nap.", "JK-06: legalább 30 nap", "Sarga"],
+                 ["6.3", "Kesedelmi kamat: evi 12%, tovabba behajtasi koltsegatalany.",
+                  "JK-06: Ptk. szerinti", "piros"]]
+        result = [{"name": "Eltérések", "table": "q",
+                   "columns": ["Pont", "Szöveg", "Álláspont", "Szint"],
+                   "keys": ["pont", "szoveg", "allaspont", "szint"], "rows": rows_}]
+        store, inputs = engine({"x": (["a"], [[1]])}, result, request=request)
+        inputs.texts = [("/r/szerzodes_v3.docx", "9.1 Valami. 6.3 " + self.CLAUSE + " 7.1 Más.")]
+        inputs.lang = "hu"
+        self.addCleanup(store.close)
+        return inputs
+
+    RIGHT = {"ranges": [{"range": "r1", "table": "t1", "columns": {
+        "B": "pont", "C": "szoveg", "D": "szint", "E": "allaspont"}}], "cells": []}
+
+    def test_the_list_value_the_title_the_date_and_the_source_text(self):
+        today = xt._today()
+        request = ("Töltsd ki a mintát. A cím legyen: SZ-ZL-2025-04 eltéréslista. "
+                   "Az alcím a két változat és a mai dátum.")
+        reply = dict(self.RIGHT, texts=[{"cell": "Tételek!A2",
+                                         "text": "a két változat · {TODAY}"}])
+        out, plan, notices, _ = fill(self.book(), reply, self.inputs(request))
+        book = cells(out)["cells"]["Tételek"]
+        self.assertEqual([book["D5"]["v"], book["D6"]["v"]], ["Sárga", "Piros"])
+        self.assertEqual(book["B7"]["f"], 'COUNTIF(D5:D6,"Sárga")')
+        self.assertEqual(book["A1"]["v"], "SZ-ZL-2025-04 eltéréslista")
+        self.assertEqual(book["A2"]["v"], "a két változat · %d. %s %d." % (
+            today.year, xt.period_text._MONTHS["hu"][today.month - 1], today.day))
+        self.assertEqual(book["C6"]["v"], self.CLAUSE)
+
+    def test_a_column_that_is_not_the_list_one_is_shown_back_and_then_left_empty(self):
+        shifted = {"ranges": [{"range": "r1", "table": "t1", "columns": {
+            "B": "pont", "C": "szoveg", "D": "allaspont", "E": "szint"}}], "cells": []}
+        inputs = self.inputs("Töltsd ki a mintát.")
+        package = ooxml_guard.check(self.book(), "xlsx", "minta.xlsx")
+        model = Model(shifted, self.RIGHT)
+        plan, notices, _, _ = xt.prepare(package, inputs, model, CONF)
+        self.assertIn("column D takes only Piros | Sárga | Zöld", model.calls[1][1])
+        self.assertEqual(plan["blocks"][0]["values"]["D"], ["Sárga", "Piros"])
+        model = Model(shifted)
+        plan, notices, _, _ = xt.prepare(package, inputs, model, CONF)
+        self.assertNotIn("D", plan["blocks"][0]["values"])
+        unclear = [n for n in notices if n["code"] == "column_unclear"]
+        self.assertEqual(unclear[0]["columns"], ["Szint (D)"])
+        self.assertFalse([n for n in notices if n["code"] == "column_cleared"
+                          and "D" in n["columns"]])
+
+    def test_an_engine_column_fills_one_template_column(self):
+        twice = {"ranges": [{"range": "r1", "table": "t1", "columns": {
+            "B": "pont", "C": "szoveg", "D": "szint", "E": "szint"}}], "cells": []}
+        package = ooxml_guard.check(self.book(), "xlsx", "minta.xlsx")
+        model = Model(twice, self.RIGHT)
+        xt.prepare(package, self.inputs("Töltsd ki."), model, CONF)
+        self.assertIn("already fills column D", model.calls[1][1])
+
+    def test_a_subtitle_the_request_words_is_asked_for_once(self):
+        request = "Az alcím a mai dátum."
+        package = ooxml_guard.check(self.book(), "xlsx", "minta.xlsx")
+        model = Model(self.RIGHT, dict(self.RIGHT, texts=[{"cell": "Tételek!A2",
+                                                           "text": "{TODAY}"}]))
+        plan, _, _, _ = xt.prepare(package, self.inputs(request), model, CONF)
+        self.assertIn('give it in "texts" for Tételek!A2', model.calls[1][1])
+        self.assertNotIn("TODAY", plan["texts"]["Tételek!A2"])
+
+    def test_the_planner_is_told_the_columns_and_the_list_values(self):
+        asks = sample_fill.asks("/r/minta.xlsx", self.book(), CONF)
+        self.assertIn('Tétel | Leírás | Szint (one of: Piros | Sárga | Zöld) | Álláspont', asks[0])
+        self.assertNotIn("Sorszám", asks[0])
+
+
 class FillTest(unittest.TestCase):
     def test_the_weekly_case_scores_clean_and_its_controls_pass(self):
         files = template_set.build_set()

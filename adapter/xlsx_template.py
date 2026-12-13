@@ -55,6 +55,7 @@ period cannot be told; period_text). Pure stdlib.
 import datetime
 import json
 import re
+import unicodedata
 
 import ooxml_guard
 import ooxml_write
@@ -89,8 +90,9 @@ _DATE_FORMATS = frozenset(range(14, 23)) | frozenset((45, 46, 47))
 _PERCENT_FORMATS = frozenset((9, 10))
 _EPOCH = datetime.datetime(1899, 12, 30)
 
-NOTICES = ("input_cleared", "column_cleared", "range_empty", "formulas_not_computed",
-           "control_failed", "period_updated", "period_unfilled")
+NOTICES = ("input_cleared", "column_cleared", "column_unclear", "range_empty",
+           "formulas_not_computed", "control_failed", "period_updated", "period_unfilled")
+QUOTE_MIN = 12          # a text shorter than this is not looked for in the sources
 
 SYSTEM = """You fill a spreadsheet template with the results of a finished calculation. \
 The template is a workbook filled for an earlier period: its labels, layout and formulas stay; \
@@ -107,11 +109,19 @@ or {"cell": "<Sheet!A1>", "clear": true}],
  "texts": [{"cell": "<Sheet!A1 of a TEXT CELL>", "text": "<the wording the request asks for>"}]}
 Rules:
 - "texts" is optional: only when the request itself words a title, subtitle or heading of the \
-workbook ("the subtitle is the two versions and today's date"); today's date is given as TODAY. \
-Leave a text cell out when the request says nothing about it.
+workbook ("the subtitle is the two versions and today's date"). The title and subtitle cells \
+are marked in the TEXT CELLS. Today's date is TODAY: write {TODAY} where the date goes and \
+the box writes it from its own clock; today's date is never missing and never from the data. \
+Take the request's own words for a title. Leave a text cell out when the request says nothing \
+about it.
 - Every data range: the engine table whose rows replace the range's rows (one template row \
 per table row) and, for each template column, the engine column holding the same quantity. \
-Leave out a template column no engine column matches: it is emptied.
+Match by the MEANING of the column header, never by position (a level or status column gets \
+the level or status, a person column a person, a description the description, a source the \
+source reference). An engine column feeds one template column only. A template column with \
+a list of allowed values ("one of") only takes an engine column whose values are in that \
+list. Leave out a template column no engine column matches: it is emptied, and the box tells \
+the user which. The engine tables' texts are written as they are, never reworded.
 - Every input cell is listed once: a value of an engine table or a parameter; a short text \
 only for a text cell (a period's name, a label); "keep" only for a setting that does not \
 change between periods (a target, a currency); "clear" when nothing fits.
@@ -148,6 +158,80 @@ def _number_text(value):
 
 def _is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _today():
+    return datetime.date.today()
+
+
+def _fold_map(text):
+    """(folded text, source index of each folded character): lower case, no accents,
+    white space as one space; what a model that writes without accents still matches."""
+    chars, index, space = [], [], True
+    for pos, ch in enumerate(str(text)):
+        if ch.isspace():
+            if not space:
+                chars.append(" ")
+                index.append(pos)
+            space = True
+            continue
+        for part in unicodedata.normalize("NFKD", ch).casefold():
+            if not unicodedata.combining(part):
+                chars.append(part)
+                index.append(pos)
+                space = False
+    if chars and chars[-1] == " ":
+        chars.pop()
+        index.pop()
+    return "".join(chars), index
+
+
+def _fold(text):
+    return _fold_map(text)[0]
+
+
+def _list_item(value, items):
+    """The item of a validation list `value` is (case, accents and spaces aside), or None."""
+    if value is None or isinstance(value, bool):
+        return None
+    text = "%d" % value if isinstance(value, float) and value.is_integer() else str(value)
+    if text in items:
+        return text
+    key = _fold(text)
+    hits = [item for item in items if _fold(item) == key]
+    return hits[0] if hits else None
+
+
+class Quotes:
+    """The task's source texts: a result text written without accents, or with
+    other slips of spacing, that a source holds word for word is written as the source
+    has it."""
+
+    def __init__(self, inputs):
+        self.texts = [item[1] if isinstance(item, (list, tuple)) else item
+                      for item in (inputs.texts or ())]
+        for table in inputs.tables:
+            if table.origin != "result":
+                self.texts += [value for row in table.rows for value in row
+                               if isinstance(value, str) and len(value) >= QUOTE_MIN]
+        self.texts = [text for text in self.texts if isinstance(text, str) and text]
+        self._folded = None
+
+    def restore(self, value):
+        if not isinstance(value, str) or len(value.strip()) < QUOTE_MIN:
+            return value
+        if any(value in text for text in self.texts):
+            return value
+        key = _fold(value)
+        if len(key) < QUOTE_MIN:
+            return value
+        if self._folded is None:
+            self._folded = [(text,) + _fold_map(text) for text in self.texts]
+        for text, folded, index in self._folded:
+            at = folded.find(key)
+            if at >= 0:
+                return text[index[at]:index[at + len(key) - 1] + 1]
+        return value
 
 
 # -- the workbook ------------------------------------------------------------------------
@@ -536,6 +620,7 @@ class Block:
         self.table = table
         self.labels = {}
         self.kinds = {}
+        self.lists = {}         # column -> the values its list validation allows
         self.formula_cols = set()
 
     @property
@@ -736,10 +821,48 @@ def _block(found, sheet, r1, r2, c1, c2):
     return block
 
 
+def _validation_lists(book, sheet):
+    """[(areas, items)] of the list validations of a sheet: a list written out in the
+    rule ("Piros,Sárga,Zöld") or a range of constants (same sheet or another)."""
+    out = []
+    for dv in sheet.xml.root.iter(_q("dataValidation")):
+        if (dv.get("type") or "") != "list":
+            continue
+        f1 = dv.find(_q("formula1"))
+        text = (f1.text or "").strip() if f1 is not None else ""
+        items = None
+        if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+            items = [item.strip() for item in text[1:-1].replace('""', '"').split(",")
+                     if item.strip()]
+        else:
+            match = re.match(r"^(?:(?:'((?:[^']|'')+)'|([^'!]+))!)?(\$?[A-Za-z]{1,3}\$?\d+"
+                             r"(?::\$?[A-Za-z]{1,3}\$?\d+)?)$", text) if text else None
+            if match:
+                name = (match.group(1) or "").replace("''", "'") or match.group(2)
+                holder = book.sheet(name) if name else sheet
+                area = _area(match.group(3))
+                if holder is not None and area:
+                    c1, r1, c2, r2 = area
+                    items = [str(holder.cell(c, r).value).strip()
+                             for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)
+                             if holder.cell(c, r) is not None and holder.cell(c, r).constant
+                             and holder.cell(c, r).value not in (None, "")]
+        areas = [_area(part) for part in (dv.get("sqref") or "").split()]
+        if items and all(areas):
+            out.append((areas, items))
+    return out
+
+
 def _describe_block(book, block):
     sheet = block.sheet
+    validations = _validation_lists(book, sheet)
     for col in block.cols:
         block.labels.setdefault(col, _label_up(sheet, col, block.top) or xf.col_letters(col))
+        for areas, items in validations:
+            if any(c1 <= col <= c2 and r1 <= block.bottom and r2 >= block.top
+                   for c1, r1, c2, r2 in areas):
+                block.lists[col] = items
+                break
         kinds = {}
         for row in range(block.top, block.bottom + 1):
             cell = sheet.cell(col, row)
@@ -819,6 +942,31 @@ def _text_cells(found, taken):
                 yield _key(sheet.name, col, row), sheet, cell
 
 
+def _heading_cells(found, taken):
+    """The keys of the title and the subtitle cell (the first two text cells above the
+    first data range, on its sheet, the subtitle at most two rows under the title)."""
+    if not found.blocks:
+        return []
+    block = found.blocks[0]
+    above = sorted((cell for (col, row), cell in block.sheet.cells.items()
+                    if row < block.first and cell.constant and isinstance(cell.value, str)
+                    and cell.value.strip() and (block.sheet.index, col, row) not in taken),
+                   key=lambda cell: (cell.row, cell.col))
+    keys = [_key(block.sheet.name, cell.col, cell.row) for cell in above[:2]]
+    if len(above) > 1 and above[1].row - above[0].row > 2:
+        keys = keys[:1]
+    return keys
+
+
+_TITLE_REQUEST = re.compile(
+    r"(?<![\w-])(?:a\s+)?(?:c[ií]m|title|titel|overskrift)\s*(?:legyen|should\s+be|soll|"
+    r"skal\s+v[æa]re|is|ist|:|=)+\s*:?\s*[\"„“]?(?P<t>[^\n;]+?)[\"”“]?(?=\.(?:\s|$)|[\n;]|"
+    r",?\s+(?:(?:és|and|und|og)\s+)?(?:az?\s+)?(?:alc[ií]m|subtitle|untertitel|undertitel)|$)",
+    re.I)
+_SUBTITLE_REQUEST = re.compile(r"(?<![\w-])(?:alc[ií]m|subtitle|untertitel|undertitel)",
+                               re.I)
+_TODAY_TOKEN = re.compile(r"[{\[]{0,2}\bTODAY\b[}\]]{0,2}")
+
 def prompt(found, inputs):
     book = found.book
     lines = ["REQUEST: %s" % (inputs.query or "").strip()[:2000], "",
@@ -830,8 +978,10 @@ def prompt(found, inputs):
             block.id, block.sheet.name,
             "header row %d" % block.header if block.header is not None else "no header",
             block.top, block.bottom, block.bottom - block.top + 1,
-            "; ".join('%s "%s" %s' % (xf.col_letters(col), block.labels.get(col, ""),
-                                      block.kinds.get(col)) for col in block.cols)))
+            "; ".join('%s "%s" %s%s' % (
+                xf.col_letters(col), block.labels.get(col, ""), block.kinds.get(col),
+                " (one of: %s)" % " | ".join(block.lists[col]) if col in block.lists else "")
+                for col in block.cols)))
         sample = [[block.sheet.cell(col, row).value if block.sheet.cell(col, row) else None
                    for col in block.cols]
                   for row in range(block.top, min(block.bottom, block.top + 1) + 1)]
@@ -849,12 +999,13 @@ def prompt(found, inputs):
             cell_kind(book, cell), _shown(cell.value)))
     if not found.inputs:
         lines.append("(none)")
-    lines += ["", "TODAY: %s" % datetime.date.today().isoformat(),
+    lines += ["", "TODAY: %s (written in a text as {TODAY})" % _today().isoformat(),
               "", "TEXT CELLS (titles and other texts outside the data ranges; \"texts\" may "
               "reword one the request words):"]
     titles = [(key, cell) for key, sheet, cell in _text_cells(found, places)]
+    marks = dict(zip(_heading_cells(found, places), (" (title)", " (subtitle)")))
     for key, cell in titles[:MAX_TITLE_CELLS]:
-        lines.append("%s %s" % (key, _shown(cell.value[:MAX_TEXT])))
+        lines.append("%s%s %s" % (key, marks.get(key, ""), _shown(cell.value[:MAX_TEXT])))
     if not titles:
         lines.append("(none)")
     lines += ["", "FORMULAS (what the template computes):"]
@@ -945,7 +1096,8 @@ class Mapping:
         self.checks = []        # (key, value, source)
         self.texts = {}         # key -> text the request words for a title cell
         self.sources = {}       # key -> where the value came from
-
+        self.unclear = {}       # block id -> the columns of a mapping the box refused
+        self.quotes = None      # Quotes of the task's sources
 
 def _find_block(blocks, ref):
     """The data range a reply names: by its id, or by its coordinates (`Napi adatok!A2:E6`,
@@ -973,6 +1125,7 @@ def check_reply(data, found, inputs, conf):
     """The mapping of a reply and its problems (empty: usable)."""
     book = found.book
     mapping, errors = Mapping(), []
+    mapping.quotes = Quotes(inputs)
     blocks = {block.id: block for block in found.blocks}
     for item in data.get("ranges") if isinstance(data.get("ranges"), list) else []:
         if not isinstance(item, dict):
@@ -988,7 +1141,15 @@ def check_reply(data, found, inputs, conf):
         if len(table.rows) > conf.get("max_rows", sample_fill.DEFAULT_MAX_ROWS):
             raise FillError("too_many_rows", "%s: %d rows" % (table.id, len(table.rows)))
         columns = {}
+        used = {}
         raw = item.get("columns") if isinstance(item.get("columns"), dict) else {}
+
+        def reject(letter, message):
+            errors.append("%s: %s" % (block.id, message))
+            mapping.unclear.setdefault(block.id, [])
+            if letter not in mapping.unclear[block.id]:
+                mapping.unclear[block.id].append(letter)
+
         for letter, name in raw.items():
             letter = str(letter).strip().upper()
             col = xf.col_number(letter) if re.match(r"^[A-Z]{1,3}$", letter) else None
@@ -1000,8 +1161,8 @@ def check_reply(data, found, inputs, conf):
                 continue
             index = table.column(name)
             if index is None:
-                errors.append("%s: %s has no column %r (leave the template column out: it is "
-                              "emptied)" % (block.id, table.id, name))
+                reject(letter, "%s has no column %r (leave the template column out: it is "
+                       "emptied)" % (table.id, name))
                 continue
             kind = block.kinds.get(col)
             points = _percent_points(table, index)
@@ -1009,9 +1170,30 @@ def check_reply(data, found, inputs, conf):
                 for value in table.values(index):
                     _convert(value, kind, points)
             except ValueError as e:
-                errors.append("%s: column %s is %s, engine column %s: %s"
-                              % (block.id, letter, kind, name, e))
+                reject(letter, "column %s is %s, engine column %s: %s" % (letter, kind, name, e))
                 continue
+            allowed = block.lists.get(col)
+            if allowed:
+                strange = []
+                for value in table.values(index):
+                    if value not in (None, "") and _list_item(value, allowed) is None \
+                            and value not in strange:
+                        strange.append(value)
+                if strange:
+                    reject(letter, "column %s takes only %s, engine column %s holds %s: it is "
+                           "not the column that means %r (leave column %s out when no engine "
+                           "column holds those values)" % (
+                               letter, " | ".join(allowed), name,
+                               ", ".join(_shown(value) for value in strange[:3]),
+                               block.labels.get(col, letter), letter))
+                    continue
+            if index in used:
+                reject(letter, "engine column %s already fills column %s: an engine column "
+                       "fills one template column, leave column %s out unless another engine "
+                       "column means %r" % (name, used[index], letter,
+                                            block.labels.get(col, letter)))
+                continue
+            used[index] = letter
             columns[col] = (index, points)
         if columns:
             mapping.blocks[block.id] = (table, columns)
@@ -1051,7 +1233,7 @@ def check_reply(data, found, inputs, conf):
             continue
         source.pop("points", None)
         mapping.checks.append((_key(where[0].name, where[1], where[2]), value, source))
-    _check_texts(data, found, inputs, mapping)
+    errors += _check_texts(data, found, inputs, mapping)
     return mapping, errors
 
 
@@ -1062,11 +1244,14 @@ _SERIAL_LABEL = re.compile(r"^\s*(#|n[or]\.?|nr\.?|sl\.?\s*no\.?|ssz\.?|sorsz[a�
 
 def _check_texts(data, found, inputs, mapping):
     """The texts the request itself words for a title or subtitle cell (outside the data
-    ranges and the input cells); one that does not fit is left out, never an error."""
+    ranges and the input cells); one that does not fit is left out. The title a request
+    words ("the title: ...") is written as it says; a subtitle the request asks for and the
+    reply does not give is a problem to show back. {TODAY} is the box's date. The problems."""
     book = found.book
     items = data.get("texts") if isinstance(data.get("texts"), list) else []
     taken = {(sheet.index, cell.col, cell.row) for _, sheet, cell in found.inputs}
-    today = datetime.date.today()
+    today = _today()
+    lang = task_report.report_lang(inputs.lang)
     allowed = {str(int(n)) for n in re.findall(r"\d+", "%s %s" % (inputs.query, today.isoformat()))}
     for item in items[:MAX_TEXT_CELLS]:
         where = parse_key(book, item.get("cell")) if isinstance(item, dict) else None
@@ -1076,13 +1261,26 @@ def _check_texts(data, found, inputs, mapping):
                 (where[0].index, where[1], where[2]) in taken or \
                 any(block.holds(where[0], where[1], where[2]) for block in found.blocks):
             continue
-        if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
+        if not isinstance(text, str) or not text.strip():
             continue
-        text = " ".join(text.split())
+        text = " ".join(_TODAY_TOKEN.sub(period_text.date_text(today, lang), text).split())
+        if len(text) > MAX_TEXT:
+            continue
         if any(str(int(n)) not in allowed for n in re.findall(r"\d+", text)) and \
                 inputs.ungrounded(text):
             continue
         mapping.texts[_key(where[0].name, where[1], where[2])] = text
+    heads = _heading_cells(found, taken)
+    asked = _TITLE_REQUEST.search(inputs.query or "")
+    if asked and heads:
+        title = " ".join(asked.group("t").split()).strip(" \"„”“")
+        if title and len(title) <= MAX_TEXT:
+            mapping.texts[heads[0]] = title
+    if _SUBTITLE_REQUEST.search(inputs.query or "") and len(heads) > 1 and \
+            heads[1] not in mapping.texts:
+        return ["the request words the subtitle: give it in \"texts\" for %s (today's date is "
+                "{TODAY})" % heads[1]]
+    return []
 
 
 def _engine_value(item, inputs):
@@ -1181,14 +1379,29 @@ def map_template(found, inputs, model, conf):
     return mapping, notices
 
 
+def _column_values(block, col, table, index, points, quotes):
+    """The values a template column gets: the engine column's, as the column takes them; a
+    list column's as the list writes them (Sarga: Sárga), a text as the sources have it."""
+    kind, allowed, out = block.kinds.get(col), block.lists.get(col), []
+    for value in table.values(index):
+        value = _convert(value, kind, points)
+        if allowed and value not in (None, ""):
+            item = _list_item(value, allowed)
+            value = value if _is_number(value) and item is not None else (item or value)
+        elif quotes is not None and kind in ("text", "empty"):
+            value = quotes.restore(value)
+        out.append(value)
+    return out
+
+
 def build_plan(found, mapping):
     plan = {"version": 1, "blocks": [], "cells": {}, "checks": [], "texts": dict(mapping.texts)}
     for block in found.blocks:
         table, columns = mapping.blocks[block.id]
         values = {}
         for col, (index, points) in columns.items():
-            values[xf.col_letters(col)] = [_convert(value, block.kinds.get(col), points)
-                                           for value in table.values(index)]
+            values[xf.col_letters(col)] = _column_values(block, col, table, index, points,
+                                                         mapping.quotes)
         for col in block.cols:
             letters = xf.col_letters(col)
             if col in block.formula_cols or block.kinds.get(col) not in ("number", "empty") or \
@@ -1198,7 +1411,9 @@ def build_plan(found, mapping):
                 continue
             values[letters] = list(range(1, len(table.rows) + 1))
         plan["blocks"].append(dict(block.geometry(), id=block.id, table=table.id,
-                                   rows=len(table.rows), values=values))
+                                   rows=len(table.rows), values=values,
+                                   unclear=[letter for letter in mapping.unclear.get(block.id, [])
+                                            if letter not in values]))
     for key, spec in mapping.cells.items():
         if spec[0] == "value":
             plan["cells"][key] = {"value": spec[1], "source": mapping.sources.get(key)}
@@ -1894,12 +2109,19 @@ def apply(package, plan, conf=None):
             _move_rows(book, found, _Shift(resize))
         _fill_block(book, block, resize, entry, styles)
     for resize, entry in resizes:
+        unclear = [letter for letter in entry.get("unclear") or []
+                   if letter not in entry["values"]]
         left = [xf.col_letters(col) for col in resize.block.cols
                 if col not in resize.block.formula_cols and xf.col_letters(col) not in
-                entry["values"] and resize.block.kinds.get(col) != "empty"]
+                entry["values"] and resize.block.kinds.get(col) != "empty"
+                and xf.col_letters(col) not in unclear]
         if left:
             notices.append({"code": "column_cleared", "range": resize.block.id,
                             "columns": left})
+        if unclear:
+            notices.append({"code": "column_unclear", "range": resize.block.id,
+                            "columns": ["%s (%s)" % (resize.block.labels.get(
+                                xf.col_number(letter), letter), letter) for letter in unclear]})
         if not entry.get("rows"):
             notices.append({"code": "range_empty", "range": resize.block.id})
     for key, spec in (plan.get("cells") or {}).items():
@@ -1942,6 +2164,35 @@ def apply(package, plan, conf=None):
 
 
 # -- the filler interface (sample_fill) --------------------------------------------------
+
+def asks(package):
+    """What the sample asks for, for the task's planner (B1): the columns of its data
+    ranges, the values a list column allows (headers and rules, never a value of the
+    sample); the planner then computes a column for each meaning."""
+    try:
+        found = analyze(Book(package))
+    except FillError:
+        return []
+    out = []
+    for block in found.blocks:
+        if block.header is None:
+            continue
+        names = []
+        for col in block.cols:
+            label = block.labels.get(col, "")
+            if col in block.formula_cols or not label or _SERIAL_LABEL.match(label):
+                continue
+            names.append("%s (one of: %s)" % (label, " | ".join(block.lists[col]))
+                         if col in block.lists else label)
+        if names:
+            out.append('sheet "%s", a row per record, columns: %s' % (
+                block.sheet.name, " | ".join(names)))
+    if out:
+        out.append("its text columns take the sources' own words, word for word, with their "
+                   "accents; a list column takes only a listed value; the title, the subtitle "
+                   "and today's date are written by the box")
+    return out
+
 
 def prepare(package, inputs, model, conf):
     """(plan, notices, controls, summary) of a sample workbook for a finished task."""

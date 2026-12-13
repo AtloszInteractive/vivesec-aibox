@@ -183,6 +183,13 @@ export function noticeLine(notice: TemplateNotice, tm: Tm): NoticeLine | null {
           listText(notice.columns),
         ),
       );
+    case "column_unclear":
+      return line(
+        "warn",
+        tm(
+          "It was not clear which of the task's data belongs in these columns, so they were left empty. Name the data in a refinement to fill them: {columns}.",
+        ).replace("{columns}", listText(notice.columns)),
+      );
     case "range_empty":
       return line(
         "warn",

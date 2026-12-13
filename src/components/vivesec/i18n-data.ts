@@ -585,6 +585,12 @@ const M: Record<string, Tri> = {
     "Kolonner efterladt tomme, fordi opgaven ikke har passende data: {columns}.",
     "Leer gelassene Spalten, weil die Aufgabe keine passenden Daten hat: {columns}.",
   ],
+  "It was not clear which of the task's data belongs in these columns, so they were left empty. Name the data in a refinement to fill them: {columns}.":
+    [
+      "Nem volt egyértelmű, hogy a feladat melyik adata való ezekbe az oszlopokba, ezért üresen maradtak. Az eredmény finomításában nevezze meg az adatot, és kitöltöm őket: {columns}.",
+      "Det var ikke klart, hvilke af opgavens data der hører til i disse kolonner, så de blev efterladt tomme. Angiv dataene i en finjustering for at udfylde dem: {columns}.",
+      "Es war nicht klar, welche Daten der Aufgabe in diese Spalten gehören, daher blieben sie leer. Nennen Sie die Daten in einer Verfeinerung, damit sie ausgefüllt werden: {columns}.",
+    ],
   "A data range of the sample stays empty: the task has no rows for it.": [
     "A minta egyik adattartománya üres marad: a feladatnak nincs hozzá sora.",
     "Et dataområde i skabelonen forbliver tomt: opgaven har ingen rækker til det.",
