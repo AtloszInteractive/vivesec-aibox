@@ -83,9 +83,12 @@ class BlockTest(unittest.TestCase):
         self.assertIsNone(found)
 
     def test_the_gross_line_without_a_vat_line(self):
+        # AI1: the VAT it does not write is its gross − net, a VAT of 27%
         found = doc_amounts.read("Nettó összesen: 1 000 Ft\nFizetendő (bruttó): 1 270 Ft")
-        self.assertEqual((found["gross"], found["check"], found["gross_from"]),
-                         (1270, None, doc_amounts.GROSS_DOCUMENT))
+        self.assertEqual((found["gross"], found["vat"], found["vat_from"], found["check"],
+                          found["gross_from"]),
+                         (1270, 270, doc_amounts.VAT_DERIVED, doc_amounts.CHECK_OK,
+                          doc_amounts.GROSS_DOCUMENT))
 
     def test_without_a_gross_line_it_is_computed_from_the_document_only(self):
         found = doc_amounts.read("Nettó összesen: 1 000 Ft\nÁFA összege: 270 Ft")
@@ -162,7 +165,7 @@ class LayoutTest(unittest.TestCase):
         text = pdf("Nettó összesen: 1 000 000 Ft", "", "1 270 000 Ft", "",
                    "Fizetendő (bruttó)")
         self.assertEqual(self.amounts(text),
-                         (1000000, None, 1270000, doc_amounts.GROSS_MATCHED))
+                         (1000000, 270000, 1270000, doc_amounts.GROSS_MATCHED))
 
     def test_a_wrong_pairing_gives_way_to_the_written_amounts_that_agree(self):
         text = pdf("Nettó összesen:", "", "ÁFA összege:", "", "Fizetendő (bruttó):", "",
@@ -194,6 +197,100 @@ class FallbackTest(unittest.TestCase):
                          [["HUF", 2, 2, 3000]])
 
 
+class VatTest(unittest.TestCase):
+    """AI1: the VAT a document does not write, and the amounts that disagree."""
+
+    def test_a_gross_minus_net_that_is_no_vat_disagrees_and_empties_the_vat_total(self):
+        found = doc_amounts.read("Nettó összesen: 1 000 Ft\nFizetendő (bruttó): 1 500 Ft")
+        self.assertEqual((found["vat"], found["vat_from"], found["check"]),
+                         (None, None, doc_amounts.CHECK_OFF))
+        rows = doc_amounts.collect([
+            ("a/1.pdf", "Nettó összesen: 1 000 Ft\nFizetendő (bruttó): 1 500 Ft", None),
+            ("a/2.pdf", "Nettó összesen: 2 000 Ft\nÁFA 27%: 540 Ft\nFizetendő (bruttó): "
+                        "2 540 Ft", None)])["rows"]
+        summary = doc_amounts.tables(rows, "en")[0]
+        totals = dict(zip(summary["keys"], summary["rows"][0]))
+        # never the VAT of a part of the documents
+        self.assertEqual((totals["net_total"], totals["vat_total"], totals["gross_total"],
+                          totals["checks_off"]), (3000, None, 4040, 1))
+
+    def test_several_rates_written_the_vat_lies_between_them(self):
+        found = doc_amounts.read("Tételek 5% ÁFA-val és 27% ÁFA-val\nNettó összesen: 1 000 Ft\n"
+                                 "Fizetendő (bruttó): 1 200 Ft")
+        self.assertEqual((found["vat"], found["check"]), (200, doc_amounts.CHECK_OK))
+        found = doc_amounts.read("Az ÁFA 27%.\nNettó összesen: 1 000 Ft\n"
+                                 "Fizetendő (bruttó): 1 200 Ft")
+        self.assertEqual(found["check"], doc_amounts.CHECK_OFF)
+
+    def test_the_vat_column_of_every_document_adds_up_to_its_total(self):
+        rows = doc_amounts.collect([
+            ("a/%d.pdf" % i, "Nettó összesen: %d Ft\nFizetendő (bruttó): %d Ft" % (n, g), None)
+            for i, (n, g) in enumerate([(1000, 1270), (2000, 2540)])])["rows"]
+        summary, detail = doc_amounts.tables(rows, "hu")[:2]
+        totals = dict(zip(summary["keys"], summary["rows"][0]))
+        self.assertEqual((totals["net_total"], totals["vat_total"], totals["gross_total"]),
+                         (3000, 810, 3810))
+        vat_from = detail["keys"].index("vat_from")
+        self.assertEqual([row[vat_from] for row in detail["rows"]], ["bruttó − nettó"] * 2)
+
+
+# AI1: an offer whose product is priced and whose installation is written "from"
+# (pdfminer: the labels in a block, then the values; a value column with "-tól")
+OFFER = "\n".join([
+    "Árajánlat napelem szettre", "Nettó ár:", "", "27% ÁFA:", "", "Bruttó ár:", "",
+    "Megnevezés", "Panel", "1 000 000 Ft", "", "270 000 Ft", "", "1 270 000 Ft", "",
+    "TELEPÍTÉSI KÖLTSÉG",
+    "Szerelés díja, tájékoztató jellegű, a helyszíni felmérés alapján pontosítjuk.",
+    "NETTÓ ÖSSZESEN", "", "27% ÁFA:", "", "ÁTLAGOS BRUTTÓ KTSG", "",
+    "50 000 Ft", "", "150 000 Ft     -tól", "", "200 000 Ft     -tól", "",
+    "54 000 Ft     -tól", "", "254 000 Ft     -tól", "",
+    "Hatályos: 2021. május 1-től", "min. 1 db/szarufaköz"])
+
+
+class MinimumTest(unittest.TestCase):
+    def test_a_second_block_written_from_is_added_at_its_minimum(self):
+        found = doc_amounts.read(OFFER)
+        self.assertEqual((found["net"], found["vat"], found["gross"], found["minimum"],
+                          found["check"]), (1200000, 324000, 1524000, 254000,
+                                            doc_amounts.CHECK_OK))
+
+    def test_from_on_the_line_of_its_label_in_any_language(self):
+        found = doc_amounts.read("Nettó összesen: 1 000 Ft\nBruttó összesen: 1 270 Ft\n"
+                                 "Szerelés nettó: 200 Ft-tól\nSzerelés bruttó: 254 Ft-tól")
+        self.assertEqual((found["net"], found["gross"], found["minimum"]), (1200, 1524, 254))
+        found = doc_amounts.read("Net total: 1,000.00 EUR\nVAT 25%: 250.00 EUR\n"
+                                 "Total incl. VAT: 1,250.00 EUR\n"
+                                 "Installation, net: from 400.00 EUR\n"
+                                 "Installation incl. VAT: from 500.00 EUR")
+        self.assertEqual((found["net"], found["vat"], found["gross"], found["minimum"]),
+                         (1400, 350, 1750, 500))
+        found = doc_amounts.read("Nettobetrag: 1.000,00 €\nGesamtbetrag brutto: 1.190,00 €\n"
+                                 "Montage netto: ab 100,00 €\nMontage brutto: ab 119,00 €")
+        self.assertEqual((found["gross"], found["minimum"]), (1309, 119))
+
+    def test_minimum_amounts_that_disagree_leave_the_total_unknown(self):
+        found = doc_amounts.read("Nettó összesen: 1 000 Ft\nBruttó összesen: 1 270 Ft\n"
+                                 "Szerelés nettó: 200 Ft-tól\nSzerelés bruttó: 900 Ft-tól")
+        self.assertEqual((found["gross"], found["minimum"], found["check"]),
+                         (1270, None, doc_amounts.CHECK_OFF))
+
+    def test_a_date_or_a_quantity_from_is_no_minimum_amount(self):
+        found = doc_amounts.read("Érvényes 2021. május 1-től.\nmin. 1 db/szarufaköz\n"
+                                 "Szállítás 50 000 Ft-tól ingyenes.\n"
+                                 "Nettó összesen: 1 000 Ft\nFizetendő (bruttó): 1 270 Ft")
+        self.assertEqual((found["gross"], found["minimum"]), (1270, None))
+
+    def test_the_documents_with_a_minimum_are_counted_and_marked(self):
+        rows = doc_amounts.collect([("a/1.pdf", OFFER, None), ("a/2.pdf", HU_QUOTE, None)])["rows"]
+        summary, detail = doc_amounts.tables(rows, "hu")[:2]
+        totals = dict(zip(summary["keys"], summary["rows"][0]))
+        self.assertEqual((totals["gross_total"], totals["open_totals"], totals["checks_off"]),
+                         (1524000 + 6931848, 1, 0))
+        minimum = detail["keys"].index("minimum")
+        self.assertEqual([row[minimum] for row in detail["rows"]], [254000, None])
+        self.assertEqual(detail["columns"][minimum], "Ebből legalább (\u201e-tól\u201d összegek)")
+
+
 def calculation(number, customer, date, net, gross):
     return "\n".join(["Kalkuláció száma: %s" % number, "Vevő: %s" % customer,
                       "Dátum: %s" % date, "Nettó összesen: %s Ft" % net,
@@ -215,7 +312,7 @@ class DuplicatesTest(unittest.TestCase):
                                      "3 810"), None),
         ])
         summary, _, listed = doc_amounts.tables(found["rows"], "hu")
-        self.assertEqual(summary["rows"], [["HUF", 5, 5, 0, 0, 9000, None, 11430, 0, 0, 2,
+        self.assertEqual(summary["rows"], [["HUF", 5, 5, 0, 0, 9000, 2430, 11430, 0, 0, 0, 2,
                                             6000, 7620]])
         self.assertEqual(listed["step"], "document_duplicates")
         self.assertEqual([(row[0], row[1], row[2], row[8]) for row in listed["rows"]], [
@@ -270,7 +367,7 @@ class TablesTest(unittest.TestCase):
         self.assertEqual(summary["columns"][1], "Dokumentumok")
         # the two quotes share their number: the second is a duplicate
         self.assertEqual(summary["rows"], [["HUF", 4, 2, 1, 1, 10916296, 2947400,
-                                            13863706, 1, 0, 1, 5458148, 6931848]])
+                                            13863706, 1, 0, 0, 1, 5458148, 6931848]])
         self.assertEqual([row[0] for row in detail["rows"]],
                          ["a/1.pdf", "a/2.pdf", "a/3.pdf", "a/4.pdf"])
         self.assertEqual(detail["rows"][0][1:4], ["AJ/2021/0007", None, None])

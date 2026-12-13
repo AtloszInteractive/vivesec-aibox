@@ -24,7 +24,16 @@ written on the documents are read here by the code instead:
   its net × a VAT rate (AG1: whatever the layout, an amount of the document); only
   without one is it net + VAT, else net × the single VAT rate the document writes,
   at last net × the rate every other document agrees on, never an assumed rate;
-- net + VAT = gross is checked (to 1 unit), the row says so.
+- net + VAT = gross is checked (to 1 unit), the row says so;
+- AI1 (the real 292 PDFs): a VAT the document does not write is its gross − net when
+  both are the document's own and the difference is the net × a VAT rate (the one it
+  writes, else a usual one; between the rates it writes when it writes several), its
+  source says so (vat_from); else the VAT stays empty and the row is marked as not
+  agreeing, so the VAT total is the documents' VAT or empty, never a part of them;
+- AI1: an amount written as a minimum ("635 000 Ft -tól", "from 500 EUR", "ab 500 €")
+  opens the document's total: its net, VAT and gross are added at their minimum
+  (a second block of an offer: the product, then the installation "from"), and the row
+  says so (minimum: the gross, else the net, added at its minimum).
 
 The number, customer and date a document writes tell its duplicates (AF3): the
 same number, the same customer, date and amount, or the same text; AG1: the same net
@@ -45,7 +54,8 @@ import unicodedata
 TABLE = "document_amounts"
 COLUMNS = ["document", "net", "vat", "gross", "currency", "check", "status", "quote"]
 # a row's further fields, after COLUMNS (AF3)
-EXTRA = ["number", "customer", "date", "gross_from", "number_key", "customer_key", "content"]
+EXTRA = ["number", "customer", "date", "gross_from", "number_key", "customer_key", "content",
+         "vat_from", "minimum"]
 READ, NO_AMOUNT, UNREADABLE = "read", "no_amount", "unreadable"
 CHECK_OK, CHECK_OFF = "ok", "mismatch"
 MIN_DOCUMENTS = 2           # a table only when this many documents write an amount
@@ -58,6 +68,7 @@ _KINDS = ("gross", "net", "vat")
 # Folded (no accents, lower case) labels; the longer alternatives first.
 _LABEL = re.compile(
     r"(?P<gross>\bbrutto\w*|\bgross\b|\btotal\s+(?:incl\w*|including)\b"
+    r"|\bincl\w*\.?\s+(?:vat|mwst|moms)\b"
     r"|\binkl\w*\.?\s+(?:mwst|moms|ust)\b|\bfizetendo\b|\bvegosszeg\w*|\bendbetrag\b"
     r"|\bgesamtbetrag\b|\bat\s+betale\b|\bamount\s+due\b)"
     r"|(?P<net>\bnetto\w*|\bnet\b|\bsubtotal\b|\bzwischensumme\b)"
@@ -107,6 +118,8 @@ GROSS_DOCUMENT, GROSS_NET_VAT, GROSS_RATE = "document_gross", "net_vat", "vat_ra
 # AG1: an amount the document writes that is its net + VAT (or net × a VAT rate), where
 # no label could be paired with it; net × the VAT rate every other document agrees on
 GROSS_MATCHED, GROSS_COMMON = "document_amount", "common_rate"
+# AI1: the VAT the document writes, or its gross − net
+VAT_DOCUMENT, VAT_DERIVED = "document_vat", "gross_minus_net"
 SAME_NUMBER, SAME_CUSTOMER, SAME_CONTENT = ("same_number", "same_customer_date_amount",
                                             "same_content")
 SAME_AMOUNTS = "same_amounts"
@@ -147,10 +160,10 @@ def to_amount(token):
     return int(value) if value.is_integer() else round(value, 2)
 
 
-def _amounts(segment):
-    """The amounts written in `segment`, in order; a percentage is none, nor a part of a
-    date or an identifier ("2021.06.04.", "10530417-2-19"). pdfminer writes a hyphen as a
-    soft hyphen ("−25 400", "1 270,- Ft")."""
+def _amount_spans(segment):
+    """[(amount, start, end)] written in `segment`, in order; a percentage is none, nor a
+    part of a date or an identifier ("2021.06.04.", "10530417-2-19"). pdfminer writes a
+    hyphen as a soft hyphen ("−25 400", "1 270,- Ft")."""
     segment = _dashes(segment)
     found = []
     for match in _NUMBER.finditer(segment):
@@ -159,10 +172,49 @@ def _amounts(segment):
                 _JOINED_BEFORE.search(segment[max(0, match.start() - 2):match.start()]):
             continue
         try:
-            found.append(to_amount(match.group(0)))
+            found.append((to_amount(match.group(0)), match.start(), match.end()))
         except ValueError:
             continue
     return found
+
+
+def _amounts(segment):
+    """The amounts written in `segment`, in order (_amount_spans)."""
+    return [value for value, _, _ in _amount_spans(segment)]
+
+
+# AI1: an amount written as a minimum, on folded text: "635 000 Ft -tól", "500 Ft-tól",
+# "from 500 EUR", "ab 500 €", "fra 500 kr", "500 kr og derover"
+_MIN_WORDS_AFTER = r"(?:-\s*)?(?:tol|and\s+up|or\s+more|upwards|und\s+mehr|og\s+(?:opefter|derover))"
+_MIN_WORDS_BEFORE = (r"(?:from|starting\s+(?:at|from)|at\s+least|ab|fra|mindestens|mindst"
+                     r"|minimum|min\.|legalabb)")
+_MIN_AFTER = re.compile(r"\s*(?:%s\.?)?\s*(?:,-|\.-)?\s*%s\b" % (_MONEY, _MIN_WORDS_AFTER))
+_MIN_BEFORE = re.compile(r"\b%s\s*(?:%s\.?\s*)?$" % (_MIN_WORDS_BEFORE, _MONEY))
+_MIN_LINE = re.compile(r"^(?:%s\s+(?P<a>.+?)|(?P<b>.+?)\s*%s)\.?$"
+                       % (_MIN_WORDS_BEFORE, _MIN_WORDS_AFTER))
+
+
+class _Minimum(str):
+    """A value line that is an amount written as a minimum, without its marker."""
+
+
+def _minimum(segment, start, end):
+    """Is the amount at [start, end) of `segment` written as a minimum?"""
+    folded = _fold(_dashes(segment))
+    return bool(_MIN_AFTER.match(folded, end) or
+                _MIN_BEFORE.search(folded[max(0, start - 30):start]))
+
+
+def _minimum_line(line):
+    """The amount of a line that is one amount written as a minimum ("250 000 Ft -tól"),
+    as a _Minimum, else None."""
+    match = _MIN_LINE.match(_fold(_dashes(line)))
+    if not match:
+        return None
+    group = "a" if match.group("a") is not None else "b"
+    text = line[match.start(group):match.end(group)].strip()
+    return _Minimum(text) if _amount_line(text) else None
+
 
 
 _JOINED_AFTER = re.compile(r"[.\-/]\d")
@@ -231,25 +283,29 @@ def _value_of(kind, line):
 
 def _scan(text):
     """The labelled amounts and fields of a text: {"picked": {kind: (rank, position,
-    value, quote)}, "currency", "fields": {field: value}, "rates": VAT rates written,
+    value, quote)}, "minimum": the same of the amounts written as a minimum (AI1),
+    "currency", "fields": {field: value}, "rates": VAT rates written,
     "amounts": [(every amount written, its line)], "lines", "labelled": does the text
     name a net, VAT or gross amount at all}."""
     lines = [line.strip() for line in str(text or "").splitlines()]
     lines = [line for line in lines if line]
     folded_lines = [_fold(line) for line in lines]
     picked, fields, state = {}, {}, {"currency": None}
+    minimum = {}
     rates = {_rate(match.group("a") or match.group("b"))
              for match in _RATE.finditer("\n".join(folded_lines))} - {None}
     known = rates | set(STANDARD_RATES)
 
-    def offer(kind, rank, position, value, quote, segment):
+    def offer(kind, rank, position, value, quote, segment, at_least=False):
         money = _CURRENCY.search(segment)
         if money and state["currency"] is None:
             state["currency"] = _CURRENCY_NAMES.get(money.group(0).lower())
-        # a total line wins; of equals, the last one
-        old = picked.get(kind)
+        # a total line wins; of equals, the last one; an amount written as a minimum
+        # stands apart (AI1)
+        into = minimum if at_least else picked
+        old = into.get(kind)
         if old is None or (rank, position) >= (old[0], old[1]):
-            picked[kind] = (rank, position, value, quote[:QUOTE_CHARS])
+            into[kind] = (rank, position, value, quote[:QUOTE_CHARS])
 
     for position, (line, folded) in enumerate(zip(lines, folded_lines)):
         field = _field(folded)
@@ -260,9 +316,11 @@ def _scan(text):
         for index, (kind, _, label_end) in enumerate(labels):
             end = labels[index + 1][1] if index + 1 < len(labels) else len(line)
             segment = line[label_end:end]
-            values = _amounts(segment)
+            values = _amount_spans(segment)
             if values:
-                offer(kind, 1 if total_line else 0, position, values[0], line, segment)
+                value, start, stop = values[0]
+                offer(kind, 1 if total_line else 0, position, value, line, segment,
+                      _minimum(segment, start, stop))
     # AF3: labels in a block, then their values in a block of the same length
     position = 0
     while position < len(lines):
@@ -292,20 +350,24 @@ def _scan(text):
                 _label_line(lines[position + len(values)],
                             folded_lines[position + len(values)]) is None:
             values.append(lines[position + len(values)])
+        count = len(values)
+        values = [_minimum_line(line) or line for line in values]
         for at, label, kind, total, line in _pair(run, values, known):
             value = _value_of(kind, line)
             if value is None:
                 continue
             if kind in _KINDS:
-                offer(kind, 1 if total else 0, at, value, "%s %s" % (label, line), line)
+                offer(kind, 1 if total else 0, at, value, "%s %s" % (label, line), line,
+                      isinstance(line, _Minimum))
             else:
                 fields.setdefault(kind, line)
-        position += len(values)
+        position += count
     currency = state["currency"]
     if currency is None:
         money = _CURRENCY.search(str(text or ""))
         currency = _CURRENCY_NAMES.get(money.group(0).lower()) if money else None
     return {"picked": picked, "currency": currency, "fields": fields, "rates": rates,
+            "minimum": minimum,
             "amounts": _Written((value, position) for position, line in enumerate(lines)
                                 for value in _amounts(line) if value > 0),
             "lines": lines, "labelled": any(_LABEL.search(folded) for folded in folded_lines)}
@@ -567,7 +629,11 @@ def read(text):
     VAT rate (gross_from: document_amount); without a net label, the document's largest
     amount when it is the sum of a net and a VAT it writes. Only without any of these
     is it computed, from the document's net and VAT, else from its net and the single
-    VAT rate it writes (gross_from says which)."""
+    VAT rate it writes (gross_from says which).
+
+    AI1: a VAT it does not write is its gross − net where that is a VAT (vat_from says
+    so), else the row does not agree (check); amounts written as a minimum ("-tól",
+    "from") are added at their minimum (minimum: the gross, else the net, so added)."""
     return _read(text)[0]
 
 
@@ -619,18 +685,89 @@ def _read(text):
         if found and (vat is None or abs(found[1] - vat) <= TOLERANCE):
             net, vat, gross, matched_at = found
             gross_from = GROSS_MATCHED
-    if net is None and gross is None:
+    at_least = _completed({kind: value[2] for kind, value in scan["minimum"].items()}, rates)
+    if net is None and gross is None and not at_least:
         return None, fields
-    check = None
-    if gross_from in (GROSS_DOCUMENT, GROSS_MATCHED) and None not in (net, vat, gross):
-        check = CHECK_OK if abs(net + vat - gross) <= TOLERANCE else CHECK_OFF
+    vat_from = VAT_DOCUMENT if vat is not None else None
+    if vat is None and gross_from is not None and None not in (net, gross) and \
+            _vat_fits(net, gross - net, rates):
+        vat, vat_from = _round(gross - net), VAT_DERIVED
+    check, added = None, None
+    if gross_from in (GROSS_DOCUMENT, GROSS_MATCHED) and None not in (net, gross):
+        # AI1: a VAT that is no gross − net of a rate is no VAT: the amounts disagree
+        check = CHECK_OK if vat is not None and abs(net + vat - gross) <= TOLERANCE \
+            else CHECK_OFF
+    if at_least is False:
+        # amounts written as a minimum that disagree: the document's total is not known
+        check = CHECK_OFF
+    elif at_least is not None:
+        if net is None and gross is None:
+            net, vat, gross = at_least
+            gross_from = GROSS_DOCUMENT if gross is not None else None
+            vat_from = VAT_DOCUMENT if vat is not None else None
+            added = gross if gross is not None else net
+        elif all((mine is None) == (more is None) for mine, more in
+                 zip((net, vat, gross), at_least)):
+            net, vat, gross = (None if mine is None else _round(mine + more)
+                               for mine, more in zip((net, vat, gross), at_least))
+            added = at_least[2] if at_least[2] is not None else at_least[0]
+        else:
+            # a minimum that cannot be added to the amounts the document gives: its total
+            # is not known
+            check = CHECK_OFF
     if matched_at is not None:
         quote = scan["lines"][matched_at]
     else:
-        quote = (picked.get("gross") or picked.get("net") or picked.get("vat"))[3]
+        quote = (picked.get("gross") or picked.get("net") or picked.get("vat") or
+                 scan["minimum"].get("gross") or scan["minimum"].get("net") or
+                 scan["minimum"].get("vat"))[3]
     row = {"net": net, "vat": vat, "gross": gross, "currency": scan["currency"],
-           "check": check, "quote": quote[:QUOTE_CHARS], "gross_from": gross_from}
+           "check": check, "quote": quote[:QUOTE_CHARS], "gross_from": gross_from,
+           "vat_from": vat_from, "minimum": added}
     return row, fields
+
+
+def _vat_fits(net, vat, written):
+    """AI1: is `vat` (a gross − net) the VAT of `net`: the net × a rate the document
+    writes, else × a usual one; between the rates it writes when it writes several; 0
+    when it writes no rate (a document exempt of VAT); a credit note's too."""
+    if net < 0 and vat <= 0:
+        net, vat = -net, -vat
+    if net <= 0 or vat < 0:
+        return False
+    if vat == 0:
+        return not written
+    if _vat_like(net, vat, sorted(written) or STANDARD_RATES):
+        return True
+    if len(written) > 1:
+        share = vat * 100.0 / net
+        return min(written) * (1 - VAT_SLACK) <= share <= max(written) * (1 + VAT_SLACK)
+    return False
+
+
+def _completed(found, rates):
+    """(net, VAT, gross) of the amounts a document writes as a minimum {kind: value}, the
+    one it does not write computed from the two it does; None without a net or a gross;
+    False when they disagree (net + VAT is not the gross, or the VAT is none of the net)."""
+    net, vat, gross = (found.get(kind) for kind in ("net", "vat", "gross"))
+    if None not in (net, vat, gross):
+        if abs(net + vat - gross) > TOLERANCE:
+            return False
+    elif None not in (net, vat):
+        if not _vat_fits(net, vat, rates):
+            return False
+        gross = _round(net + vat)
+    elif None not in (vat, gross):
+        if not _vat_fits(gross - vat, vat, rates):
+            return False
+        net = _round(gross - vat)
+    elif None not in (net, gross):
+        if not _vat_fits(net, gross - net, rates):
+            return False
+        vat = _round(gross - net)
+    if net is None and gross is None:
+        return None
+    return net, vat, gross
 
 
 def _round(value):
@@ -658,12 +795,14 @@ def collect(files):
         found, fields = _read(text)
         ident = identify(fields, text)
         extra = [ident["number"], ident["customer"], ident["date"], None,
-                 ident["number_key"], ident["customer_key"], ident["content"]]
+                 ident["number_key"], ident["customer_key"], ident["content"], None, None]
         if found is None or (found["gross"] is None and found["net"] is None):
             rows.append([path, None, None, None, None, None, NO_AMOUNT, None] + extra)
             continue
         amounts += 1
         extra[3] = found["gross_from"]
+        extra[EXTRA.index("vat_from")] = found["vat_from"]
+        extra[EXTRA.index("minimum")] = found["minimum"]
         rows.append([path, found["net"], found["vat"], found["gross"], found["currency"],
                      found["check"], READ, found["quote"]] + extra)
     return {"rows": rows, "documents": documents, "amounts": amounts}
@@ -847,6 +986,16 @@ LABELS = {
     "customer": ("Customer", "Ügyfél", "Kunde", "Kunde"),
     "date": ("Date", "Dátum", "Dato", "Datum"),
     "gross_from": ("Gross from", "Bruttó forrása", "Brutto fra", "Brutto aus"),
+    "vat_from": ("VAT from", "ÁFA forrása", "Moms fra", "MwSt. aus"),
+    "minimum": ("Of it, at least (\u201cfrom\u201d amounts)",
+                "Ebből legalább (\u201e-tól\u201d összegek)",
+                "Heraf mindst (\u00bbfra\u00ab-beløb)",
+                "Davon mindestens (\u201eab\u201c-Beträge)"),
+    "open_totals": ("With \u201cfrom\u201d amounts", "\u201e-tól\u201d összeggel",
+                    "Med \u00bbfra\u00ab-beløb", "Mit \u201eab\u201c-Beträgen"),
+    VAT_DOCUMENT: ("the document's VAT line", "a dokumentum ÁFA-sora", "dokumentets momslinje",
+                   "MwSt.-Zeile des Dokuments"),
+    VAT_DERIVED: ("gross − net", "bruttó − nettó", "brutto − netto", "Brutto − Netto"),
     GROSS_DOCUMENT: ("the document's gross line", "a dokumentum bruttó sora",
                      "dokumentets bruttolinje", "Bruttozeile des Dokuments"),
     GROSS_NET_VAT: ("net + VAT", "nettó + ÁFA", "netto + moms", "Netto + MwSt."),
@@ -932,6 +1081,9 @@ def _with_common_rate(rows):
             row = list(row)
             row[3] = _round(row[1] * (1 + rate / 100.0))
             row[_at("gross_from")] = GROSS_COMMON
+            if row[2] is None:
+                row[2] = _round(row[3] - row[1])
+                row[_at("vat_from")] = VAT_DERIVED
         out.append(row)
     return out
 
@@ -963,7 +1115,8 @@ def tables(rows, lang, duplicates_asked=False):
         return label(value, lang) if value in LABELS else value
     summary_keys = ["currency", "documents", "with_amount", "without_amount",
                     "not_processed", "net_total", "vat_total", "gross_total", "checks_off",
-                    "gross_computed", "duplicates", "net_unique", "gross_unique"]
+                    "gross_computed", "open_totals", "duplicates", "net_unique",
+                    "gross_unique"]
     rows = _with_common_rate(rows)
     groups = duplicates(rows)
     copies = {i for group in groups for i, basis in group if basis != FIRST}
@@ -989,28 +1142,36 @@ def tables(rows, lang, duplicates_asked=False):
             return int(value) if float(value).is_integer() else value
         unique = [i for i in group if i not in copies]
         repeated = sum(1 for i in group if i in copies)
+        # AI1: the VAT total is the documents' VAT, never a part of it
+        vat_known = all(rows[i][2] is not None for i in group
+                        if rows[i][1] is not None and rows[i][3] is not None)
         summary.append([currency, len(rows), len(group), counts[NO_AMOUNT],
-                        counts[UNREADABLE], total(1, group), total(2, group),
+                        counts[UNREADABLE], total(1, group),
+                        total(2, group) if vat_known else None,
                         total(3, group),
                         sum(1 for i in group if rows[i][5] == CHECK_OFF),
                         sum(1 for i in group if _field_of(rows[i], "gross_from")
                             not in (None, GROSS_DOCUMENT, GROSS_MATCHED)),
+                        sum(1 for i in group if _field_of(rows[i], "minimum") is not None),
                         repeated if checked else None,
                         total(1, unique) if checked else None,
                         total(3, unique) if checked else None])
     if not summary:
         summary.append([None, len(rows), 0, counts[NO_AMOUNT], counts[UNREADABLE],
-                        None, None, None, 0, 0, None, None, None])
+                        None, None, None, 0, 0, 0, None, None, None])
     out = [_table(label("summary", lang), summary_keys,
                   [label("files" if key == "documents" else key, lang)
                    for key in summary_keys], summary,
                   "document_amount_totals")]
     detail_keys = ["document", "number", "customer", "date", "net", "vat", "gross",
-                   "gross_from", "currency", "check", "status", "quote"]
+                   "gross_from", "vat_from", "currency", "check", "minimum", "status",
+                   "quote"]
     detail = [[row[0], _field_of(row, "number"), _field_of(row, "customer"),
                _field_of(row, "date"), row[1], row[2], row[3],
                worded(_field_of(row, "gross_from")) if _field_of(row, "gross_from") else None,
-               row[4], worded(row[5]) if row[5] else None, worded(row[6]), row[7]]
+               worded(_field_of(row, "vat_from")) if _field_of(row, "vat_from") else None,
+               row[4], worded(row[5]) if row[5] else None, _field_of(row, "minimum"),
+               worded(row[6]), row[7]]
               for row in rows]
     out.append(_table(label("documents", lang), detail_keys,
                       [label(key, lang) for key in detail_keys], detail, TABLE))
