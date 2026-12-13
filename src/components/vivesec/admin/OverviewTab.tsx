@@ -8,10 +8,12 @@ import {
   directoryLevel,
   rulesLevel,
   scannerLevel,
+  timezoneLevel,
   type Level,
 } from "./status";
 import { Badge, Button, Card, fill, formatTime, levelLabel } from "./ui";
 import { ClientCertificateCard } from "./ClientCertificateCard";
+import { TimezonePanel } from "./TimezonePanel";
 import { VirusDefinitionsPanel } from "./VirusDefinitionsPanel";
 
 const TONE: Record<Level, "ok" | "warn" | "bad" | "neutral"> = {
@@ -20,6 +22,8 @@ const TONE: Record<Level, "ok" | "warn" | "bad" | "neutral"> = {
   bad: "bad",
   unknown: "neutral",
 };
+
+const RANK: Record<Level, number> = { ok: 0, unknown: 1, warn: 2, bad: 3 };
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -56,6 +60,8 @@ export function OverviewTab({
     unknown: tm("Unknown"),
   };
   const clock = clockLevel(auth);
+  const zoneLevel = timezoneLevel(adapter);
+  const time = RANK[zoneLevel] > RANK[clock] && zoneLevel !== "unknown" ? zoneLevel : clock;
   const scanner = scannerLevel(adapter);
   const directory = directoryLevel(auth);
   const rules = rulesLevel(adapter);
@@ -84,7 +90,7 @@ export function OverviewTab({
         <Card
           title={tm("Time")}
           icon={<Clock3 className="h-4 w-4" />}
-          actions={<Badge tone={TONE[clock]}>{levelText[clock]}</Badge>}
+          actions={<Badge tone={TONE[time]}>{levelText[time]}</Badge>}
         >
           {authError && (
             <p className="mb-2 text-xs text-rose-800 dark:text-rose-200">{authError}</p>
@@ -114,6 +120,7 @@ export function OverviewTab({
               },
             )}
           </p>
+          <TimezonePanel onChanged={onRefresh} />
         </Card>
 
         <Card

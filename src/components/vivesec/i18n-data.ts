@@ -8803,6 +8803,103 @@ const M: Record<string, Tri> = {
     "Opdater virusdefinitionerne",
     "Virendefinitionen aktualisieren",
   ],
+  // AI26: the time zone of the AI Box on the administration page.
+  "The AI Box does not know this time zone.": [
+    "Az AI Box nem ismeri ezt az időzónát.",
+    "AI Box kender ikke denne tidszone.",
+    "Die AI Box kennt diese Zeitzone nicht.",
+  ],
+  "The time zone could not be applied. The previous zone stays in use.": [
+    "Az időzónát nem sikerült beállítani. Az előző zóna marad érvényben.",
+    "Tidszonen kunne ikke anvendes. Den tidligere zone bevares.",
+    "Die Zeitzone konnte nicht übernommen werden. Die bisherige Zone bleibt in Gebrauch.",
+  ],
+  "The time zone cannot be set from here on this AI Box.": [
+    "Ezen az AI Boxon az időzóna innen nem állítható.",
+    "Tidszonen kan ikke indstilles herfra på denne AI Box.",
+    "Die Zeitzone kann auf dieser AI Box nicht von hier aus eingestellt werden.",
+  ],
+  "A time zone change is already waiting.": [
+    "Már vár egy időzóna-módosítás.",
+    "En ændring af tidszonen venter allerede.",
+    "Eine Änderung der Zeitzone wartet bereits.",
+  ],
+  "Time zone of the AI Box: {zone}. It is set at installation on this AI Box (MATRIX_TIMEZONE).": [
+    "Az AI Box időzónája: {zone}. Ezen az AI Boxon a telepítéskor állítják be (MATRIX_TIMEZONE).",
+    "AI Box' tidszone: {zone}. Den indstilles ved installationen på denne AI Box (MATRIX_TIMEZONE).",
+    "Zeitzone der AI Box: {zone}. Sie wird auf dieser AI Box bei der Installation eingestellt (MATRIX_TIMEZONE).",
+  ],
+  "Time zone of the AI Box: {zone}": [
+    "Az AI Box időzónája: {zone}",
+    "AI Box' tidszone: {zone}",
+    "Zeitzone der AI Box: {zone}",
+  ],
+  "Confirmed by {user} ({time}).": [
+    "Jóváhagyta: {user} ({time}).",
+    "Bekræftet af {user} ({time}).",
+    "Bestätigt von {user} ({time}).",
+  ],
+  "No administrator has set the time zone yet. The AI Box runs in {zone}, the zone of its installation; schedules, case numbers and document time stamps follow it. Confirm it or choose the zone of the customer's site.":
+    [
+      "Még egy adminisztrátor sem állította be az időzónát. Az AI Box a telepítés helyének zónájában ({zone}) fut; az ütemezések, az ügyszámok és a dokumentumok időbélyegei ezt követik. Hagyja jóvá, vagy válassza a megrendelő telephelyének zónáját.",
+      "Ingen administrator har indstillet tidszonen endnu. AI Box kører i {zone}, installationens zone; planlægninger, sagsnumre og dokumenters tidsstempler følger den. Bekræft den, eller vælg zonen for kundens lokation.",
+      "Noch kein Administrator hat die Zeitzone eingestellt. Die AI Box läuft in {zone}, der Zone ihrer Installation; Zeitpläne, Aktenzeichen und Zeitstempel von Dokumenten folgen ihr. Bestätigen Sie sie oder wählen Sie die Zone des Kundenstandorts.",
+    ],
+  "This app still runs in {zone}; it takes the new zone when it restarts.": [
+    "Ez az alkalmazás még {zone} zónában fut; az új zónát az újraindításkor veszi át.",
+    "Denne app kører stadig i {zone}; den overtager den nye zone, når den genstarter.",
+    "Diese App läuft noch in {zone}; sie übernimmt die neue Zone beim Neustart.",
+  ],
+  "The request has waited {n} s. The time zone service of the AI Box may not run (vivesec-matrix-timezone).":
+    [
+      "A kérés {n} mp óta vár. Lehet, hogy az AI Box időzóna-szolgáltatása nem fut (vivesec-matrix-timezone).",
+      "Anmodningen har ventet i {n} s. AI Box' tidszonetjeneste kører muligvis ikke (vivesec-matrix-timezone).",
+      "Die Anfrage wartet seit {n} s. Der Zeitzonendienst der AI Box läuft möglicherweise nicht (vivesec-matrix-timezone).",
+    ],
+  "The AI Box is setting the time zone. Its apps restart, which takes about a minute; this page follows by itself.":
+    [
+      "Az AI Box beállítja az időzónát. Az alkalmazásai újraindulnak, ez kb. egy percig tart; ez az oldal magától követi.",
+      "AI Box indstiller tidszonen. Dens apps genstarter, hvilket tager omkring et minut; denne side følger med af sig selv.",
+      "Die AI Box stellt die Zeitzone ein. Ihre Apps starten neu, was etwa eine Minute dauert; diese Seite folgt von selbst.",
+    ],
+  "Time zone": ["Időzóna", "Tidszone", "Zeitzone"],
+  "This computer is in {zone}.": [
+    "Ez a számítógép {zone} zónában van.",
+    "Denne computer er i {zone}.",
+    "Dieser Computer ist in {zone}.",
+  ],
+  "Changing the zone sets it for the whole AI Box (every app) and restarts the apps for about a minute: running tasks may be interrupted.":
+    [
+      "A zóna módosítása az egész AI Boxra (minden alkalmazásra) érvényes, és kb. egy percre újraindítja az alkalmazásokat: a futó feladatok megszakadhatnak.",
+      "Ændring af zonen gælder for hele AI Box (alle apps) og genstarter apps i omkring et minut: kørende opgaver kan blive afbrudt.",
+      "Die Änderung der Zone gilt für die ganze AI Box (jede App) und startet die Apps für etwa eine Minute neu: laufende Aufgaben können unterbrochen werden.",
+    ],
+  "Set {zone}": ["{zone} beállítása", "Indstil {zone}", "{zone} einstellen"],
+  "Confirm {zone}": ["{zone} jóváhagyása", "Bekræft {zone}", "{zone} bestätigen"],
+  "Set the time zone of the AI Box": [
+    "Állítsa be az AI Box időzónáját",
+    "Indstil AI Box' tidszone",
+    "Stellen Sie die Zeitzone der AI Box ein",
+  ],
+  "The AI Box is setting {zone}. Its apps restart, which takes about a minute.": [
+    "Az AI Box beállítja ezt: {zone}. Az alkalmazásai újraindulnak, ez kb. egy percig tart.",
+    "AI Box indstiller {zone}. Dens apps genstarter, hvilket tager omkring et minut.",
+    "Die AI Box stellt {zone} ein. Ihre Apps starten neu, was etwa eine Minute dauert.",
+  ],
+  "It runs in {zone}, the zone of its installation. This computer is in {browser}. Schedules, case numbers and document time stamps follow the zone of the AI Box.":
+    [
+      "A telepítés helyének zónájában ({zone}) fut. Ez a számítógép {browser} zónában van. Az ütemezések, az ügyszámok és a dokumentumok időbélyegei az AI Box zónáját követik.",
+      "Den kører i {zone}, installationens zone. Denne computer er i {browser}. Planlægninger, sagsnumre og dokumenters tidsstempler følger AI Box' zone.",
+      "Sie läuft in {zone}, der Zone ihrer Installation. Dieser Computer ist in {browser}. Zeitpläne, Aktenzeichen und Zeitstempel von Dokumenten folgen der Zone der AI Box.",
+    ],
+  "It runs in {zone}, the zone of its installation. Schedules, case numbers and document time stamps follow the zone of the AI Box.":
+    [
+      "A telepítés helyének zónájában ({zone}) fut. Az ütemezések, az ügyszámok és a dokumentumok időbélyegei az AI Box zónáját követik.",
+      "Den kører i {zone}, installationens zone. Planlægninger, sagsnumre og dokumenters tidsstempler følger AI Box' zone.",
+      "Sie läuft in {zone}, der Zone ihrer Installation. Zeitpläne, Aktenzeichen und Zeitstempel von Dokumenten folgen der Zone der AI Box.",
+    ],
+  "Use {zone}": ["{zone} használata", "Brug {zone}", "{zone} verwenden"],
+  "Choose another zone": ["Másik zóna választása", "Vælg en anden zone", "Andere Zone wählen"],
   "Last: {action}, {status} ({time}, {user})": [
     "Utoljára: {action}, {status} ({time}, {user})",
     "Senest: {action}, {status} ({time}, {user})",
