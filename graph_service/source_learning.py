@@ -58,12 +58,15 @@ MAX_COLUMNS = 100
 MAX_RELATIONS = 20
 LEARN_MAX_TOKENS = 4096
 DELETED_VALUES = ["igen", "i", "1", "true", "x", "yes", "y", "ja", "törölt", "deleted"]
+# The roles the draft suggests (by name rules or the model). "deleted" is never one
+# of them: a yes/no column ("closed") read as a delete mark silently drops rows, so
+# only the user may choose it, and sees its effect before saving.
+SUGGESTED_ROLES = tuple(r for r in ROLES if r != "deleted")
 
 # Name rules, first match wins (the more specific ones first), on the folded
 # header with every non-alphanumeric run as one space. Hungarian, English,
 # German and Danish wording.
 RULES = (
-    ("deleted", r"\b(torolve|torolt|torles|deleted|is deleted|geloscht|slettet)\b"),
     ("mother_name", r"\b(anyja|anyja neve|mother|mothers|mutter|mor|mors|moder)\b"),
     ("birth_date", r"\b(szuletesi (ido|idopont|datum|nap)|szul (ido|datum)|szuletett|birth ?date|"
                    r"date of birth|dob|born|geburtsdatum|geburtstag|fodselsdato|fodselsdag)\b"),
@@ -294,7 +297,7 @@ def rule_roles(header: list[str], kinds: list[str]) -> list[str]:
         elif role == "ignore" and kinds[k] == "date":
             role = "start_date"
         roles.append(role)
-    for single in ("record_id", "deleted"):
+    for single in ("record_id",):
         seen = False
         for k, role in enumerate(roles):
             if role == single:
@@ -331,7 +334,6 @@ def _learn_prompt(profile: dict) -> str:
         "- start_date / end_date: when the row's relation started (or happened) / ended\n"
         "- relation_label: text or a code saying what the relation of the row is (e.g. "
         "kinship)\n"
-        "- deleted: marks a deleted record\n"
         "- text: free text worth keeping (remarks, the information itself)\n"
         "- ignore: anything else (counts, row serial numbers, codes of no use)\n"
         "Then list the relations EVERY row states between two person columns, or between a "
@@ -345,7 +347,7 @@ def _learn_prompt(profile: dict) -> str:
 def _learn_schema(profile: dict) -> dict:
     column = {"type": "object", "properties": {
         "column": {"type": "string"},
-        "role": {"type": "string", "enum": list(ROLES)},
+        "role": {"type": "string", "enum": list(SUGGESTED_ROLES)},
         "subtype": {"type": "string"},
         "of": {"type": "string"}}, "required": ["column", "role"]}
     relation = {"type": "object", "properties": {
@@ -404,7 +406,7 @@ def learn(profile: dict, raw: bytes, filename: str, sheet: str | None = None, ll
         if not isinstance(c, dict):
             continue
         k = col.get(fold(str(c.get("column") or "")))
-        if k is None or c.get("role") not in ROLES:
+        if k is None or c.get("role") not in SUGGESTED_ROLES:
             continue
         roles[k], source[k] = c["role"], "model"
         model_ids = model_ids or c["role"] == "record_id"
@@ -465,13 +467,17 @@ def learn(profile: dict, raw: bytes, filename: str, sheet: str | None = None, ll
                           "start": first["start_date"] if main else "",
                           "end": first["end_date"] if main else "",
                           "label": first["relation_label"] if main else ""})
+    marks = {fold(v) for v in DELETED_VALUES}
     columns = []
     for k, h in enumerate(header):
         if not h:
             continue  # an empty header cell (a trailing separator) is no column
         entry = {"column": h, "role": roles[k], "subtype": sub[k] if roles[k] == "person" else "",
                  "of": header[of[k]] if of.get(k) is not None else "", "kind": kinds[k],
-                 "source": source[k]}
+                 "source": source[k],
+                 # How many rows the column would mark deleted, were it the delete mark:
+                 # a count, never a value; the UI shows the effect before saving.
+                 "deleted_rows": sum(1 for v in _cells(rows, k, len(rows)) if fold(v) in marks)}
         if roles[k] in OWNED_ROLES:
             entry["relation"] = holding.get(k, "")
         columns.append(entry)
