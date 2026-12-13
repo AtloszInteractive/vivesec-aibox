@@ -255,6 +255,22 @@ class ReasonTest(unittest.TestCase):
         for text in ("Lásd [#1], majd a szöveg [#2].", "[#1], és [#2]"):
             self.assertEqual(og.bare_citations(text), text)
 
+    def test_a_marker_of_the_boxs_own_note_goes(self):
+        # 51/2 (AI21, UC29): the full review's coverage note cited as "[#11]" or "[11]",
+        # a passage with no source to show
+        citations = [{"ref": 1, "path": "/d/lims.csv"}, {"ref": 2, "path": None,
+                                                         "origin": "company-profile",
+                                                         "title": "Cégprofil"},
+                     {"ref": 3, "path": None}]
+        refs = og.sourced_refs(citations)
+        self.assertEqual(refs, {"1", "2"})
+        answer = "8 fájlt olvastam el [#3]. Hiányzik az M-26-04425 [#1], cégünk [#2]; 2 nem [3]."
+        self.assertEqual(og.drop_markers(og.hash_markers(answer, 3), refs),
+                         "8 fájlt olvastam el. Hiányzik az M-26-04425 [#1], cégünk [#2]; 2 nem.")
+        # a bare number is a marker only beside "[#n]" markers and within the passages
+        for text in ("A [1] lista elemei.", "Lásd [#1] és [7].", "[2](link) [#1]"):
+            self.assertEqual(og.hash_markers(text, 3), text)
+
     def test_the_passage_an_unmarked_figure_came_from_is_named(self):
         # test 10 (Z6, UC07): the 341 Ft came from the October lines, only September was marked
         passages = ["2026-09 számlasorok: 1 200,00 Ft; 15%", "Módszertan: átlag, 15%",

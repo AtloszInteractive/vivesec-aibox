@@ -88,6 +88,48 @@ class FoundTest(unittest.TestCase):
             "Az EFK-2026-1105 számla nem szerepel a számlázásban [#3].", contexts)],
             [("EFK-2026-1105", "UC39__szamlazas_2026-10.csv")])
 
+    def test_a_list_items_missing_steps_are_its_subjects(self):
+        # 51/2 (AI21, the 50/8 local runs): the record only at the head of the item, a
+        # value of the log ("KA-01") or another document ("SOP-LAB-014") in the claim
+        for text in (
+                "- **M-26-04411** – csak átadás esemény van; beérkezés és centrifugálás "
+                "hiányzik [#2].",
+                "- **M-26-04411** – az eseménynaplóban csak átadás analizátorra esemény "
+                "szerepel (2026-11-12 08:49, KA-01); beérkezési és centrifugálási esemény "
+                "hiányzik [#2].",
+                "- **M-26-04411** – az eseménynapló excerptjében csak átadás látható "
+                "(2026-11-12 08:49, KA-01), beérkezési és centrifugálási bejegyzés nincs [#2].",
+                "- **M-26-04411** – az eseménynapló egyetlen bejegyzést tartalmaz hozzá [#2]. "
+                "A beérkezési és a centrifugálási esemény hiányzik, noha az SOP-LAB-014 4.5 "
+                "pontja minden lépést előír [#3]."):
+            self.assertEqual(ac.found(text, CONTEXTS), [
+                ("M-26-04411", "UC29__mintakezelesi_esemenyek_2026-11-12.csv", "event")], text)
+        # not a list item: the clause's own code stays its subject
+        self.assertEqual(ac.found("Az átadás a KA-01-en történt, a beérkezési bejegyzés "
+                                  "nincs meg [#2].", CONTEXTS), [])
+
+    def test_an_entry_a_files_reading_quotes_is_not_missing(self):
+        # 51/2 (AI21, local run base 5): the reading of the maintenance log says the KA-02
+        # QC is missing, and quotes its row
+        log = "/d/UC29__muszer_karbantartasi_naplo.csv"
+        contexts = [{"source_path": log, "origin": "review", "text": (
+            "A fájl válasza: a KA-02 QC-bejegyzése hiányzik.\n"
+            "- KA-02 sikertelen QC-bejegyzés, ehhez nincs LIMS-adat \"idopont: 2026-11-12 "
+            "07:30; eszkoz: KA-02; tevekenyseg: napi QC (2 szint); eredmeny: sikertelen\" "
+            "(p.1)")}]
+        text = ("**KA-02** – a karbantartási napló 2026-11-12-ről csak a KA-01 sikeres napi "
+                "QC-jét tartalmazza; a KA-02 aznapi QC-bejegyzése hiányzik abból a naplóból, "
+                "noha három minta került rá [#1].")
+        self.assertEqual(ac.found(text, contexts), [
+            ("KA-02", "UC29__muszer_karbantartasi_naplo.csv", "step")])
+        self.assertIn("a fájl egy részlete tartalmazza ezt a bejegyzését",
+                      ac.note(ac.found(text, contexts), "Hungarian"))
+        # another day, or an entry the row does not hold, is no such entry
+        for other in (text.replace("2026-11-12", "2026-11-13"),
+                      "A karbantartási naplóban a KA-02-nek nincs sikeres QC-je [#1].",
+                      "A karbantartási naplóban a KA-02 elektródcseréje hiányzik [#1]."):
+            self.assertEqual(ac.found(other, contexts), [], other)
+
 
 class EmptyCellsTest(unittest.TestCase):
     def test_one_empty_cell_of_a_filled_column(self):
@@ -155,9 +197,85 @@ class RepairTest(unittest.TestCase):
                 "Az M-26-04425 nem szerepel az eseménynaplóban [#2].")
         fixed, removed = ac.repair(text, CONTEXTS, "Hungarian")
         self.assertEqual(removed, ["M-26-04418"])
-        self.assertNotIn("### 3.", fixed)
+        self.assertNotIn("M-26-04418 nem szerepel", fixed)
         self.assertNotIn("nem követhető", fixed)
-        self.assertIn("### 4. M-26-04425 – hiányzó bejegyzés\n\nAz M-26-04425 nem szerepel", fixed)
+        # 51/2: the heading after it counts on
+        self.assertIn("### 3. M-26-04425 – hiányzó bejegyzés\n\nAz M-26-04425 nem szerepel", fixed)
+
+    def test_a_list_item_goes_whole_and_its_emptied_list_takes_its_intro(self):
+        # 51/2 (AI21): "csak átadás" stayed in the item when only the clause went
+        text = ("## 3. Hiányos sorozat\n\nAz SOP 4.5 pontja minden lépést előír [#3]. Az "
+                "alábbi mintáknál hiányos a sorozat:\n\n"
+                "- **M-26-04411** – az eseménynapló egyetlen bejegyzést tartalmaz hozzá [#2]. "
+                "A beérkezési és a centrifugálási esemény hiányzik.\n\n"
+                "**Hiányos eseménysor:**\n"
+                "- **M-26-04413** – csak tárolás van; beérkezés hiányzik [#2].\n\n"
+                "## 4. Ellentmondás\n\n- **M-26-04423** – LIMS 09:12, napló 10:20 [#2].")
+        fixed, removed = ac.repair(text, CONTEXTS, "Hungarian")
+        self.assertEqual(removed, ["M-26-04411", "M-26-04413"])
+        self.assertNotIn("egyetlen bejegyzést", fixed)
+        self.assertNotIn("csak tárolás", fixed)
+        self.assertNotIn("alábbi mintáknál", fixed)
+        self.assertNotIn("Hiányos eseménysor", fixed)
+        # the section held nothing else: its heading goes, the next one counts on
+        self.assertNotIn("Hiányos sorozat", fixed)
+        self.assertTrue(fixed.startswith("**A doboz összevetése**"), fixed)
+        self.assertTrue(fixed.endswith("## 3. Ellentmondás\n\n- **M-26-04423** – LIMS 09:12, "
+                                       "napló 10:20 [#2]."), fixed)
+        # a list keeping an item keeps its intro
+        kept = text.replace("- **M-26-04413**", "- **M-26-04425** – nincs a naplóban [#2].\n"
+                                                "- **M-26-04413**")
+        self.assertIn("**Hiányos eseménysor:**\n- **M-26-04425**",
+                      ac.repair(kept, CONTEXTS, "Hungarian")[0])
+
+    def test_a_paragraph_under_a_heading_naming_the_record_is_its_claim(self):
+        # 51/2 (AI21, local run baseb 2): the claim's paragraph names no record
+        text = ("### 1. M-26-04425 – hiányzik\n\nNincs az eseménynaplóban [#2].\n\n"
+                "### 2. M-26-04414 – hiányzó események\n\nEhhez a mintához az eseménynaplóban "
+                "csak beérkezési bejegyzés látható (07:44), centrifugálás és "
+                "analizátor-esemény hiányzik [#2].\n\n- Eseménynapló: csak beérkezés [#2]\n\n"
+                "### 3. M-26-04423 – ellentmondó időrend\n\nLIMS 09:12, napló 10:20 [#2].")
+        self.assertEqual([f[0] for f in ac.found(text, CONTEXTS)], ["M-26-04414"])
+        fixed, removed = ac.repair(text, CONTEXTS, "Hungarian")
+        self.assertEqual(removed, ["M-26-04414"])
+        self.assertNotIn("04414", fixed.split("**A doboz összevetése**")[0])
+        self.assertNotIn("csak beérkezés", fixed)
+        self.assertIn("\n### 2. M-26-04423 – ellentmondó időrend", fixed)
+
+    def test_an_emptied_heading_goes_and_the_boxs_own_words_are_no_claim(self):
+        # 51/2 (AI21, local run fix 0): the heading stayed over the box's comparison, and
+        # its "beérkezés" made the box's "hiány-állítását (M-26-04414)" a claim again
+        text = ("## 1. Ellentmondás\n\n- **M-26-04423** – LIMS 09:12, napló 10:20 [#2].\n\n"
+                "## 2. Hiányos sor (a beérkezés megvan, a többi lépés nincs)\n\n"
+                "- **M-26-04414** – csak beérkezés van; a centrifugálás hiányzik [#2].\n\n"
+                "## 3. Háttér\n\nA KA-02 QC-je sikertelen volt.")
+        fixed, removed = ac.repair(text, CONTEXTS, "Hungarian")
+        self.assertEqual(removed, ["M-26-04414"])
+        self.assertNotIn("Hiányos sor", fixed)
+        self.assertIn("**A doboz összevetése**", fixed)
+        self.assertIn("\n## 2. Háttér", fixed)
+        self.assertEqual(ac.found(fixed, CONTEXTS), [])
+        kept = text.replace("nincs)\n\n", "nincs)\n\nAz SOP 4.5 minden lépést előír [#3].\n\n")
+        fixed, _ = ac.repair(kept, CONTEXTS, "Hungarian")
+        self.assertIn("## 2. Hiányos sor (a beérkezés megvan", fixed)
+        self.assertEqual(ac.found(fixed, CONTEXTS), [])
+
+    def test_a_bold_led_paragraph_and_an_enumerated_piece(self):
+        # 51/2 (AI21, local final runs 0 and 1)
+        text = ("Egyikük hiányzik:\n\n**M-26-04414** (Elektrolit panel): a LIMS 08:39-et ír, de "
+                "a naplóhoz csak a beérkezés tartozik (07:44) [#2]. A centrifugálás esemény "
+                "hiányzik.\n\n## Összegzés\n\n- **Ellentmondó bejegyzések:** M-26-04423 "
+                "(időrendi ellentmondás), M-26-04414 (hiányzó események az eseménynaplóban), "
+                "M-26-04424 (státusz) [#2]")
+        fixed, removed = ac.repair(text, CONTEXTS, "Hungarian")
+        self.assertEqual(removed, ["M-26-04414"])
+        self.assertTrue(fixed.startswith("**A doboz összevetése**"), fixed)
+        self.assertTrue(fixed.endswith("- **Ellentmondó bejegyzések:** M-26-04423 (időrendi "
+                                       "ellentmondás), M-26-04424 (státusz) [#2]"), fixed)
+        # "nem látható": a step not seen is called missing too
+        self.assertEqual([f[0] for f in ac.found(
+            "- **M-26-04414** – centrifugálás esemény nem látható az eseménynaplóban [#2].",
+            CONTEXTS)], ["M-26-04414"])
 
     def test_without_a_complete_comparison_nothing_changes(self):
         text = "Az M-26-04418 nem szerepel az eseménynaplóban."

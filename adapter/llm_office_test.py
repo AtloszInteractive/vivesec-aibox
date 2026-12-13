@@ -571,9 +571,13 @@ class AnswerGuardTest(unittest.TestCase):
                                            question=rct.QUESTION)
         self.assertNotIn("H-3 hűtőhöz társítja", answer)
         self.assertNotIn("Vesefunkció panel", answer)
-        self.assertIn("(M-26-04419, M-26-04414) a doboz törölte", answer)
+        self.assertIn("(M-26-04419, M-26-04417, M-26-04414) a doboz törölte", answer)
         self.assertNotRegex(answer, r"(?m)^#+ \d+\.\s*$")
         self.assertNotIn("csak a beérkezés szerepel (07:44)", answer)
+        # 51/2 (AI21): the sentence under the heading naming M-26-04417 goes, its finding stays
+        self.assertNotIn("a centrifugálás eseménye hiányzik", answer)
+        self.assertIn("### 4. M-26-04417 – SOP-4.1 sérelem (120 perces határidő)\n\nA LIMS "
+                      "szerint a beérkezés 08:23, a centrifugálás 11:08", answer)
         self.assertIn("### 2. M-26-04423 – ellentmondó beérkezési időpont", answer)
         self.assertIn("**A doboz összevetése**", answer)
         self.assertIn(register_claims.FIXED_LABEL, backend)

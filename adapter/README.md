@@ -4405,6 +4405,30 @@ enumeration ("M-26-04420 (műszer-azonosítási ellentmondás)"). This runs befo
 takes a heading's whole section out when the heading named the record it wrongly called
 missing (it used to leave a bare "### 3." and the section's sentences). A claim the
 rows cannot decide (reasoning without two codes or times) stays.
+51/2 (AI21, the 50/8 local UC29 runs): `absence_check` also takes a missing claim in a
+list item for the item's own record: the clause naming no record ("- **M-26-04411** –
+csak átadás esemény van; beérkezés és centrifugálás hiányzik"), or naming only codes
+the compared tables do not key (a value "KA-01", a document "SOP-LAB-014"; a concessive
+"…, noha" is a clause of its own); a paragraph naming no record takes the record of the
+heading above ("### 4. M-26-04414 – hiányzó események"). `repair` then takes the whole
+item out (not only the clause, which left "csak átadás" standing), the line introducing
+a list whose items all went ("Az alábbi mintáknál hiányos a sorozat:") and a heading
+left with nothing under it; the numbered headings and items after them count on. The
+box's own comparison block is no claim of the answer (its "hiány-állítását (M-…)" under
+a heading naming an event was read as one, and noted). For a file the box did not compare,
+a claim that one entry of a record is missing ("a KA-02 aznapi QC-bejegyzése hiányzik")
+is contradicted when a passage of that file, or a row a file reading quotes, keyed by the
+record (of the day the claim names, if any) holds every word naming the entry ("napi QC"):
+asked again, then noted. `register_compare.settle` also takes out a reading's sentence
+saying something is missing when its line names the record (not only the sentence), a
+statement of which records have something ("csak 3 minta centrifugálási eseménye …
+szerepel", "csak az M-26-04411 és M-26-04413 esetén", "az egyetlen minta, amelynél …"),
+and of a finding
+("- M-26-04414-nek csak beérkezési eseménye van; … hiányzik. "idopont: …"") keeps only the
+quote. The answer's source markers of a passage with no source to show (the full
+review's coverage note, a graph note: no path, no profile) go, on both profiles, and a
+bare "[11]" in an answer citing with "[#n]" is read as the marker
+(`office_grounding.sourced_refs`, `drop_markers`, `hash_markers`).
 
 44/7 (AF1 UC39 .60: the same question as a task gave the surplus 206 100 in one run and
 31 500 closed as done in another): a task whose request asks for the unbilled surplus or
