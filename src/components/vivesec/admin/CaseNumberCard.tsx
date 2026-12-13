@@ -187,7 +187,7 @@ export function CaseNumberCard({ onSaved }: { onSaved: () => void }) {
 
   if (!view || !form) {
     return (
-      <Card title={tm("Questions and tasks")} icon={<FileSearch className="h-4 w-4" />}>
+      <Card title={tm("Case numbers, questions and tasks")} icon={<FileSearch className="h-4 w-4" />}>
         {loadError && <Notice tone="error">{loadError}</Notice>}
         {!loadError && <p className="text-xs text-ink/55">{tm("Loading…")}</p>}
       </Card>
@@ -234,7 +234,7 @@ export function CaseNumberCard({ onSaved }: { onSaved: () => void }) {
 
   return (
     <Card
-      title={tm("Questions and tasks")}
+      title={tm("Case numbers, questions and tasks")}
       icon={<FileSearch className="h-4 w-4" />}
       actions={
         <Button onClick={() => void load()} disabled={saving}>

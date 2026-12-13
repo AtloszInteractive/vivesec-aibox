@@ -145,6 +145,7 @@ import { appKey, currentApp } from "@/lib/app-switch";
 import { MatrixMark } from "./MatrixMark";
 import { DocumentStoreModal } from "./DocumentStoreModal";
 import { CaseDialog } from "./CaseDialog";
+import { useIsAdmin } from "./useIsAdmin";
 import {
   ArrowLeft,
   ArrowRight,
@@ -5434,6 +5435,7 @@ function PurposeDialog({
   onSave: (value: RequestPurpose) => void;
 }) {
   const { tm } = useLang();
+  const isAdmin = useIsAdmin();
   const [caseRef, setCaseRef] = useState(value.caseRef ?? "");
   const [legalBasis, setLegalBasis] = useState(value.legalBasis ?? "");
   const caseOk = (() => {
@@ -5507,6 +5509,13 @@ function PurposeDialog({
               )}
             </div>
           </>
+        )}
+        {askCase && isAdmin && (
+          <p className="mb-3 text-[11px] text-ink/50">
+            {tm(
+              "Administrator tip: the box can number cases automatically. Set it under Administration › Case numbers.",
+            )}
+          </p>
         )}
         {askBasis && (
           <label className="mb-1 block text-[11px] uppercase tracking-wider text-ink/45">

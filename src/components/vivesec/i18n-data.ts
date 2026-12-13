@@ -5949,7 +5949,22 @@ const M: Record<string, Tri> = {
     "Von der Organisationskarte übernommen",
   ],
   "Setting changed": ["Beállítás módosítva", "Indstilling ændret", "Einstellung geändert"],
-  "Questions and tasks": ["Kérdések és feladatok", "Spørgsmål og opgaver", "Fragen und Aufgaben"],
+  "Case numbers, questions and tasks": [
+    "Ügyszámok, kérdések és feladatok",
+    "Sagsnumre, spørgsmål og opgaver",
+    "Aktenzeichen, Fragen und Aufgaben",
+  ],
+  "Case numbers": ["Ügyszámok", "Sagsnumre", "Aktenzeichen"],
+  "No template folder is configured on this AI Box (ADAPTER_TEMPLATES_DIR), so there is no case numbering: users type the case number freely.": [
+    "Ezen az AI Boxon nincs sablonmappa beállítva (ADAPTER_TEMPLATES_DIR), ezért nincs ügyszámozás: a felhasználók szabadon írják be az ügyszámot.",
+    "Der er ikke angivet nogen skabelonmappe på denne AI Box (ADAPTER_TEMPLATES_DIR), så der er ingen sagsnummerering: brugerne skriver sagsnummeret frit.",
+    "Auf dieser AI Box ist kein Vorlagenordner eingerichtet (ADAPTER_TEMPLATES_DIR), daher gibt es keine Aktenzeichen-Nummerierung: Die Benutzer geben das Aktenzeichen frei ein.",
+  ],
+  "Administrator tip: the box can number cases automatically. Set it under Administration › Case numbers.": [
+    "Adminisztrátori tipp: a box automatikusan is számozhatja az ügyeket. A beállítás helye: Adminisztráció › Ügyszámok.",
+    "Tip til administratoren: boksen kan nummerere sager automatisk. Indstil det under Administration › Sagsnumre.",
+    "Tipp für Administratoren: Die Box kann Fälle automatisch nummerieren. Einstellung unter Administration › Aktenzeichen.",
+  ],
   "Case reference required for questions and tasks": [
     "Feladat/kérdés kötelező ügyszámmal",
     "Sagsnummer påkrævet for spørgsmål og opgaver",
