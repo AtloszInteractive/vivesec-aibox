@@ -304,6 +304,120 @@ class RetrieveTest(unittest.TestCase):
                                        files, found, lambda p: True, [D]), found)
 
 
+class CoherenceTest(unittest.TestCase):
+    """AJ16 (test 20): a reseller pack's passages and one stray of a test folder that
+    writes the question's word ("proxy") but stands far from it by meaning."""
+
+    PACK = D + "/Tudascsomag_v3"
+    TEST = D + "/UC12_Szoftverbeallitas"
+    Q = "Hogyan állítom be a proxyt?"
+
+    def files(self):
+        return [self.PACK + "/02_GYIK/k01.txt", self.PACK + "/02_GYIK/k02.txt",
+                self.PACK + "/04_Telepites/k03.txt", self.TEST + "/k04.ini",
+                D + "/UC15_Helpdesk/k05.txt"]
+
+    def ranked(self, stray_score):
+        return [ctx(self.PACK + "/02_GYIK/k01.txt", 0.72, "Proxy beállítása a menüben"),
+                ctx(self.PACK + "/04_Telepites/k03.txt", 0.61, "Tűzfal portok, proxy"),
+                ctx(self.TEST + "/k04.ini", stray_score, "proxy_host proxy_port"),
+                ctx(self.PACK + "/02_GYIK/k02.txt", 0.55, "Jelszó visszaállítása")]
+
+    def test_a_folder_s_single_weak_passage_gives_way(self):
+        info = {}
+        contexts = cf.coherent(self.ranked(0.60), 3, 4000, cf.grouping(self.files(), [D]),
+                               self.Q, info)
+        self.assertEqual([c["source_path"] for c in contexts],
+                         [self.PACK + "/02_GYIK/k01.txt", self.PACK + "/04_Telepites/k03.txt",
+                          self.PACK + "/02_GYIK/k02.txt"])
+        self.assertEqual(info, {"strays": 1})
+
+    def test_a_close_or_better_matching_passage_of_another_folder_stays(self):
+        group_of = cf.grouping(self.files(), [D])
+        info = {}
+        contexts = cf.coherent(self.ranked(0.69), 3, 4000, group_of, self.Q, info)
+        self.assertIn(self.TEST + "/k04.ini", [c["source_path"] for c in contexts])
+        self.assertEqual(info, {})
+        ranked = self.ranked(0.60)
+        ranked[2]["text"] = "Hogyan állítom be a proxyt: beállítás proxy"
+        contexts = cf.coherent(ranked, 3, 4000, group_of, self.Q)
+        self.assertIn(self.TEST + "/k04.ini", [c["source_path"] for c in contexts])
+
+    def test_the_two_main_folders_and_a_pack_s_subfolders_count_as_one(self):
+        group_of = cf.grouping(self.files(), [D])
+        self.assertEqual(group_of(self.PACK + "/02_GYIK/k01.txt"), "storage/drives/room/Tudascsomag_v3")
+        self.assertEqual(group_of(self.PACK + "/04_Telepites/k03.txt"),
+                         group_of(self.PACK + "/02_GYIK/k01.txt"))
+        # The nearest passage's folder is a main one even when it has one passage.
+        found = [ctx(self.TEST + "/k04.ini", 0.8), ctx(self.PACK + "/a.txt", 0.6),
+                 ctx(self.PACK + "/b.txt", 0.6, chunk=2), ctx(D + "/UC15_Helpdesk/j.txt", 0.5)]
+        gone, main = cf.strays(found, group_of)
+        self.assertEqual(len(gone), 1)
+        self.assertEqual(len(main), 2)
+
+    def test_named_and_coded_places_are_not_touched(self):
+        search = FakeSearch(self.ranked(0.60))
+        contexts, info = cf.retrieve(self.Q, search, 3, 4000, self.files(), [D],
+                                     named=[self.TEST + "/k04.ini",
+                                            self.PACK + "/02_GYIK/k01.txt"])
+        self.assertEqual(len(contexts), 2)
+        self.assertNotIn("strays", info)
+
+    def test_widen_keeps_its_strays_without_the_scope_s_files(self):
+        contexts, _ = cf.widen(self.Q, FakeSearch(self.ranked(0.60)), 3, 4000)
+        self.assertIn(self.TEST + "/k04.ini", [c["source_path"] for c in contexts])
+        contexts, info = cf.widen(self.Q, FakeSearch(self.ranked(0.60)), 3, 4000,
+                                  files=self.files(), roots=[D])
+        self.assertNotIn(self.TEST + "/k04.ini", [c["source_path"] for c in contexts])
+        self.assertEqual(info.get("strays"), 1)
+
+
+class RetargetTest(unittest.TestCase):
+    """AJ16: the first search's passages decide whether the question is searched again
+    with its translation (the service's retarget); every later search uses it."""
+
+    def test_the_first_search_is_made_again_with_the_retargeted_search(self):
+        files = [D + "/Pack/a.txt", D + "/Pack/b.txt"]
+        first = FakeSearch([ctx(D + "/Pack/a.txt", 0.5)])
+        other = FakeSearch([ctx(D + "/Pack/b.txt", 0.7)])
+        seen = []
+
+        def retarget(found):
+            seen.append([c["source_path"] for c in found])
+            return other, "hol?"
+        contexts, _ = cf.retrieve("where?", first, 5, 4000, files, [D], retarget=retarget)
+        self.assertEqual(seen, [[D + "/Pack/a.txt"]])
+        self.assertEqual(len(first.calls), 1)
+        self.assertTrue(other.calls)
+        self.assertEqual([c["source_path"] for c in contexts], [D + "/Pack/b.txt"])
+
+    def test_a_focus_doubtful_in_the_translation_s_words_gives_way(self):
+        # "how do i back up the box settings": the weighing picks the test folder by
+        # its name ("Settings"); only the Hungarian words show the pack's passage
+        # writes more of the question.
+        test, pack = D + "/UC12_Settings", D + "/Pack/GYIK"
+        files = [test + "/settings_notes.txt", pack + "/mentes.txt", pack + "/jelszo.txt"]
+        ranked = [ctx(pack + "/mentes.txt", 0.65,
+                      "A doboz beállításai az adminfelület Mentés lapján menthetők ki"),
+                  ctx(test + "/settings_notes.txt", 0.43, "Settings notes: proxy_host 10.20.0.5"),
+                  ctx(pack + "/jelszo.txt", 0.40, "Jelszó visszaállítása")]
+        q = "how do i back up the box settings"
+        translated = "Hogyan menthetem ki a doboz beállításait?"
+        _, plain = cf.retrieve(q, FakeSearch(ranked), 3, 4000, files, [D])
+        contexts, crossed = cf.retrieve(q, FakeSearch(ranked), 3, 4000, files, [D],
+                                        retarget=lambda found: (FakeSearch(ranked), translated))
+        self.assertEqual((plain["basis"], plain["folders"]), (cf.BASIS_FOCUS, ["UC12_Settings"]))
+        self.assertEqual(crossed["basis"], cf.BASIS_SEARCH)
+        self.assertEqual(contexts[0]["source_path"], pack + "/mentes.txt")
+
+    def test_no_retarget_keeps_the_one_search(self):
+        search = FakeSearch([ctx(D + "/Pack/a.txt", 0.5)])
+        contexts, _ = cf.retrieve("where?", search, 5, 4000, [D + "/Pack/a.txt"], [D],
+                                  retarget=lambda found: None)
+        self.assertEqual([paths for _, paths in search.calls].count([]), 1)
+        self.assertEqual(len(contexts), 1)
+
+
 HU_CLAUSES = [
     "%s pont: A Szállító a hibát %d napon belül köteles kijavítani, és a késedelmi kötbér "
     "naponta %d 000 Ft, amelyet a Megrendelő a számlából levonhat." % (n, 10 + i, 100 + i)
@@ -521,6 +635,31 @@ class ServiceTest(StandaloneHttpCase):
 
     def searched(self):
         return [body for path, body in self.calls if path == "/rag/search_context"]
+
+    def test_an_english_question_on_hungarian_passages_is_searched_in_hungarian_too(self):
+        # AJ16: the translation goes with every search as an alternate; off: never.
+        asked = []
+
+        def translate(text, lang):
+            asked.append((text, lang))
+            return "Mi ismétlődik a HX gépcsaládnál?"
+        with patch.object(llm, "translate_query", translate):
+            result = self.ask("What keeps failing on the HX machines?")
+        searched = self.searched()
+        self.assertEqual(asked, [("What keeps failing on the HX machines?", "Hungarian")])
+        self.assertNotIn("alternates", searched[0])
+        self.assertTrue(searched[1:])
+        self.assertTrue(all(body["alternates"] == ["Mi ismétlődik a HX gépcsaládnál?"]
+                            for body in searched[1:]))
+        self.assertEqual(result["office_focus"]["cross_lingual"],
+                         {"lang": "Hungarian", "alternates": ["Mi ismétlődik a HX gépcsaládnál?"]})
+        self.calls.clear()
+        with patch.object(llm, "translate_query", translate), \
+                patch.object(self.service, "CROSS_LINGUAL", False):
+            result = self.ask("What keeps failing on the HX machines?")
+        self.assertEqual(len(asked), 1)
+        self.assertFalse(any("alternates" in body for body in self.searched()))
+        self.assertNotIn("cross_lingual", result["office_focus"])
 
     def test_a_code_keeps_the_answer_to_its_case(self):
         result = self.ask("UC11: csoportosítsd az azonos tüneteket gépcsaládonként")

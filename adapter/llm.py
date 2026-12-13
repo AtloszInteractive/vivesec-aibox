@@ -1390,6 +1390,43 @@ def condense(question, history, lang=None):
     return line, False
 
 
+# AJ16 (test 20): an English question on a Hungarian knowledge pack is searched in
+# Hungarian too (cross_lingual.py): the keyword search cannot match across languages.
+# A short call, not streamed, without reasoning; any failure leaves the search as it was.
+TRANSLATE_TIMEOUT = float(os.environ.get("ADAPTER_TRANSLATE_TIMEOUT", "60") or 60)
+TRANSLATE_PREDICT = 200
+_TRANSLATE_INSTRUCTION = (
+    "Translate the user's document search question into %s. Keep names, product names, "
+    "codes, numbers and file names exactly as written. Do not answer the question and add "
+    "nothing. Reply with the translated question only, on one line."
+)
+
+
+def translate_query(text, lang):
+    """`text` written in `lang` ('Hungarian', 'English', ...) for the search, or '' when
+    there is no model, the call fails, or the reply is empty, unchanged or far longer than
+    a translation."""
+    text = (text or "").strip()
+    if not text or lang not in _LANG_MARKERS:
+        return ""
+    if GENERATE == "off" or (GENERATE == "auto" and not _ollama_up()):
+        return ""
+    try:
+        with gpu_gate.GATE.foreground():
+            content, _, _ = _chat_call(_TRANSLATE_INSTRUCTION % lang, text,
+                                       timeout=TRANSLATE_TIMEOUT, stream=False,
+                                       num_predict=TRANSLATE_PREDICT,
+                                       sampling={"temperature": 0.0},
+                                       **({"think": False} if thinking_on() else {}))
+    except Exception:  # noqa: BLE001
+        return ""
+    line = next((l.strip().strip("\"'„”“") for l in strip_reasoning(content or "").splitlines()
+                 if l.strip()), "")
+    if not line or len(line) > 3 * len(text) + 40 or line.casefold() == text.casefold():
+        return ""
+    return line
+
+
 # Thread titles (F1). Deliberately tiny: a non-reasoning, short-budget call
 # fired after the answer, so it never sits in front of anyone's question.
 TITLES = (os.environ.get("ADAPTER_CONVERSATION_TITLES", "on") or "on").strip().lower() != "off"

@@ -20,7 +20,9 @@ Contract summary:
   delete    POST /index/drop/tree
   retrieval POST /rag/search_context
             ({"lexical_stems": true}: the keyword search by word stems, R-K11;
-            the Office chat asks for it, otherwise exact words as before)
+            the Office chat asks for it, otherwise exact words as before;
+            {"alternates": [text]}: the question in another language, at most 2,
+            searched too by vector and keywords, AJ16)
             POST /rag/document_context
             POST /rag/scope_stats                  (E03: per-caller counts)
             POST /rag/table_headers                (R-M6: sheet names and column labels
@@ -475,6 +477,14 @@ class Handler(BaseHTTPRequestHandler):
         options["access"] = self._access(body)
         if body.get("lexical_stems"):
             options["lexical_stems"] = True
+        alternates = body.get("alternates")
+        if alternates is not None:
+            if (not isinstance(alternates, list) or len(alternates) > retrieval.ALTERNATES_MAX
+                    or any(not isinstance(item, str) for item in alternates)):
+                raise HttpError(400, "alternates must be a list of at most %d strings"
+                                % retrieval.ALTERNATES_MAX)
+            if any(item.strip() for item in alternates):
+                options["alternates"] = alternates
         contexts, debug = STORE.search_context(scope, question, top_k, max_tokens, **options)
         out = {"contexts": contexts}
         if body.get("include_debug"):

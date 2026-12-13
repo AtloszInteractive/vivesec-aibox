@@ -937,7 +937,7 @@ class SqliteVecStore:
 
     def search_context(self, corpus_id, question, top_k=3, max_context_tokens=4000,
                        corpus_ids=None, source_paths=None, evidence_chunk_ids=None,
-                       access=None, lexical_stems=False):
+                       access=None, lexical_stems=False, alternates=None):
         scope = normalize_corpus_ids(corpus_id, corpus_ids)
         if not scope:
             return [], {"chunk_hits_count": 0, "estimated_tokens": 0}
@@ -970,6 +970,7 @@ class SqliteVecStore:
                 return [], {"chunk_hits_count": total, "estimated_tokens": 0}
 
             queries = query_split.split_question(question)
+            alternates = retrieval.alternates_of(alternates)
             if REACCENT_ACTIVE:
                 if any(filtered.values()):
                     vocabulary = self._vocabulary(
@@ -980,10 +981,12 @@ class SqliteVecStore:
                 else:
                     vocabulary = self._vocabulary(scope)
                 queries = [vocabulary.repair(q) for q in queries]
+                alternates = [vocabulary.repair(a) for a in alternates]
             # The question is embedded ONCE for the whole scope: the embedding
             # is the expensive step, the per-partition scan is not. 36/1: and once per
-            # process, so the same question finds the same passages.
-            qvecs = [v for v in self._embed_queries(queries) if v]
+            # process, so the same question finds the same passages. AJ16: an alternate
+            # (the question in the corpus's language) is one more sub-question.
+            qvecs = [v for v in self._embed_queries(queries + alternates) if v]
             if not qvecs:
                 return [], {"chunk_hits_count": total, "estimated_tokens": 0}
 
@@ -1046,7 +1049,7 @@ class SqliteVecStore:
             further = [hit for hit in query_split.interleave(runs, wide_size)
                        if hit[0] not in ranked_ids]
             dense_scores = dict(dense + further)
-            query_terms = retrieval.lexical_terms(question, queries)
+            query_terms = retrieval.lexical_terms(question, queries, alternates=alternates)
             lexical = []
             if query_terms:
                 scope_expression = " OR ".join('"' + cid.replace('"', '""') + '"' for cid in scope)
@@ -1054,7 +1057,8 @@ class SqliteVecStore:
                     # R-K11: an inflected word finds its stem's other forms.
                     text_expression = " OR ".join(
                         '"%s"%s' % (text, "*" if prefix else "")
-                        for text, prefix in retrieval.lexical_terms(question, queries, True))
+                        for text, prefix in retrieval.lexical_terms(question, queries, True,
+                                                                    alternates))
                 else:
                     text_expression = " OR ".join('"' + term + '"' for term in query_terms)
                 expression = "corpus_id:(" + scope_expression + ") AND text:(" + text_expression + ")"
@@ -1157,7 +1161,8 @@ class SqliteVecStore:
             return contexts, {"chunk_hits_count": total, "estimated_tokens": used_tokens,
                               "dense_candidates": len(dense), "lexical_candidates": len(lexical),
                               "evidence_revalidated": len(evidence), "retrieval": "dense+fts5",
-                              "access_filter": access is not None}
+                              "access_filter": access is not None,
+                              "alternates": len(alternates)}
 
     # ----- whole-document retrieval ------------------------------------------
     def document_context(self, corpus_id, source_path, max_context_tokens=12000, access=None):

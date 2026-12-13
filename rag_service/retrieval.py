@@ -56,13 +56,38 @@ def repaired_terms(question, repaired):
     return extra[:REPAIRED_TERMS]
 
 
-def lexical_terms(question, repaired=(), with_stems=False):
+def lexical_terms(question, repaired=(), with_stems=False, alternates=()):
     """The keywords the lexical search runs with: the question's terms() (or
-    stems()) and those of its repaired forms (repaired_terms)."""
+    stems()), those of its repaired forms (repaired_terms) and every term of its
+    `alternates` (the question in another language, see ALTERNATES_MAX)."""
     extra = repaired_terms(question, repaired)
+    other = [term for text in alternates for term in terms(text or "")]
     if with_stems:
-        return list(dict.fromkeys(stems(question) + [stem(term) for term in extra]))
-    return list(dict.fromkeys(terms(question) + extra))
+        return list(dict.fromkeys(stems(question) + [stem(term) for term in extra + other]))
+    return list(dict.fromkeys(terms(question) + extra + other))
+
+
+# AJ16 (test 20, a Hungarian reseller pack asked in English): the keyword search
+# cannot match across languages, so an English question found the pack's passages
+# by their vectors only, while an English test folder's words matched it. The
+# caller (the adapter) may send the question as written in the corpus's language
+# too ("alternates"): each is searched as one more sub-question (its own vector
+# run, interleaved) and its words join the keyword search. At most this many, each
+# at most ALTERNATE_CHARS long.
+ALTERNATES_MAX = 2
+ALTERNATE_CHARS = 1000
+
+
+def alternates_of(values):
+    """The usable alternates of a request: nonempty strings, trimmed, at most
+    ALTERNATES_MAX; anything else gives none."""
+    out = []
+    for value in values or ():
+        if isinstance(value, str) and value.strip():
+            text = value.strip()[:ALTERNATE_CHARS]
+            if text not in out:
+                out.append(text)
+    return out[:ALTERNATES_MAX]
 
 
 def match_source(path, sources):

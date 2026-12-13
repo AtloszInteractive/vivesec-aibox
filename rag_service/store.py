@@ -725,17 +725,21 @@ class RagStore:
 
     def search_context(self, corpus_id, question, top_k=3, max_context_tokens=4000,
                        corpus_ids=None, source_paths=None, evidence_chunk_ids=None,
-                       access=None, lexical_stems=False):
+                       access=None, lexical_stems=False, alternates=None):
         scope = normalize_corpus_ids(corpus_id, corpus_ids)
         if not scope or not question or top_k <= 0:
             return [], {"chunk_hits_count": 0, "estimated_tokens": 0}
+        alternates = retrieval.alternates_of(alternates)
         with self._lock:
             for cid in scope:
                 self._corpus_embedding_guard(cid, self._corpora.get(cid, {}).get("tenant_id", "default"))
             typed = question
             if question and REACCENT_ACTIVE:
-                question = self._vocabulary(scope, access).repair(question)
-            qvec = self._embed_queries([question])[0] if question else None
+                vocabulary = self._vocabulary(scope, access)
+                question = vocabulary.repair(question)
+                alternates = [vocabulary.repair(a) for a in alternates]
+            # AJ16: a passage scores by the nearest of the question and its alternates.
+            qvecs = [v for v in self._embed_queries([question] + alternates) if v]
             candidates = []
             for doc_id, doc in self._docs.items():
                 if doc.get("corpus_id") not in scope:
@@ -747,7 +751,7 @@ class RagStore:
                 for ch in self._chunks.get(doc_id, []):
                     if not ch.get("vector"):
                         continue
-                    score = _cosine(qvec, ch["vector"])
+                    score = max((_cosine(qvec, ch["vector"]) for qvec in qvecs), default=0.0)
                     candidates.append((score, doc, ch))
         candidates.sort(key=lambda t: retrieval.rank_key(t[0], t[2]["chunk_id"]))
         limit = min(max(top_k, 0), 50)
@@ -758,9 +762,11 @@ class RagStore:
         dense = above[:pool_size]
         # Further dense hits only feed spreading (retrieval.spread), not the ranking.
         further = above[pool_size:wide_size]
-        query_terms = set(retrieval.lexical_terms(typed, [question], True) if lexical_stems
+        query_terms = set(retrieval.lexical_terms(typed, [question], True, alternates)
+                          if lexical_stems
                           else ((term, False)
-                                for term in retrieval.lexical_terms(typed, [question])))
+                                for term in retrieval.lexical_terms(typed, [question],
+                                                                    alternates=alternates)))
         frequencies = {}
         matches = {}
         for score, doc, chunk in candidates:
@@ -839,7 +845,8 @@ class RagStore:
                 break
         return contexts, {"chunk_hits_count": len(candidates), "estimated_tokens": used_tokens,
                           "dense_candidates": len(dense), "lexical_candidates": len(lexical),
-                          "evidence_revalidated": len(evidence), "retrieval": "dense+lexical"}
+                          "evidence_revalidated": len(evidence), "retrieval": "dense+lexical",
+                          "alternates": len(alternates)}
 
     # ----- whole-document retrieval ------------------------------------------
     def document_context(self, corpus_id, source_path, max_context_tokens=12000, access=None):

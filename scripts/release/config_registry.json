@@ -253,6 +253,33 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_CROSS_LINGUAL",
+      "component": "adapter",
+      "category": "chat",
+      "type": "enum",
+      "default": "on",
+      "values": ["on", "off"],
+      "allowed": "on, off",
+      "fail_safe": "Unset, empty or any value other than off/0/false/no: on. A failed, empty or untrusted translation leaves the search as it was.",
+      "impact": "AJ16: an Office chat question written in another language than most passages of its first search (e.g. English on a Hungarian knowledge pack) is translated into theirs once (one short model call, ADAPTER_TRANSLATE_TIMEOUT) and every search of the request sends the translation to the RAG as an alternate (one more vector run, its words in the keyword search); the weighed focus is checked in both languages. off: the question is searched as written only. Named files, quick actions, tasks and the Matrix AI are unchanged.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_TRANSLATE_TIMEOUT",
+      "component": "adapter",
+      "category": "chat",
+      "type": "float",
+      "default": "60",
+      "allowed": "positive seconds (not enforced)",
+      "fail_safe": "Unset or empty uses the code default; non-float values raise ValueError and abort startup/import. A call that times out leaves the search untranslated.",
+      "impact": "Timeout of the cross-language search's translation call (ADAPTER_CROSS_LINGUAL), its GPU gate wait included.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_CONF_ADHERENCE_MINOR",
       "component": "adapter",
       "category": "generation",

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
@@ -134,6 +135,25 @@ class RouteTest(unittest.TestCase):
             self.post({"corpus_id": CORPUS, "question": "titkosítás"})
         self.assertTrue(seen[0].get("lexical_stems"))
         self.assertNotIn("lexical_stems", seen[1])
+
+    def test_the_alternates_reach_the_store_only_when_given(self):
+        # AJ16 (alternates_test): the question in the corpus's language.
+        seen = []
+
+        def search_context(scope, question, top_k, max_tokens, **options):
+            seen.append(options)
+            return [], {}
+
+        with patch.object(self.service.STORE, "search_context", search_context):
+            self.post({"corpus_id": CORPUS, "question": "proxy", "alternates": ["proxi"]})
+            self.post({"corpus_id": CORPUS, "question": "proxy", "alternates": [" "]})
+            for bad in ("text", [1], ["a", "b", "c"]):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    self.post({"corpus_id": CORPUS, "question": "proxy", "alternates": bad})
+                self.assertEqual(caught.exception.code, 400)
+        self.assertEqual(seen[0].get("alternates"), ["proxi"])
+        self.assertNotIn("alternates", seen[1])
+        self.assertEqual(len(seen), 2)
 
 
 if __name__ == "__main__":
