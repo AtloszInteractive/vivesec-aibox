@@ -582,6 +582,35 @@ def bare_citations(text):
     return _EMPTY_PARENS.sub("", text)
 
 
+def sourced_refs(citations):
+    """The refs ("3") of the citations the UI can show as a source: a file, or a profile
+    (its origin and title). The box's own notes ("search-note", "graph-note") have none."""
+    return {str(c["ref"]) for c in citations or ()
+            if c.get("path") or (c.get("origin") and c.get("title"))}
+
+
+def drop_markers(text, refs):
+    """`text` without the "[#n]" markers whose n is not in `refs`, and the space before
+    each."""
+    if not text:
+        return text
+    return re.sub(r"[ \t]*\[#(\d+)\]",
+                  lambda m: m.group(0) if m.group(1) in refs else "", text)
+
+
+# 51/2 (AI21): "…, 2 nem [11]." in an answer citing "[#1]": a marker without its "#"
+_BARE_MARKER = re.compile(r"(?<![\w#\[\]])\[(\d{1,3})\](?![(\[:])")
+
+
+def hash_markers(text, count):
+    """`text` with a bare "[n]" written as the marker "[#n]" when it numbers one of the
+    `count` passages and the text cites with "[#n]" markers; other text stays."""
+    if not text or not re.search(r"\[#\d+\]", text):
+        return text
+    return _BARE_MARKER.sub(lambda m: "[#%s]" % m.group(1)
+                            if 1 <= int(m.group(1)) <= count else m.group(0), text)
+
+
 # X41: an uncited hybrid answer whose own words are the passages': taken from the
 # documents (the model left out its markers), not from general knowledge.
 _DRAWN_MIN_WORDS = 6

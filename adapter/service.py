@@ -3680,18 +3680,22 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                 conf["band"] = confidence.AMBER
             conf["degraded"] = list(conf.get("degraded") or []) + ["negative_claim"]
     _, citations = llm.build_context(contexts)
+    # 51/2 (AI21): a marker of the box's own note (the full review's coverage, a graph
+    # note) has no source to show: "[#11]" stood alone under the answer
+    valid_refs = office_grounding.sourced_refs(citations)
+    if answer:
+        answer = office_grounding.drop_markers(
+            office_grounding.hash_markers(answer, len(citations)), valid_refs)
     if gen_profile == "hybrid" and answer:
-        valid_refs = {str(citation["ref"]) for citation in citations}
-        answer = office_grounding.bare_citations(re.sub(
-            r"[ \t]*\[#(\d+)\]", lambda match: match.group(0)
-            if match.group(1) in valid_refs else "", answer))
+        answer = office_grounding.bare_citations(answer)
         used_refs = set(re.findall(r"\[#(\d+)\]", answer))
         if withheld_text and answer == withheld_text:
             used_refs = withheld_refs & valid_refs
         if used_refs:
             used_refs |= set(office_grounding.figure_refs(
                 answer, [context.get("text") for context in contexts or []], used_refs))
-        citations = [citation for citation in citations if str(citation["ref"]) in used_refs]
+        citations = [citation for citation in citations
+                     if str(citation["ref"]) in used_refs & valid_refs]
     # Only completed exchanges go into the conversation memory (an empty answer
     # from a disabled/unreachable model is not a turn worth remembering). The
     # history stays footer-free so audit blocks never leak into later prompts.

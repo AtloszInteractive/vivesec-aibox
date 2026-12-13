@@ -49,14 +49,31 @@ _WHOLE = re.compile(
     r"|findes\s+ikke", re.IGNORECASE)
 _ABSENT = re.compile(
     r"hi[aá]ny|nincs(?:en(?:ek)?)?\b|nem\s+szerepel|nem\s+tal[aá]lhat|kimaradt|nem\s+r[oö]gz[ií]t"
-    r"|missing|absent|\bno\s+(?:entr|record|row|event)|not\s+(?:in|found|listed|recorded|present)"
-    r"|\black|fehl|kein(?:e|en)?\s+(?:eintr|zeile|ereignis)|nicht\s+(?:enthalten|vorhanden|erfasst)"
-    r"|mangl|\bingen\s+(?:post|r[aæ]kke|h[aæ]ndelse)|findes\s+ikke", re.IGNORECASE)
+    r"|nem\s+l[aá]that|nem\s+l[aá]tsz"
+    r"|missing|absent|\bno\s+(?:entr|record|row|event)|not\s+(?:in|found|listed|recorded|present"
+    r"|visible|shown)"
+    r"|\black|fehl|kein(?:e|en)?\s+(?:eintr|zeile|ereignis)|nicht\s+(?:enthalten|vorhanden|erfasst"
+    r"|sichtbar)"
+    r"|mangl|\bingen\s+(?:post|r[aæ]kke|h[aæ]ndelse)|findes\s+ikke|ikke\s+synlig", re.IGNORECASE)
 _NOT_ABSENT = re.compile(r"\bnem\s+hi[aá]ny|\bnincs\s+hi[aá]ny|\bnot\s+missing|\bnone\s+missing"
                          r"|\bfehlt\s+nicht|\bmangler\s+ikke", re.IGNORECASE)
 _TIME_OR_VALUE = re.compile(r"\b\d{1,2}:\d{2}\b|\b\d+[.,]\d+\b")
 _CITE = re.compile(r"\[#(\d+)\]")
 _TOTAL_ROW = re.compile(r"(?:osszes|osszeg|total|sum|gesamt|i\s+alt|\u03a3)")
+_QUOTED = re.compile(r"[\"\u201c\u201e]([^\"\u201c\u201d\u201e]{8,400})[\"\u201d]")
+_DAY = re.compile(r"(?<!\d)(\d{4})[-.](\d{1,2})[-.](\d{1,2})(?!\d)")
+# 51/2: words of a missing claim that name no step of the record ("bejegyzése",
+# "naplóból", "aznapi"), and words of no content
+_GENERIC = ("bejegyz", "esemen", "naplo", "adat", "rekord", "tetel", "entr", "event", "record",
+            "row", "log", "eintr", "ereign", "zeile", "protokoll", "haendel",
+            "raekke", "nap", "aznap", "day", "tag", "dag", "het", "week", "woche", "uge",
+            "honap", "month", "monat", "maaned", "datum", "date", "dato")
+_STOP = {"a", "az", "es", "is", "se", "sem", "meg", "csak", "mar", "egy", "egyetlen", "abbol",
+         "ebbol", "ahhoz", "ehhez", "hozza", "ennek", "annak", "ezen", "azon", "van", "volt",
+         "nem", "the", "an", "of", "for", "in", "on", "at", "to", "no", "any", "only", "its",
+         "from", "not", "der", "die", "das", "den", "dem", "und", "ein", "eine", "kein",
+         "keine", "nur", "von", "nicht", "og", "en", "et", "ingen", "kun", "til", "pa", "fra",
+         "ikke", "har"}
 
 RULE = ("MISSING RECORD THE SOURCE HOLDS: your previous answer says %s missing from %s, but "
         "%s. A record is missing from a file only when no row of the file has its "
@@ -92,24 +109,28 @@ _WHY = {
     "register": "the box's comparison has it in both tables",
     "event": "the box's comparison checked that it has that event",
     "row": "a passage of the file holds its row",
+    "step": "a passage of the file holds that entry of it",
     "cited": "the answer itself cites a row of the file for it",
 }
 _WHY_HU = {
     "register": "a doboz összevetése szerint mindkét táblában szerepel",
     "event": "a doboz összevetése szerint ez az esemény megvan hozzá",
     "row": "a fájl egy részlete tartalmazza a sorát",
+    "step": "a fájl egy részlete tartalmazza ezt a bejegyzését",
     "cited": "a válasz maga idéz hozzá sort a fájlból",
 }
 _WHY_DE = {
     "register": "laut dem Abgleich der Box in beiden Tabellen",
     "event": "laut dem Abgleich der Box ist dieses Ereignis erfasst",
     "row": "ein Ausschnitt der Datei enthält seine Zeile",
+    "step": "ein Ausschnitt der Datei enthält diesen Eintrag dazu",
     "cited": "die Antwort zitiert selbst eine Zeile der Datei dazu",
 }
 _WHY_DA = {
     "register": "ifølge boksens sammenholdelse i begge tabeller",
     "event": "ifølge boksens sammenholdelse er denne hændelse registreret",
     "row": "et uddrag af filen indeholder rækken",
+    "step": "et uddrag af filen indeholder denne post for den",
     "cited": "svaret citerer selv en række fra filen for den",
 }
 _WHYS = {"Hungarian": _WHY_HU, "German": _WHY_DE, "Danish": _WHY_DA}
@@ -180,11 +201,13 @@ def _table_header(lines, i):
 
 def _units(answer):
     """[(text, table header, heading, line number)]: the sentences and table rows of
-    the answer."""
+    the answer; the box's own comparison (`box_statement`) is none of them."""
     lines = _nfc(answer).split("\n")
     out = []
+    boxed = False
     for i, line in enumerate(lines):
-        if not line.strip() or re.fullmatch(r"[\s|:\-]+", line):
+        boxed = bool(line.strip()) and (boxed or line.startswith(_BOX_HEADS))
+        if boxed or not line.strip() or re.fullmatch(r"[\s|:\-]+", line):
             continue
         header, heading = _table_header(lines, i), _heading(lines, i)
         if line.lstrip().startswith("|"):
@@ -198,15 +221,38 @@ def _units(answer):
 _SENTENCES = re.compile(r"(?<=[.!?])\s+(?=[A-ZÁÉÍÓÖŐÚÜŰ*])")
 
 
-_CLAUSE = re.compile(r",\s+(?=(?:de|és|valamint|viszont|but|and|while|whereas|aber|und|während"
-                     r"|men|og|mens)\b)|;\s+|\s+[\u2013\u2014]\s+(?!%s)" % _ID)
+_CLAUSE = re.compile(r",\s+(?=(?:de|és|valamint|viszont|noha|bár|holott|but|and|while|whereas"
+                     r"|although|though|aber|und|während|obwohl|men|og|mens|selvom)\b)|;\s+"
+                     r"|\s+[\u2013\u2014]\s+(?!%s)" % _ID)
+_ITEM = re.compile(r"\s*(?:[-*+]|\d{1,3}[.)])\s+")
+_BOLD_LEAD = re.compile(r"\s*\*\*([^*\n]+)\*\*")
+
+
+def _item(line):
+    """Whether the line is an entry of its own: a list item, or a paragraph led by a bold
+    code ("**M-26-04414** (Elektrolit panel): …")."""
+    if _ITEM.match(line):
+        return True
+    bold = _BOLD_LEAD.match(line)
+    return bool(bold and identifiers(bold.group(1)) and line[bold.end():].strip(" :.-\u2013"))
+
+
+def _subject(line):
+    """The identifiers an entry (`_item`) opens with ("- **M-26-04411** – …"), its subject."""
+    if not _item(line):
+        return []
+    return identifiers(_CLAUSE.split(_SENTENCES.split(line.strip())[0])[0])
 
 
 def _claims(answer):
     """[(claim text, identifiers, table header and heading, line number, sentence or
     row)] of the answer's missing claims: a table row whose own cells or header say
     missing (identifiers from its first cell, else the row), or the clause of a sentence
-    saying it (identifiers from it, else from the clause before)."""
+    saying it (identifiers from it, else from the list item it stands in, else from the
+    clause before, else from the heading above). 51/2 (AI21): "- **M-26-04411** – csak
+    átadás esemény van (…, KA-01); beérkezés és centrifugálás hiányzik": the claim is the
+    item's, and the whole item goes with it."""
+    lines = _nfc(answer).split("\n")
     out = []
     for text, header, heading, line in _units(answer):
         if _NOT_ABSENT.search(text):
@@ -216,14 +262,30 @@ def _claims(answer):
                 continue
             first = text.strip().strip("|").split("|")[0]
             ids = identifiers(first) or identifiers(text)
-            out.append((text, ids, header + " " + heading, line, text))
+            out.append((text, ids, header + " " + heading, line, text, None))
             continue
         clauses = _CLAUSE.split(text)
+        raw = lines[line]
+        item = _subject(raw)
+        # 51/2: a paragraph or list item under a heading naming the record
+        # ("### 4. M-26-04414 – hiányzó események" / "Ehhez a mintához … hiányzik")
+        titled = identifiers(heading) if heading and not raw.lstrip().startswith("#") else []
+        whole_unit = raw if _item(raw) else text
         for i, clause in enumerate(clauses):
             if not _ABSENT.search(clause):
                 continue
-            ids = identifiers(clause) or (identifiers(clauses[i - 1]) if i else [])
-            out.append((clause, ids, heading, line, text))
+            ids, unit, spare = identifiers(clause), text, None
+            before = identifiers(clauses[i - 1]) if i else []
+            if not ids and item:
+                ids, unit = item, raw
+            elif not ids and before:
+                ids = before
+            elif not ids and titled:
+                ids, unit = titled, whole_unit
+            elif ids and (item or titled) and set(ids) != set(item or titled):
+                # "(…, KA-01), beérkezési bejegyzés nincs": a value, maybe no record
+                spare = (item, raw) if item else (titled, whole_unit)
+            out.append((clause, ids, heading, line, unit, spare))
     return out
 
 
@@ -248,6 +310,11 @@ class _Facts:
             for row in _nfc(context.get("text")).split("\n"):
                 if _ID_RE.search(row) and not _ABSENT.search(row):
                     self.rows.setdefault(path, []).append(row)
+                else:
+                    # 51/2: a file reading quotes the row it says something about ("KA-02 QC
+                    # hiányzik … "idopont: 2026-11-12 07:30; eszkoz: KA-02; …""): its own text
+                    self.rows.setdefault(path, []).extend(
+                        q for q in _QUOTED.findall(row) if _ID_RE.search(q) and ": " in q)
         self.files = sorted(set(self.paths.values())
                             | {p for r in self.registers for p in r.get("tables") or ()})
         # a name stem counts when it names one file only ("esemen", not "mintakeze")
@@ -288,6 +355,14 @@ class _Facts:
                 return register, ident in ids
         return None, False
 
+    def resolve(self, idents, unit, spare, targets):
+        """(identifiers, unit) of a claim: its list item's subject (`spare`) when the
+        compared tables know none of the claim's own codes ("KA-01", "SOP-LAB-014")."""
+        if spare and idents and all(register is not None and not known for register, known
+                                    in (self.known(i, targets) for i in idents)):
+            return spare
+        return idents, unit
+
 
 def _cited_rows(answer, facts):
     """{(identifier, path)} of the answer's lines that cite a row of a file for an
@@ -320,6 +395,36 @@ def _keyed(row, ident):
     return False
 
 
+def _days(text):
+    return {(int(y), int(m), int(d)) for y, m, d in _DAY.findall(text or "")}
+
+
+def _step(claim, place, ident, rows, stems):
+    """51/2: whether a row of the file keyed by `ident` (of the day `place` names, if it
+    names one) holds the entry the claim says is missing: every word of the claim
+    naming it ("a KA-02 aznapi QC-bejegyzése hiányzik": "qc") is a word of such a row
+    ("eszkoz: KA-02; tevekenyseg: napi QC (2 szint)"). "nincs sikeres QC" beside a
+    "sikertelen" one is no such entry."""
+    keyed = [r for r in rows if _keyed(r, ident)]
+    days = _days(place)
+    if days:
+        keyed = [r for r in keyed if days & _days(r)]
+    if not keyed:
+        return False
+    text = _CITE.sub(" ", _DAY.sub(" ", _ID_RE.sub(" ", _nfc(claim))))
+    tokens = [t for t in re.findall(r"[a-z]{2,}", fold(text))
+              if t not in _STOP and not t.startswith(_GENERIC) and not _ABSENT.search(t)
+              and not any(t.startswith(s) for s in stems)]
+    if not tokens:
+        return False
+    for row in keyed:
+        words = set(re.findall(r"[a-z]{2,}", fold(row)))
+        if all(any(w == t or (len(w) >= 4 and t.startswith(w)) or
+                   (len(t) >= 4 and w.startswith(t)) for w in words) for t in tokens):
+            return True
+    return False
+
+
 def _verdicts(answer, contexts):
     """[(identifier, file name, reason, register or None, line number, sentence or row)]
     of each identifier of the answer's missing claims the sources contradict."""
@@ -328,10 +433,11 @@ def _verdicts(answer, contexts):
         return []
     cited = None
     out = []
-    for claim, idents, around, line, unit in _claims(answer):
+    for claim, idents, around, line, unit, spare in _claims(answer):
         targets = facts.targets(claim, around)
         if not idents or not targets:
             continue
+        idents, unit = facts.resolve(idents, unit, spare, targets)
         # the whole record ("teljes hiány", "nincs bejegyzés"), not one step of it
         whole = bool(_WHOLE.search(claim) or _WHOLE.search(around))
         for ident in idents:
@@ -359,6 +465,10 @@ def _verdicts(answer, contexts):
                         cited = _cited_rows(answer, facts)
                     if any((ident, path) in cited for path in targets):
                         reason = "cited"
+            elif reason is None and register is None and any(
+                    _step(claim, unit, ident, facts.rows.get(path, ()), _stems(path))
+                    for path in targets):
+                reason = "step"
             if reason:
                 out.append((ident, _base(sorted(targets)[0]), reason,
                             register if reason in ("register", "event") else None,
@@ -421,6 +531,9 @@ _BOX = {
 }
 
 
+_BOX_HEADS = tuple(words["head"][:words["head"].index("**", 2) + 2] for words in _BOX.values())
+
+
 def box_statement(register, lang, removed=()):
     """The box's own comparison, in the answer's language (42/2)."""
     words = _BOX.get(lang) or _BOX["English"]
@@ -454,6 +567,30 @@ def box_statement(register, lang, removed=()):
     return "\n".join(lines)
 
 
+def _without_pieces(unit, idents):
+    """What stays of a sentence naming other records too once its pieces calling only
+    `idents` missing go (51/2: "…: M-26-04423 (időrendi ellentmondás), M-26-04414
+    (hiányzó események az eseménynaplóban), M-26-04424 (…)"); "" when it is all theirs."""
+    if not set(identifiers(unit)) - set(idents):
+        return ""
+    import register_claims
+    parts = register_claims._top_split(unit)
+    seps, pieces = parts[0::2], parts[1::2]
+    gone = {k for k, piece in enumerate(pieces) if identifiers(piece)
+            and set(identifiers(piece)) <= set(idents) and absent_claim(piece)}
+    if not gone or len(gone) == len(pieces):
+        return ""
+    out = ""
+    for k, piece in enumerate(pieces):
+        if k in gone:
+            if k == 0:
+                # the sentence's lead ("- **Ellentmondó bejegyzések:** ") stays
+                out = piece[:piece.find(identifiers(piece)[0])]
+            continue
+        out += (seps[k] if out.strip() and not out.endswith(" ") else "") + piece
+    return out
+
+
 def _rewrite_row(row, keep):
     """The row with its first cell holding only `keep`."""
     cells = row.strip().strip("|").split("|")
@@ -479,8 +616,10 @@ def repair(answer, contexts, lang):
     # summary row "Nincs eseménynapló-bejegyzése") goes with it
     proven = {(v[0], v[1]) for v in verdicts}
     facts = _Facts(contexts)
-    for claim, idents, around, line, unit in _claims(answer):
-        names = {_base(p) for p in facts.targets(claim, around)}
+    for claim, idents, around, line, unit, spare in _claims(answer):
+        targets = facts.targets(claim, around)
+        idents, unit = facts.resolve(idents, unit, spare, targets)
+        names = {_base(p) for p in targets}
         hit = {i for i in idents if any((i, n) in proven for n in names)}
         if hit:
             wrong.setdefault((line, unit), (verdicts[0][3], set()))[1].update(hit)
@@ -497,12 +636,12 @@ def repair(answer, contexts, lang):
             else:
                 drop_lines.add(line)
         else:
-            cut.setdefault(line, []).append(unit)
+            cut.setdefault(line, []).append((unit, _without_pieces(unit, idents)))
     for line, units in cut.items():
         text = lines[line]
         indent = re.match(r"[ \t]*", text).group(0)
-        for unit in units:
-            text = text.replace(unit, "", 1)
+        for unit, rest in units:
+            text = text.replace(unit, rest, 1)
         text = indent + re.sub(r"\s{2,}", " ", text).strip()
         level = re.match(r"\s*(#{1,6})\s", lines[line])
         if level and not identifiers(text):
@@ -520,6 +659,13 @@ def repair(answer, contexts, lang):
             drop_lines.add(line)
         else:
             lines[line] = text
+    drop_lines |= _orphan_intros(lines, drop_lines)
+    # the numbered headings and items after the ones gone count on (register_claims
+    # imports this module); a heading left with nothing under it goes
+    import register_claims
+    drop_lines |= register_claims._emptied_headings(lines, drop_lines, set())
+    register_claims._renumber(lines, drop_lines, [
+        {"start": n} for n in sorted(drop_lines) if register_claims._NUMBERED.match(lines[n])])
     # a table left with its header only goes too
     rest = [(i, line) for i, line in enumerate(lines) if i not in drop_lines]
     kept, block = [], []
@@ -548,6 +694,25 @@ def repair(answer, contexts, lang):
         result += ["", statement]
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(result)).strip()
     return text, removed
+
+
+def _orphan_intros(lines, dropped):
+    """{line numbers} of the lines introducing a list ("Az alábbi mintáknál hiányos a
+    sorozat:", "**Hiányos eseménysor:**") whose entries (`_item`) all go (51/2)."""
+    out = set()
+    for start, text in enumerate(lines):
+        if start in dropped or not re.sub(r"[*_\s]+$", "", text).endswith(":") or \
+                _item(text) or text.lstrip().startswith(("|", "#")):
+            continue
+        items, j = [], start + 1
+        while j < len(lines) and (not lines[j].strip() or _item(lines[j])
+                                  or (items and lines[j][:1] in " \t")):
+            if lines[j].strip():
+                items.append(j)
+            j += 1
+        if items and all(k in dropped for k in items):
+            out.add(start)
+    return out
 
 
 def empty_cells(answer):
