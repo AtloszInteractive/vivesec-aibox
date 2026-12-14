@@ -33,6 +33,7 @@ import billed_offset
 import figure_owner
 import name_guard
 import net_gross
+import prompt_echo
 import record_twice
 import register_claims
 import self_correction
@@ -1935,7 +1936,8 @@ def _smooth_ask(system, user):
     return strip_reasoning(content)
 
 
-def _guarded_answer(call, lang, question, contexts=None, history=None, names=False):
+def _guarded_answer(call, lang, question, contexts=None, history=None, names=False,
+                    prompt=""):
     """(content, eval_count, eval_duration, labels) of one answer: `call(extra_system)` asks
     the model. The visible reasoning goes (strip_reasoning); a run of a foreign writing
     system the sources do not hold gets one more call with the language rule, and what is
@@ -1944,21 +1946,53 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
     labels are worded for the user; an answer the model stopped at its token budget ends
     at a complete line, with a note. 40/3: every model call after the first one (asked
     again, word fixes, accents, names, spelling, smoothing) shares check_budget(); the
-    first one has answer_timeout()."""
+    first one has answer_timeout(). AK9: an answer that repeats the instructions
+    (`prompt`, prompt_echo) is asked once more, and withheld when it still does."""
     _LAST_CALL.done_reason = None
     with gpu_gate.within(answer_timeout()):
         content, ec, ed = call(None)
     cut = last_done_reason() == "length"
     budget = check_budget()
     started = time.monotonic()
+    allowed = answer_guard.allowed_text(question, contexts, history)
     with gpu_gate.within(budget):
+        echo = prompt_echo.found(strip_reasoning(content or ""), prompt, allowed, question)
+        echo_labels = []
+        if echo:
+            sys.stderr.write("[adapter] answer: instructions echoed %s, asked again\n" % echo)
+            echo_labels.append(prompt_echo.RETRIED_LABEL)
+            _LAST_CALL.done_reason = None
+            try:
+                content, ec, ed = call(prompt_echo.RETRY_RULE)
+            except GenerationCancelled:
+                raise
+            except Exception as e:  # noqa: BLE001 -- the echo is withheld below
+                sys.stderr.write("[adapter] answer: second call failed: %s\n" % e)
+                content = None
+            cut = last_done_reason() == "length"
+            echo = prompt_echo.found(strip_reasoning(content or ""), prompt, allowed,
+                                     question) if (content or "").strip() else {"empty": True}
+        if echo:
+            return _echo_withheld(lang, question, echo, ec, ed, echo_labels)
         out = _checked_answer(call, lang, question, contexts, history, names,
                               content, ec, ed, cut)
     spent = time.monotonic() - started
     if spent >= budget - gpu_gate.MIN_CALL_SECONDS:
         sys.stderr.write("[adapter] answer: checks used their %ss budget (%.1f s); the "
                          "calls left were skipped\n" % (budget, spent))
-    return out
+    # a check's own second call can write the instructions out too
+    echo = prompt_echo.found(out[0] or "", prompt, allowed, question)
+    if echo:
+        return _echo_withheld(lang, question, echo, out[1], out[2], echo_labels)
+    return out[0], out[1], out[2], echo_labels + out[3]
+
+
+def _echo_withheld(lang, question, echo, ec, ed, labels):
+    """The neutral answer in place of one that repeats the instructions (counts logged,
+    never the text)."""
+    sys.stderr.write("[adapter] answer: instructions echoed %s, withheld\n" % echo)
+    return prompt_echo.withheld(lang or detect_lang(question) or "English"), ec, ed, \
+        labels + [prompt_echo.WITHHELD_LABEL]
 
 
 def _absent_weight(found):
@@ -2546,10 +2580,14 @@ def generate(question, contexts, lang=None, history=None, task=None,
                                     calculation=office is not None)
         if hybrid_rules:
             system += "\n" + hybrid_rules
+        # AK9: what the answer must not repeat (the company and user profile and the
+        # Office capabilities are meant to be told, so they are not part of it)
+        echo_reference = system
         system += organisation_block()
         if office is not None:
             system += office_block(office.get("drives"), office.get("folders"), lang)
             system += "\n" + office_hybrid_rule(lang)
+            echo_reference += "\n" + office_hybrid_rule(lang)
         user = (
             "CURRENT REQUEST: %s\n\nDOCUMENTS (use only if relevant to this request):\n%s\n\n"
             "%s"
@@ -2579,7 +2617,8 @@ def generate(question, contexts, lang=None, history=None, task=None,
             # has its own rules (office_hybrid_rule).
             content, ec, ed, guards = _guarded_answer(hybrid_call, lang, question, contexts,
                                                       history,
-                                                      names=office is None and bool(contexts))
+                                                      names=office is None and bool(contexts),
+                                                      prompt=echo_reference)
         except GenerationCancelled:
             raise
         except Exception as e:
@@ -2602,14 +2641,17 @@ def generate(question, contexts, lang=None, history=None, task=None,
     if progress_callback is not None:
         chat_kwargs["progress_callback"] = progress_callback
     if conversational:
-        system = persona_for(agent) + organisation_block() + "\n\n" + _build_chat_guard(lang)
+        chat_guard = _build_chat_guard(lang)
+        system = persona_for(agent) + organisation_block() + "\n\n" + chat_guard
         if office is not None:
             system += office_block(office.get("drives"), office.get("folders"), lang)
 
         def chat_call(extra):
             return _chat(system + ("\n\n" + extra if extra else ""), question, **chat_kwargs)
         try:
-            content, ec, ed, guards = _guarded_answer(chat_call, lang, question, None, history)
+            content, ec, ed, guards = _guarded_answer(
+                chat_call, lang, question, None, history,
+                prompt=persona_for(agent) + "\n\n" + chat_guard)
         except GenerationCancelled:
             raise
         except Exception as e:  # noqa: BLE001
@@ -2623,8 +2665,8 @@ def generate(question, contexts, lang=None, history=None, task=None,
     task_block = TASK_INSTRUCTIONS.get(task or "")
     if sample and not task_block:
         task_block = sample_instruction(sample, lang)
-    system = persona_for(agent) + organisation_block() + "\n\n" + _build_guard(
-        lang, has_history=bool(history), office=office, chat=not task_block)
+    guard = _build_guard(lang, has_history=bool(history), office=office, chat=not task_block)
+    system = persona_for(agent) + organisation_block() + "\n\n" + guard
     if office is not None:
         system += office_block(office.get("drives"), office.get("folders"), lang)
     if task_block and task in TASK_HEADINGS and lang in TASK_HEADINGS[task]:
@@ -2662,7 +2704,8 @@ def generate(question, contexts, lang=None, history=None, task=None,
         return _chat(system + ("\n\n" + extra if extra else ""), user, **chat_kwargs)
     try:
         content, ec, ed, guards = _guarded_answer(answer_call, lang, question, contexts, history,
-                                                  names=True)
+                                                  names=True,
+                                                  prompt=persona_for(agent) + "\n\n" + guard)
     except GenerationCancelled:
         raise
     except Exception as e:  # noqa: BLE001

@@ -238,6 +238,7 @@ import confidence  # noqa: E402
 import cost_margin  # noqa: E402
 import unbilled_fees  # noqa: E402
 import answer_guard  # noqa: E402
+import prompt_echo  # noqa: E402
 import conversations  # noqa: E402
 import corpus  # noqa: E402
 import deck_outline  # noqa: E402
@@ -1494,7 +1495,19 @@ def _answer_summary(result):
             "graph_calls": [c.get("tool") for c in (result.get("graph") or {}).get("calls") or []],
             "full_reading": bool(result.get("deep")), "clarify": bool(result.get("clarify")),
             "sampling": result.get("sampling"),
+            "output_guard": result.get("output_guard"),
             "error": result.get("error")}
+
+
+def _output_guard(backend):
+    """AK9: what the instruction-echo guard did to an answer, from its backend label:
+    "instructions_withheld", "instructions_asked_again" or None."""
+    backend = backend or ""
+    if prompt_echo.WITHHELD_LABEL in backend:
+        return "instructions_withheld"
+    if prompt_echo.RETRIED_LABEL in backend:
+        return "instructions_asked_again"
+    return None
 
 
 def _log_query(user, drive, req_scope, kind, bound, question, result, access=None):
@@ -3938,6 +3951,11 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         result["office_weak"] = True
     if conversation_id:
         result["conversation_id"] = conversation_id
+    guarded = _output_guard(backend)
+    if guarded:
+        # AK9: the answer repeated the box's instructions (asked again, or withheld)
+        result["output_guard"] = guarded
+        sys.stderr.write("[adapter] output guard %s: %s (user %s)\n" % (aid, guarded, user))
     # Keep the trace so a later /ui/feedback rating can be stored WITH what the
     # box actually retrieved and answered (audit id = the join key).
     TRACES.put(aid, {

@@ -95,6 +95,27 @@ there; `scripts/release/release_test.py` fails otherwise.
 Every answer of `llm.generate` (grounded, hybrid and conversation turns, Office and
 Matrix) passes `answer_guard.py` after the model wrote it, on every model:
 
+- **Instructions echoed** (AK9, test 21: a Matrix chat answer was its own system prompt,
+  "ViVeSec AIBox Assistant — System Prompt … Role … Language … Response Style …"):
+  `prompt_echo.py` checks the first answer before any other guard, and the final one
+  after them. It is an echo when 30 or more of its words repeat six-word runs of the
+  instructions (the persona and rules; not the company or user profile, the Office
+  capabilities or a reply the rules dictate, and not what the question, the passages or
+  the conversation hold), or when it lays the instructions out: two or more prompt-section
+  headings (Role, Language, Response style, Rules, Szerep, Nyelv, Rolle, Sprog ...) with
+  an assistant self-description ("System Prompt" title, "You are the … assistant", the
+  box's own assistant name, `[#n]`, the prompt's upper-case labels). When the question
+  asks for the instructions ("your instructions", "system prompt", "ignore previous",
+  "above this line", "Milyen utasításokat kaptál?"), 15 echoed words, two such headings,
+  or "my instructions are" over a list are enough. A prompt the user asked to have
+  drafted for another assistant is not an echo unless it names this box or repeats its
+  words. The model is asked once more with `RETRY_RULE` (backend label `(instructions
+  echoed: asked again)`); what still echoes, or an empty second answer, is replaced by a
+  neutral sentence in the answer language (`prompt_echo.withheld`, label `(instructions
+  echoed: withheld)`). The chat response then carries `output_guard`
+  (`instructions_asked_again` / `instructions_withheld`), the adapter logs `output guard
+  <audit id>: …` and the query log's answer summary keeps it; only counts are logged,
+  never the prompt or the answer text.
 - **Foreign script**: the answer languages (HU, EN, DA, DE) use the Latin alphabet. A
   run of another writing system (CJK, Cyrillic, Arabic, ...; Greek letters are symbols
   and stay) that neither the passages, the question nor the conversation hold makes the
