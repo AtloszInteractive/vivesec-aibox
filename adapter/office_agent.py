@@ -161,6 +161,7 @@ import compliance_guard
 import document_points
 import gpu_gate
 import group_checks
+import identifier_forms
 import item_checks
 import latest_records
 import llm
@@ -649,6 +650,9 @@ ANALYST = (
     "row): keep it in a result that lists source rows. _row is unique, so never look for "
     "duplicates by it.\n"
     "- Compare text values exactly as the sample rows show them (case, accents, spaces).\n"
+    "- A code (voucher, invoice, order, item number) is one whole value, letters included: "
+    "show and compare it as the column holds it ('B-2611-131'), never cut its prefix with "
+    "substr(), ltrim(), replace() or CAST.\n"
     "- A company or organisation two tables both name may be spelt differently in them (the "
     "legal form written out or abbreviated: Kft. / Korlátolt Felelősségű Társaság, Ltd / "
     "Limited; accents, hyphens): match, group and look up such names with company_key(...) "
@@ -4160,6 +4164,31 @@ class Task:
             findings[-1]["hint"] = "These cells hold the text of a column header or of a " \
                 "document's heading ('Consulting hours:'), not a value: take the value that " \
                 "stands under or after that heading in the source."
+        # AK6 (67/68, EN trip settlement): "B-2611-131" listed as "-2611-131", and the
+        # forms of one identifier differing between two sources, listed as gaps
+        tables = item_checks._source_tables(self.store, self._own_tables())
+        for title, cells in identifier_forms.lost_prefix(tables, outputs):
+            items = "; ".join("%s (%s)" % (cell, origin) for cell, origin in cells)
+            add("item_id_cut_" + title, "control_identifier_cut",
+                "%s: identifiers are written whole, letters included: %s (cell / the "
+                "identifier of the sources)" % (title, items), len(cells), table=title,
+                items=items)
+            findings[-1]["hint"] = "An identifier is never cut: write it as the source does " \
+                "('B-2611-131', never '-2611-131'), take it whole from the column, and " \
+                "compare identifiers on the whole value (case and separators aside), never " \
+                "after substr(), ltrim(), replace() or CAST."
+        for title, pairs in identifier_forms.forms(tables, outputs):
+            items = "; ".join("%s = %s: %s / %s" % pair for pair in pairs)
+            add("item_id_forms_" + title, "control_identifier_forms",
+                "%s: the sources write the same identifiers in the same form, or the "
+                "difference of the forms is said and no gap is made of it: %s" % (
+                    title, items), len(pairs), table=title, items=items)
+            findings[-1]["hint"] = "The two sources write the same identifiers in different " \
+                "forms (a letter prefix on one side only). Items are 'missing' or 'not in " \
+                "the other source' only when no identifier of the other side is the same " \
+                "once only the prefix is left out; compare on the part both sides write " \
+                "(a column of its own, kept next to the whole identifier) and show the " \
+                "identifier as its own source writes it."
         # 44/3 (AF4): a sheet's row of the result agrees with the sheet's own total row,
         # and a change of the part year is computed against the same period
         for found in period_checks.findings(self.store, outputs):
