@@ -473,8 +473,12 @@ PLANNER = (
     "group of the rows whose key is empty: they belong to no key, so the groups leave them "
     "out (the engine reports how many they are), and they never take the name or the "
     "attributes of another key.\n"
+    "- A rank column (rank, order, Sorrend) is by the value the request ranks by, highest "
+    "first, rows of the same value sharing one rank (RANK() OVER (ORDER BY value DESC)); a "
+    "total row (Összesen, Összeg, Végösszeg, Total, Gesamt, I alt, Összeredmény) gets no rank "
+    "and is not counted in the ranking.\n"
     "- An output table that lists items or source rows carries their identifying and "
-    "descriptive columns (codes, names, dates, partner, currency) and the input values its "
+    " or source rows carries their identifying and "    "descriptive columns (codes, names, dates, partner, currency) and the input values its "
     "figures come from (e.g. both periods' amounts next to their difference), so every row "
     "can be checked. A list of exceptions carries the amount at stake as a number.\n"
     "- An output with one row per item of a coded list (requirement codes, clause or point "
@@ -4166,6 +4170,17 @@ class Task:
                 "matches nothing. Compare the forms of the keys on both sides (a code with " \
                 "its name, 'R04 Name', against the bare code 'R04'; case, spaces) and match " \
                 "them, or fill it from the column that holds it."
+        # AK17: a rank column that ranks the total row or follows no figure
+        for title, column, problem in task_checks.rank_gaps(self.request, outputs):
+            add("content_rank_" + column, "control_rank_" + problem,
+                "%s: the rank column %s %s" % (
+                    title, column, "ranks a total row" if problem == "total"
+                    else "follows no figure column of the table"), None,
+                table=title, column=column)
+            findings[-1]["hint"] = "A rank is by the value the request ranks by, higher " \
+                "first, rows of the same value sharing a rank (RANK() OVER (ORDER BY value " \
+                "DESC) over the data rows only); a total row (Összesen, Total, Gesamt, " \
+                "Végösszeg) gets no rank and does not count in the ranking."
         # AJ9: a company the compared tables spell differently came back as two
         split = {}
         for item in self._name_variants(steps):
@@ -4315,6 +4330,12 @@ class Task:
                 "%s: the column %s names no source in %d of its %d rows" % (
                     title, column, empty, rows), rows=empty,
                 table=title, column=column, n=empty, of=rows)
+        for title, column, problem in task_checks.rank_gaps(self.request, outputs):
+            add("content_rank_" + column, "control_rank_" + problem,
+                "%s: the rank column %s %s" % (
+                    title, column, "ranks a total row" if problem == "total"
+                    else "follows no figure column of the table"),
+                table=title, column=column)
         for title, rows, source in task_checks.fan_out(self.store, outputs, skip=engine_tables):
             add("content_rows_" + title, "control_fan_out",
                 "%s: %d rows, at least twice as many as all the source tables together "

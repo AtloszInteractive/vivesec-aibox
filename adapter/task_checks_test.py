@@ -340,6 +340,27 @@ class PeriodTest(unittest.TestCase):
 
 
 class OutputTest(Case):
+    def test_rank_column_gaps(self):
+        """AK17: the total row is no rank holder; ranks follow the value, a tie shares one."""
+        def table(rows, name="COM rangsor"):
+            return [{"name": name, "keys": ["k", "r", "v"],
+                     "columns": ["Vevő", "Sorrend", "Érték"], "rows": rows}]
+        good = [["A", 1, 900.0], ["B", 2, 500.0], ["C", 2, 500.0], ["D", 4, 100.0],
+                ["Összesen", None, 2000.0]]
+        self.assertEqual(task_checks.rank_gaps("Rangsor a vevőkről", table(good)), [])
+        ranked_total = good[:4] + [["Összesen", 5, 2000.0]]
+        self.assertEqual(task_checks.rank_gaps("", table(ranked_total)),
+                         [("COM rangsor", "Sorrend", "total")])
+        shuffled = [["A", 3, 900.0], ["B", 1, 500.0], ["C", 2, 300.0], ["D", 4, 100.0]]
+        self.assertEqual(task_checks.rank_gaps("", table(shuffled)),
+                         [("COM rangsor", "Sorrend", "order")])
+        split_tie = [["A", 1, 900.0], ["B", 2, 500.0], ["C", 3, 500.0]]
+        self.assertEqual(task_checks.rank_gaps("", table(split_tie)),
+                         [("COM rangsor", "Sorrend", "order")])
+        # a plain list order ("Sorrend") of a table that is no ranking is not judged
+        self.assertEqual(task_checks.rank_gaps("Sorold a tételeket", table(shuffled, "Tételek")),
+                         [])
+
     def test_an_output_column_empty_in_every_row_makes_the_result_partial(self):
         query = "SELECT panasz, NULL AS capa FROM panaszok"
         model = ScriptedModel(plan(step("lista", output=True, title="Panaszok")), sql(query))
