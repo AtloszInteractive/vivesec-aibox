@@ -1,6 +1,7 @@
 import unittest
 
 import doc_amounts
+import vat
 
 
 HU_QUOTE = "\n".join([
@@ -232,6 +233,58 @@ class VatTest(unittest.TestCase):
                          (3000, 810, 3810))
         vat_from = detail["keys"].index("vat_from")
         self.assertEqual([row[vat_from] for row in detail["rows"]], ["bruttó − nettó"] * 2)
+
+
+class AdminRatesTest(unittest.TestCase):
+    """The administrator's VAT rates (vat.py): check, fill, nothing without a table."""
+
+    def setUp(self):
+        self.table = vat.RateTable(vat.clean({"home": "HU", "rates": [
+            {"country": "HU", "rate": 27}, {"country": "HU", "rate": 5, "category": "reduced"},
+            {"country": "SK", "rate": 20, "valid_to": "2024-12-31"},
+            {"country": "SK", "rate": 23, "valid_from": "2025-01-01"}]}))
+
+    def collect(self, *texts):
+        return doc_amounts.collect([("a/%d.pdf" % i, text, None)
+                                    for i, text in enumerate(texts)], rates=self.table)
+
+    def test_the_rate_is_checked_for_the_country_and_date(self):
+        rows = self.collect(
+            "Nettó összesen: 1 000 Ft\nÁFA 27%: 270 Ft\nFizetendő (bruttó): 1 270 Ft",
+            "IČ DPH: SK2020123456\nDátum: 2025.03.01\nNet: 1 000 EUR\nVAT: 200 EUR\n"
+            "Gross: 1 200 EUR",
+            "IČ DPH: SK2020123456\nDátum: 2024.03.01\nNet: 1 000 EUR\nVAT: 200 EUR\n"
+            "Gross: 1 200 EUR",
+            "Nettó összesen: 1 000 Ft\nÁFA 18%: 180 Ft\nFizetendő (bruttó): 1 180 Ft")["rows"]
+        self.assertEqual([doc_amounts._field_of(r, "rate_check") for r in rows],
+                         [vat.RATE_OK, vat.RATE_OFF, vat.RATE_OK, vat.RATE_OFF])
+        self.assertEqual([r[1:4] for r in rows][1], [1000, 200, 1200])
+        summary, detail = doc_amounts.tables(rows, "en")[:2]
+        self.assertEqual(dict(zip(summary["keys"], summary["rows"][0]))["rates_off"], 1)
+        line = dict(zip(detail["keys"], detail["rows"][3]))
+        self.assertEqual((line["vat_rate"], line["rate_check"]), ("18", "not listed"))
+
+    def test_a_missing_net_or_gross_is_filled_from_the_single_standard_rate(self):
+        rows = self.collect("Nettó összesen: 1 000 Ft", "Fizetendő (bruttó): 2 540 Ft",
+                            "Nettó összesen: 1 000 Ft\nIČ DPH: SK2020123456, HU12345678")["rows"]
+        detail = doc_amounts.tables(rows, "en")[1]
+        lines = [dict(zip(detail["keys"], row)) for row in detail["rows"]]
+        self.assertEqual([(l["net"], l["vat"], l["gross"]) for l in lines],
+                         [(1000, 270, 1270), (2000, 540, 2540), (1000, None, None)])
+        admin = doc_amounts.label(doc_amounts.FROM_ADMIN, "en")
+        self.assertEqual((lines[0]["gross_from"], lines[1]["net_from"], lines[1]["vat_from"]),
+                         (admin, admin, admin))
+
+    def test_without_a_table_nothing_changes(self):
+        texts = [("a/1.pdf", "Nettó összesen: 1 000 Ft", None),
+                 ("a/2.pdf", "Nettó összesen: 1 000 Ft\nÁFA 18%: 180 Ft\n"
+                             "Fizetendő (bruttó): 1 180 Ft", None)]
+        plain = doc_amounts.tables(doc_amounts.collect(texts)["rows"], "en")
+        empty = doc_amounts.tables(doc_amounts.collect(texts, rates=vat.RateTable())["rows"],
+                                   "en")
+        self.assertEqual(plain, empty)
+        self.assertNotIn("rate_check", plain[1]["keys"])
+        self.assertIsNone(dict(zip(plain[1]["keys"], plain[1]["rows"][0]))["gross"])
 
 
 # AI1: an offer whose product is priced and whose installation is written "from"

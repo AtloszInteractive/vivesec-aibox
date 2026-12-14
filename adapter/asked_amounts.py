@@ -9,7 +9,8 @@ failed control of the engine says which figure is missing. The request's words a
 matched folded (EN, HU, DA, DE; "brutó", "netó" with one letter of the doubled one).
 AI1 (the real 292 PDFs): the code's amounts contradicting themselves (a document whose
 net + VAT is not its gross) do not make a done result either; the amounts added at
-their minimum ("-tól", "from") are said.
+their minimum ("-tól", "from") are said. A document whose VAT rate the administrator's
+table (vat.py) does not list is said by a failed control that leaves the status as it is.
 The chat's own check of asked figures is asked_figures.py.
 
 Stdlib only.
@@ -18,6 +19,7 @@ import re
 import unicodedata
 
 import doc_amounts
+import vat as vat_table
 
 GROSS, NET = "gross", "net"
 AGREE = "agree"
@@ -102,6 +104,22 @@ def _agreement(result):
             sum(1 for row in rows if row[minimum] is not None))
 
 
+def _rate_checks(result):
+    """(documents whose VAT rate the administrator's table does not list, documents whose
+    rate was checked) of the code's amount table, else None (no table of rates)."""
+    code = _code_table(result.get("tables") or [], doc_amounts.TABLE)
+    keys = (code or {}).get("keys") or []
+    if "rate_check" not in keys:
+        return None
+    lang = result.get("lang")
+    column = keys.index("rate_check")
+    ok = doc_amounts.label("rate_" + vat_table.RATE_OK, lang)
+    off = doc_amounts.label("rate_" + vat_table.RATE_OFF, lang)
+    values = [row[column] for row in code.get("rows") or [] if column < len(row)]
+    return sum(1 for value in values if value == off), \
+        sum(1 for value in values if value in (ok, off))
+
+
 def missing(result):
     """[(amount, documents without it, documents with an amount)] the request names and
     the result does not give; (amount, None, None) when no table gives it at all."""
@@ -168,6 +186,16 @@ def settle(result):
                      "%d documents write an amount as a minimum; it is added at its minimum"
                      % at_least, {"key": "control_amounts_minimum", "n": at_least},
                      at_least, "passed")
+    checked = _rate_checks(result)
+    if checked is not None and checked[1]:
+        # a rate the table does not list is said, never a reason for partial: the
+        # document's own figures stand (vat.py)
+        off, of = checked
+        _control(result, "vat_rates_listed",
+                 "every document's VAT rate is in the administrator's table "
+                 "(%d of %d not)" % (off, of),
+                 {"key": "control_vat_rates_listed", "n": off, "of": of}, off,
+                 "failed" if off else "passed")
     if rules and result["status"] == "done":
         result["status"] = "partial"
         result["error"] = {"code": "incomplete", "message": "the result does not hold what the "

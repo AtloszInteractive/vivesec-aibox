@@ -47,6 +47,8 @@ that app needs a case reference (purpose.effective; unset: ADAPTER_PURPOSE);
 `case_ref_mode` (off | optional | required), its successor, which wins when
 set; and `case_numbering` ({template, prefix, start, reset}, casenum.py). The
 case-number counter and register live next to the profile (casenum.py).
+One setting is the machine's, not an app's: `vat_rates` ({home, rates}, vat.py),
+the VAT rates the administrator keeps for every app of the folder.
 
 ADAPTER_COMPANY_DIR names a folder of its own instead, which several adapters
 may share (R-K7: the Matrix AI and the Office AI on one Spark keep one
@@ -84,6 +86,7 @@ except ImportError:  # Windows (development): msvcrt below
 import acl
 import company_logo
 import templates
+import vat
 
 HEADER = ("ORGANISATION (the organisation's own profile, set by its administrator: use it "
           "only to understand who the user works for and the words they and the documents "
@@ -920,6 +923,36 @@ class CompanyProfile:
                 events.append(put(settings, "case_numbering",
                                   None if clear_numbering else dict(numbering)))
             return [e for e in events if e]
+
+        return self._change(base, work)
+
+    def vat_rates(self):
+        """The machine's VAT rate table as stored ({home, rates, updated_by,
+        updated_at}, vat.py), shared by every app of the folder; {} when unset or
+        unreadable (the documents alone then)."""
+        state = self.state()
+        if state.get("error"):
+            return {}
+        value = (state.get("settings") or {}).get("vat_rates")
+        return copy.deepcopy(value) if isinstance(value, dict) else {}
+
+    def set_vat_rates(self, table, user, base, now=None):
+        """Replace the machine's VAT rate table (vat.clean() checks it whole: RatesInvalid);
+        one table for every app, recorded in the history."""
+        table = vat.clean(table)
+        stamp = _now(now)
+
+        def work(state):
+            settings = state.setdefault("settings", {})
+            before = settings.get("vat_rates")
+            before = before if isinstance(before, dict) else {}
+            if {"home": before.get("home"), "rates": before.get("rates") or []} == table:
+                return []
+            settings["vat_rates"] = dict(table, updated_by=user, updated_at=stamp)
+            return [{"ts": stamp, "user": user, "action": "setting", "fact": None,
+                     "setting": "vat_rates",
+                     "before": {"home": before.get("home"), "rates": before.get("rates") or []},
+                     "after": table}]
 
         return self._change(base, work)
 
