@@ -3079,7 +3079,9 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     not computed. `findings` (36/3, Z4): a letter's findings (letter_findings_of): the
     writer gets them, a finding its letter leaves out is asked for in the correction,
     then added by the code or flagged (_settle_findings); `findings_error`: why the list
-    could not be made."""
+    could not be made. AK22: the text's counts are held to the computed tables
+    (count_claims, asked in the correction, a sentence still wrong taken out), as a
+    calculated report's are."""
     checking = bool(letter) and findings is not None
     findings = list(findings or []) if checking else []
     lang = report_lang(lang or result.get("lang"))
@@ -3109,6 +3111,7 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
         ("\n\n" + background if background else "")
     user = prose_prompt(result, texts, context, findings)
     editor = report["editor"]
+    counting = {"tables": report["data_tables"], "request": result.get("request")}
     found, prompt, history = None, user, None
     for attempt in range(1, EDITOR_ATTEMPTS + 1):
         editor["attempts"] = attempt
@@ -3134,9 +3137,16 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
                 "numbers": total, "grounded": total - sum(len(v) for v in bad.values())}
         english = _english_words(report, found, user)
         left = letter_findings.missing(findings, found["sections"])
-        if not bad and not english and not left:
+        # AK22: a count the computed tables do not give ("8 geänderte Ziffern" over nine)
+        counted = _counts(found, counting)
+        if not bad and not english and not left and not counted:
             break
         asks = []
+        if counted:
+            asked = [item for items in counted.values() for item in items][:4]
+            editor.setdefault("counts_asked", []).extend(
+                "%s %s" % (item["said"], item["noun"]) for item in asked)
+            asks.append(count_claims.ask(asked))
         if bad:
             written = []
             for spans in bad.values():
@@ -3167,6 +3177,10 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             field = "heading" if kind == "heading" else "text"
             section[field], removed = remove_sentences(section[field], spans)
         check["removed"] += removed
+    # AK22: as a calculated report's (AJ2), a count still wrong after the correction goes
+    for where, wrong in _counts(found, counting).items():
+        spans = [(item["start"], item["start"] + 1, "") for item in wrong]
+        editor.setdefault("count_claims", []).extend(_remove_from(found, where, spans))
     report["editor"]["status"] = "written"
     report["title"] = found["title"] or phrase("task_result", lang)
     report["summary"] = found["summary"]

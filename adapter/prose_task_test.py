@@ -37,14 +37,20 @@ class LetterTest(unittest.TestCase):
                       "Írj egy rövid utánkövető levélvázlatot a cégünk nevében az OPP-1107 "
                       "ügyfélnek a 46-47. heti aktivitásjegyzetek és a 2026-11-20-i "
                       "ajánlatlista alapján.", "Készíts levéltervezetet a partnernek.",
-                      "Írj emlékeztető levelet a határidőről."):
+                      "Írj emlékeztető levelet a határidőről.",
+                      # AK22 (.68 DE 08): the German letter took the report's path
+                      "Schreibe einen Brief an Susanne Koch.", "Briefentwurf an den Partner.",
+                      "Verfasse einen kurzen Brief.", "Entwirf einen Antwortbrief."):
             self.assertTrue(prose_task.letter(query), query)
             self.assertEqual(prose_task.wants(query), "docx", query)
         for query in ("Táblázat a levélben szereplő határidőkről.",
                       "Készíts táblázatot a kísérőlevél pontjairól.",
                       "Write a letter with a table of the defects.",
                       "Kísérőlevél és táblázat a hibalistához.",
-                      "Service level per partner.", "Give me a brief overview table."):
+                      "Service level per partner.", "Give me a brief overview table.",
+                      "Give a brief summary of the contract.", "Keep it brief.",
+                      "Debrief the team on the audit.",
+                      "Schreibe einen Brief mit einer Tabelle der Abweichungen."):
             self.assertFalse(prose_task.letter(query), query)
 
     def test_a_null_cell_is_never_shown_or_given_to_the_writer(self):
@@ -145,6 +151,38 @@ class FailedLetterStepTest(unittest.TestCase):
         self.assertEqual(report["sections"][1]["text"],
                          "Mellékelten küldjük a 46. heti hibacsoport-listát.")
         self.assertEqual(office_task.outcome(result), "done")
+
+    def test_a_letter_s_count_of_points_is_held_to_the_computed_table(self):
+        # AK22 (.68 DE 08): "8 geänderte Ziffern" over nine went out unchecked in a letter
+        points = ["1.4", "6.1", "6.2", "6.3", "7.1", "9.1", "9.2", "11.2", "14.2"]
+        levels = ["Rot", "Gelb", "Gelb", "Gelb", "Rot", "Gelb", "Gelb", "Rot", "Rot"]
+        result = fake_result(
+            request="Vergleiche die Versionen; was erwähnt das Begleitschreiben nicht?",
+            lang="German", steps=[{"name": "matrix", "title": "Abweichungsmatrix",
+                                   "status": "done", "sql": "SELECT 1", "rows": 9}],
+            tables=[{"name": "Abweichungsmatrix", "table": "matrix", "origin": "plan",
+                     "columns": ["Ziffer", "Stufe"],
+                     "rows": [list(row) for row in zip(points, levels)]}])
+
+        def reply(text):
+            return json.dumps({"title": "Vertrag", "summary": "",
+                               "sections": [{"heading": "", "text": "Sehr geehrte Frau Koch,"},
+                                            {"heading": "", "text": text},
+                                            {"heading": "", "text": "Mit freundlichen Grüßen"}]},
+                              ensure_ascii=False)
+        wrong = "Insgesamt wurden acht Ziffern geändert. Davon vier auf Stufe Rot."
+        writer = ScriptedModel(NO_FINDINGS, reply(wrong),
+                               reply("Insgesamt wurden neun Ziffern geändert. Davon vier auf "
+                                     "Stufe Rot."))
+        report = prose_task.finish(result, writer, SOURCES)
+        self.assertIn('"acht Ziffern"', writer.calls[2]["user"])
+        self.assertIn("neun Ziffern", report["sections"][1]["text"])
+        # still wrong after the correction: the sentence goes, the right one stays
+        report = prose_task.finish(dict(result), ScriptedModel(
+            NO_FINDINGS, reply(wrong), reply(wrong)), SOURCES)
+        self.assertEqual(report["sections"][1]["text"], "Davon vier auf Stufe Rot.")
+        self.assertEqual(report["editor"]["count_claims"],
+                         ["Insgesamt wurden acht Ziffern geändert."])
 
     def test_a_letter_written_while_another_step_failed_is_partial(self):
         result = cp5_result()

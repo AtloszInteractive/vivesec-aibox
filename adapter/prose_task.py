@@ -63,7 +63,12 @@ _LETTER_WORD = re.compile(
     r"(?:kisero|valasz|panasz|felszolito|ertesito|tajekoztato|meghivo|koszono|motivacios|"
     r"ajanlo|szandek|fedo|utankoveto|emlekezteto)[\s-]?level|\bertesito(?:t|k|ket)?\b|"
     r"\b(?:anschreiben|begleitschreiben|begleitbrief|antwortschreiben|"
-    r"(?:folge|følge|svar|ansognings|ansøgnings)?brev(?:et)?)\b")
+    r"(?:folge|følge|svar|ansognings|ansøgnings)?brev(?:et)?)\b|"
+    # AK22: the German "Brief"; a bare English "brief" ("a brief overview") is no letter
+    r"\b(?:einen?|einem|den|dem|der|als|kurzen|formellen|neuen)\s+brief(?:entwurf)?\b|"
+    r"\bbrief(?:entwurf|vorlage)\b|\bbrief\s+an\b|"
+    r"\b(?:antwort|mahn|kunden|info|dankes|beschwerde|erinnerungs|einladungs|kundigungs|"
+    r"geschafts)brief\b|\b(?:ein|einem)\s+schreiben\s+an\b")
 # A request that names a table wants one, even about a letter.
 _TABLE_WORD = re.compile(
     r"tablazat|\btable|tabelle|\btabel|matrix|\bxlsx\b|excel|kimutatas|\blist")
