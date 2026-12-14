@@ -2,6 +2,7 @@
 the index (new, changed, removed, `_kizart` files), one run at a time, the audit
 entry, and the ViVeSecBox drive's ws-fs path. The RAG, the scheduler's model and
 the box are fakes."""
+import io
 import os
 import threading
 import time
@@ -65,6 +66,39 @@ class ReindexHttpTest(StandaloneHttpCase):
         self.assertEqual(status, 200)
         self.assertEqual([(d["drive"], d["kind"], d["files"], d["run"]) for d in body["drives"]],
                          [(ROOM, "store", 1, None)])
+
+    def test_the_listing_counts_files_without_queueing_for_the_mirror_per_file(self):
+        # AK26: a sync persists the mirror under its lock on every write; a
+        # listing that took the lock once per file waited minutes behind it.
+        for i in range(200):
+            self.mirror.upsert("%s/f/%d.txt" % (ROOM, i), file=True, mtime=1, size=1)
+        self.mirror.upsert(ROOM + "/f", file=False, mtime=1, size=0)
+        self.mirror.upsert(ROOM + " dev/x.txt", file=True, mtime=1, size=1)
+        lock, taken = self.mirror._lock, []
+
+        class Counting:
+            def __enter__(self):
+                taken.append(1)
+                return lock.__enter__()
+
+            def __exit__(self, *exc):
+                return lock.__exit__(*exc)
+
+        with patch.object(self.mirror, "_lock", Counting()):
+            status, body = self.admin("POST", LIST, {})
+        self.assertEqual(status, 200)
+        files = {d["drive"]: d["files"] for d in body["drives"]}
+        self.assertEqual(files[ROOM], 200)
+        self.assertLess(len(taken), 20)
+
+    def test_a_slow_answer_is_marked_in_the_request_log(self):
+        log = io.StringIO()
+        with patch.object(self.service, "SLOW_REQUEST_S", 0.0), patch("sys.stderr", log):
+            self.admin("POST", LIST, {})
+            self.admin("POST", "/api/v1/ui/poll", {"job_id": "x", "timeout": 0})
+        lines = log.getvalue().splitlines()
+        self.assertTrue(any("reindex/list" in l and " slow=" in l for l in lines), lines)
+        self.assertFalse(any("/ui/poll" in l and " slow=" in l for l in lines), lines)
 
     def test_new_changed_removed_and_excluded_files_go_through_the_sync_path(self):
         kept = self.put("a.txt", b"changed text")

@@ -62,6 +62,8 @@ export function levelLabel(level: string | null | undefined, tm: Tm): string {
 const ERROR_TEXT: Record<string, string> = {
   network: "The AI Box could not be reached.",
   channel_lost: CHANNEL_LOST_TEXT,
+  no_answer:
+    "The AI Box did not answer this request through the ViVeSecBox; the connection itself works. Try again. If it happens again, the AI Box's log has the details.",
   auth_unavailable: "The sign-in service is not available. Try again in a minute.",
   csrf: "The page has expired. Reload it and try again.",
   forbidden: "This needs the administrator role.",

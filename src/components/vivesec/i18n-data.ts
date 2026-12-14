@@ -1230,6 +1230,12 @@ const M: Record<string, Tri> = {
     "Forbindelsen til ViVeSecBox blev afbrudt – genindlæs fanen.",
     "Die Verbindung zur ViVeSecBox wurde unterbrochen – laden Sie den Tab neu.",
   ],
+  "The AI Box did not answer this request through the ViVeSecBox; the connection itself works. Try again. If it happens again, the AI Box's log has the details.":
+    [
+      "Az AI Box erre a kérésre nem válaszolt a ViVeSecBoxon keresztül; maga a kapcsolat működik. Próbálja újra. Ha ismét előfordul, a részletek az AI Box naplójában vannak.",
+      "AI Box svarede ikke på denne forespørgsel via ViVeSecBox; selve forbindelsen virker. Prøv igen. Sker det igen, står detaljerne i AI Box' log.",
+      "Die AI Box hat diese Anfrage über die ViVeSecBox nicht beantwortet; die Verbindung selbst funktioniert. Versuchen Sie es erneut. Tritt es wieder auf, stehen die Details im Protokoll der AI Box.",
+    ],
   "Connection lost": [
     "Megszakadt a kapcsolat",
     "Forbindelsen er afbrudt",

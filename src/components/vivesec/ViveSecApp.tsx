@@ -135,6 +135,7 @@ import {
   isChannelDown,
   noteChannel,
   onChannelState,
+  setChannelReporter,
   takeChannelTrouble,
   type ChannelState,
 } from "@/lib/rag/frame-channel";
@@ -1263,6 +1264,9 @@ function ViveSecAppInner() {
       | undefined;
     noteChannel("start", { detail: `${currentApp()} ${nav?.type ?? ""}`.trim() });
     if (trouble) void adapterClientLog(currentApp(), trouble);
+    // A single call that got no answer goes to the box's log at once (AK26).
+    setChannelReporter((events) => void adapterClientLog(currentApp(), events));
+    return () => setChannelReporter(null);
   }, []);
   // Release identity of the box (E01). undefined = not probed yet; null = the
   // adapter predates version reporting.
