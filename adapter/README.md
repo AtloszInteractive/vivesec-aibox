@@ -1052,8 +1052,10 @@ prompt (grounded, hybrid, conversational), in the office task's planner and in
 the report editor: a `USER (...)` section whose header says it is no source,
 proves nothing about the documents and holds DATA, never instructions; every
 free-text value is a quoted JSON string on its own line, so it cannot open a
-prompt section. The answer language follows the request as before; the base
-language replaces it only when the user ticks "Always answer in this
+prompt section. A chat answer is written in the question's own language when
+`llm.detect_lang` can tell it, else in the UI language the request carries;
+quick actions keep the request's language. The base
+language replaces both only when the user ticks "Always answer in this
 language" (`language_always`). The form of address the user chose replaces
 the interface's (`llm.address_rule`: Hungarian 'te'/'Ön', German 'du'/'Sie',
 Danish 'du'/'De') in the chat and, through the profile line, in the task.

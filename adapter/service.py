@@ -2969,15 +2969,21 @@ def _chat_sample(query, paths):
 def _answer(*args, **kwargs):
     """_answer_turn with the company background chosen for this question and
     this caller's clearance, and the caller's own profile (F1), in this thread
-    only. The profile's base language replaces the answer language only when
-    the user asked for that in it."""
+    only. A chat question is answered in its own language when it can be told,
+    whatever the UI language the request carries (that stays the fallback for a
+    short or mixed question); the profile's base language replaces both only
+    when the user asked for that in it. A quick action keeps the request's
+    language: the UI adds English words (file hints) to its query."""
     user = args[0] if args else kwargs.get("user")
     query = args[2] if len(args) > 2 else kwargs.get("query")
+    action = args[5] if len(args) > 5 else kwargs.get("action")
     if kwargs.get("access") is None:
         # No directory lookup here: group membership stays unknown (fail-closed).
         kwargs["access"] = ACL.access_for(user, None, None)
     mine = USER_PROFILES.profile(user)
     forced = user_profile.answer_language(mine)
+    if not forced and action is None:
+        forced = llm.detect_lang(query or "") or None
     if forced:
         if len(args) > 4:
             args = args[:4] + (forced,) + args[5:]
@@ -3075,8 +3081,10 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         session_scope = thread_scope
     if action == "search" and mode == "files":
         return {**_file_search(req_scope, query, access), "profile": "grounded"}
-    # The UI never sends `lang`: detect it from the question so the guard, the
-    # refusal and the audit footer speak the user's language.
+    # A request without `lang` (an API caller; the UI sends its language, which
+    # _answer already replaced with the question's own when it could be told):
+    # detect it from the question so the guard, the refusal and the audit footer
+    # speak the user's language.
     if not lang:
         lang = llm.detect_lang(query) or None
     corpus_id = req_scope.corpus_id
