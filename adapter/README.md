@@ -3449,7 +3449,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   `control_name_variant`); a short name without a legal form beside a full one
   ("Adatpark" / "Adatpark Informatikai Kft.") is never merged: a note among the
   assumptions says they may be the same company. Two names that both write a legal form
-  ("Példa Kft." / "Példa Plusz Kft.") stay two companies;
+  ("Példa Kft." / "Példa Plusz Kft.") stay two companies. A name a document's text writes
+  with words around it ("a(z) Felhőtár Zrt. (adatfeldolgozó)", "SysAdmin Ltd., Berlin")
+  ends at its legal form, and a leading article is no word of it (53/1, AK2);
 - an output step whose source column is empty in some rows while the request asks for
   sources (X26: UC14's KOV-04..12 written as "no commitment" from one template) is
   asked once, naming those rows, to look each up in the documents; a row that stays
@@ -3528,7 +3530,14 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   row's line (the document naming a text cell of the row, its line naming another:
   "Csütörtök: 13:00 - 17:00"; `control_compare_source`). The table engine gives the
   queries `same_value(a, b)` and `norm_value(x)` (`tablestore.py`, the same reading),
-  named in every SQL prompt and in the reviewer's hint;
+  named in every SQL prompt and in the reviewer's hint. `norm_value` gives a figure as a
+  number (53/1, AK3: a text is greater than any number in SQLite, so `norm_value(x) >
+  0.05` held for every row), and reads it with its currency or unit before or after it,
+  a sign or ± and a thousands separator ("USD 19", "$19", "18.000,- Ft", "+0,04 mm",
+  "±0,05 mm", "12 000 Ft/fm"). A query's `CAST(x AS REAL|INTEGER|NUMERIC...)` runs as
+  `checked_cast` (SQLite's value); a text whose figure it reads otherwise ("0,05" as 0,
+  "18.000 Ft" as 18) is the step's `unread_numbers`, and the analyst is asked once to read
+  it with `norm_value` (`UNREAD_NUMBERS_AGAIN`; the same query back keeps it);
   one of at least three rows that differs in every row while the code cannot compare
   its values (no list of exceptions) fails as suspicious
   (`control_compare_all_differ`); a cell holding its own column's header or a
@@ -3540,6 +3549,17 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   equal as written, most equal once the prefix is left out) while an output lists their
   identifiers fail (`control_identifier_forms`), so a form difference makes no "missing"
   item silently. The table analyst's prompt keeps codes whole (no substr/ltrim/replace/CAST);
+- 53/1 (the .68 test, AK2, AK5; `uniform_checks.py`, no model; the reviewer sees each
+  first, what remains is `incomplete`): an output of at least four rows that judges every
+  item of a source table (as many rows, its items named by a key column, a company
+  name by its `company_key` too) and gives each the same finding ("nincs szerződés",
+  "differs", "expired", "yes" under a header asking "differs?") fails
+  (`control_uniform_verdict`: the comparison most likely matched nothing); a list of
+  some items only, or the same positive verdict everywhere, passes. An output column
+  holding one value in every row paired with a source table by its key (an item code;
+  a total row pairs with none), while that table gives those keys different values in
+  a column holding that value, fails (`control_uniform_lookup`: USD 19 for all four
+  extra work items);
 - `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
   correct, convert, replace ... in the four languages) and the column its message
   names holds no value it did not hold in the result it refines (rows dropped or

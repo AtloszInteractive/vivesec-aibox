@@ -27,6 +27,17 @@ class RelationTest(unittest.TestCase):
             self.assertEqual(company_names.relation(a, b), "same", (a, b))
             self.assertEqual(company_names.key(a), company_names.key(b), (a, b))
 
+    def test_words_around_the_name_in_a_documents_text_are_left_out(self):
+        # 53/1 (AK2): "másrészről a(z) Felhőtár Zrt. (adatfeldolgozó)" against the register
+        for a, b in (("a(z) Felhőtár Zrt. (adatfeldolgozó)", "FelhőTár Zrt."),
+                     ("Példa Bérszámfejtő Kft. mint adatfeldolgozó", "Példa Bérszámfejtő Kft."),
+                     ("the SysAdmin Ltd. (processor)", "SysAdmin Limited"),
+                     ("Cloud-Vault GmbH, Berlin", "CloudVault GmbH")):
+            self.assertEqual(company_names.key(a), company_names.key(b), (a, b))
+        self.assertEqual(company_names.key("A.B.C. Kft."), "abc")
+        self.assertNotEqual(company_names.key("a Példa Plusz Kft. (adatfeldolgozó)"),
+                            company_names.key("Példa Kft."))
+
     def test_a_short_name_beside_the_full_one_is_only_maybe(self):
         self.assertEqual(company_names.relation("Adatpark", "Adatpark Informatikai Kft."),
                          "maybe")

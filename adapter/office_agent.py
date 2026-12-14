@@ -181,6 +181,7 @@ import sql_repair
 import task_checks
 import task_figures
 import task_report
+import uniform_checks
 import value_compare
 import verdict_checks
 from tablestore import FUNCTION_HELP, ROW_COLUMN, TableError, clean_name
@@ -266,6 +267,17 @@ UNREAD_DATES_AGAIN = (
     "2027.03.10., 10/03/2027, 10.03.2027, '2027. március 10.' and '10 March 2027'), and "
     "never rebuild a date with substr(), replace() or CASE. Keep every row of the inputs "
     "whose date can be read. Reply with the whole query as {\"sql\": \"...\"}.")
+# 53/1 (AK3, test 21: calibration): "±0,05 mm" read with CAST(REPLACE(...) AS REAL) is 0,
+# and every measuring point came out of tolerance. A CAST that reads a figure written as
+# text otherwise than norm_value() does is asked about once; the same query back keeps it.
+UNREAD_NUMBERS_AGAIN = (
+    "The query ran, but its CAST reads these values as other numbers than they write: %s "
+    "(a decimal comma, a sign, a currency or a unit, a thousands separator: CAST('0,05' AS "
+    "REAL) is 0). Read a figure written as text with norm_value(column) (it reads '±0,05 mm' "
+    "as 0.05, '+23 V' as 23, '18.000 Ft' as 18000, 'USD 19' as 19), never with CAST or "
+    "replace(), and compute every comparison and sum from it. If the casts are right, reply "
+    "with the same query; otherwise reply with the whole corrected query as "
+    "{\"sql\": \"...\"}.")
 # AJ7: a step's row count against the source tables it reads, asked once; the same query
 # back confirms it.
 ROWS_REPEATED_AGAIN = (
@@ -2853,6 +2865,8 @@ class Task:
         result = self._guard(step, self._shaped(found, shape))
         if found.get("unread_dates") and isinstance(result, dict):
             result.setdefault("unread_dates", found["unread_dates"])
+        if found.get("unread_numbers") and isinstance(result, dict):
+            result.setdefault("unread_numbers", found["unread_numbers"])
         return result
 
     def _repeats(self, step, result):
@@ -3074,7 +3088,7 @@ class Task:
         user = self._analyst_prompt(step, done)
         history, prompt, shown_empty, last = [], user, False, None
         budget, asked_sources, kept, asked_repeats = SQL_NUM_PREDICT, False, None, False
-        asked_dates = asked_shape = False
+        asked_dates = asked_shape = asked_numbers = False
         for attempt in range(1, self.limits.sql_attempts + 1):
             reply = self._call("sql", step["name"], system, prompt, history or None,
                                budget, retry=attempt > 1)
@@ -3119,6 +3133,13 @@ class Task:
                 asked_dates = True
                 kept = kept or (step["sql"], step["percent"])
                 prompt = UNREAD_DATES_AGAIN % ", ".join("'%s'" % value for value in unread)
+                continue
+            unread = result.get("unread_numbers")
+            if unread and not asked_numbers and attempt < self.limits.sql_attempts:
+                asked_numbers = True
+                kept = kept or (step["sql"], step["percent"])
+                prompt = UNREAD_NUMBERS_AGAIN % ", ".join(
+                    "'%s'" % value for value in unread[:12])
                 continue
             shape = None if asked_shape or attempt >= self.limits.sql_attempts \
                 else self._row_shape(result)
@@ -4287,6 +4308,29 @@ class Task:
                 "look up the names with company_key() on both sides (company_key(a.name) = " \
                 "company_key(b.name)), so each company is one row; show the name as one " \
                 "table writes it."
+        # 53/1 (AK2, AK5): every item of a source judged alike, one looked-up value for all
+        sources = item_checks._source_tables(self.store, self._own_tables())
+        for title, column, value, rows, source in uniform_checks.verdicts(outputs, sources):
+            add("item_uniform_" + title, "control_uniform_verdict",
+                "%s: every one of its %d rows says %s in the column %s, though it judges "
+                "every item of %s: a comparison that finds the same for every item most "
+                "likely matched none of them" % (title, rows, _shown(value), column, source),
+                rows, table=title, column=column, value=_shown(value), n=rows)
+            findings[-1]["hint"] = "Check the match between the two sources before the " \
+                "verdict: compare the keys in one form (company_key() on both sides for " \
+                "company names, norm_value() for values, trimmed codes; a name in a " \
+                "document's text may stand with other words) and look each item up in the " \
+                "other source; give the finding only to the items really not found there."
+        for title, column, value, key, wrong in uniform_checks.lookups(outputs, sources):
+            items = "; ".join("%s: %s" % (_shown(item), _shown(theirs))
+                              for item, theirs in wrong)
+            add("item_lookup_" + title, "control_uniform_lookup",
+                "%s: every row holds %s in the column %s, though the source gives the rows' "
+                "%s other values there: %s" % (title, _shown(value), column, key, items),
+                len(wrong), table=title, column=column, value=_shown(value), items=items)
+            findings[-1]["hint"] = "The lookup gave every row the same value: join the " \
+                "source on each row's own key (its item code), never take the first row or " \
+                "a MIN/MAX over all of them, and compute the row's figures from its own value."
         return findings
 
     def _name_variants(self, steps):
