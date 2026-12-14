@@ -3318,7 +3318,13 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   felület") is read with the register row's own text, so the offer's "3.5. Üzemeltetés"
   or "3.3. Nyelvek" line no longer marks KOV-05's or KOV-08's true gap. A source cell
   such as "(nincs forrás)", "—" or "n/a" counts as no source for `control_source_gaps`
-  and the one look-up request. A requirement for a count
+  and the one look-up request. AK17 (.67, COM sheet): a rank column of an output ("Sorrend",
+  "Rang", "Rank", "Platz"; "Sorrend" only where the title or the request speaks of a ranking)
+  must not rank a total row (Összesen, Összeg, Végösszeg, Total, Gesamt, I alt,
+  Összeredmény) and its ranks must follow one of the table's figure columns (a tie shares
+  its rank): the reviewer gets it as a finding with a hint, and `control_rank_total` /
+  `control_rank_order` make the result partial when it remains (`task_checks.rank_gaps`).
+  A requirement for a count
   ("legalább 3 referencia") is computed, not
   judged by its text: the register rows that the reasoning or commitment cites are
   counted, after the rules of the documents filter them ("csak közölhető=igen").

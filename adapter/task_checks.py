@@ -18,6 +18,8 @@ itself, with the engine's tables and plain code:
 - requested_periods() / period_gap(): the request names a period (an ISO week, a
   month, a quarter) and no source table has a date in it.
 - empty_columns(): an output column of the plan with no value in any row.
+- rank_gaps(): an output's rank column ("Sorrend") ranks a total row ("Összesen"), or
+  its ranks follow no figure column of the table (AK17).
 - empty_results(): an output that ranks, breaks down or sums up the data (its title
   says so, and names no exceptions) has no row while the sources have rows (W2: UC10's
   weekly loss ranking with every row filtered out). A list of exceptions ("expired
@@ -41,6 +43,8 @@ Stdlib only.
 import datetime
 import re
 import unicodedata
+
+import summary_rows
 
 CHECK_PREFIX = "check_"
 ROW_COLUMN = "_row"
@@ -580,6 +584,95 @@ def empty_columns(store, tables):
                 continue
             if all(_empty(row[i]) for row in rows if i < len(row)):
                 found.append((table["name"], str(header)))
+    return found
+
+
+# AK17 (.67, the COM sheet): a rank column ("Sorrend") that follows no figure of its
+# table, and the total row ("Összesen") ranked among the rows it adds up. Unambiguous
+# headers are always checked; "Sorrend" and its like also mean a plain list order, so
+# they count only where the title or the request speaks of a ranking.
+RANK_STEMS = ("rang", "rank", "helyezes", "platz", "placering", "plads")
+ORDER_HEADERS = ("sorrend", "order", "reihenfolge", "raekkefolge", "rakkefolge", "poz")
+RANK_REQUEST = ("rangsor", "ranking", "ranked", "rangliste", "rangfolge", "toplist", "top")
+MIN_RANKED = 2
+_TOTAL_STRENGTHS = ("strong", "weak")
+
+
+def _rank_header(header, request_ranks, title_ranks):
+    words = _words(header)
+    if any(word.startswith(RANK_STEMS) for word in words):
+        return True
+    return (request_ranks or title_ranks) and any(
+        word.startswith(ORDER_HEADERS) for word in words)
+
+
+def _total_row(row, skip):
+    """Whether a row carries a summary label in a text cell ("Összesen", "Total",
+    "Végösszeg"): a total row is no item of a ranking."""
+    for i, cell in enumerate(row):
+        if i in skip or not isinstance(cell, str) or not cell.strip():
+            continue
+        if summary_rows.label_kind(cell)[0] in _TOTAL_STRENGTHS:
+            return True
+    return False
+
+
+def _follows(pairs):
+    """Whether the ranks [(value, rank)] follow the values: one rank per value, a rank
+    for each different value in the order of the values (either direction)."""
+    by_value = {}
+    for value, rank in pairs:
+        by_value.setdefault(round(value, 6), set()).add(rank)
+    if any(len(ranks) > 1 for ranks in by_value.values()):
+        return False
+    ranks = [next(iter(by_value[value])) for value in sorted(by_value)]
+    return all(a < b for a, b in zip(ranks, ranks[1:])) or \
+        all(a > b for a, b in zip(ranks, ranks[1:]))
+
+
+def rank_gaps(request, tables):
+    """[(table title, rank column header, "total" | "order")]: an output's rank column
+    gives a rank to a total row, or the ranks of the other rows follow none of the
+    table's figure columns (a rank is by the value, higher first, a tie shares its
+    rank, so no figure column orders the rows the way the ranks say)."""
+    request_ranks = any(word.startswith(RANK_REQUEST) for word in _words(request))
+    found = []
+    for table in tables:
+        rows = table.get("rows") or []
+        headers = table.get("columns") or []
+        keys = table.get("keys") or [None] * len(headers)
+        width = max((len(row) for row in rows), default=0)
+        title_ranks = _whole_data(table.get("name") or "")
+        for i, header in enumerate(headers[:width]):
+            if (keys[i] if i < len(keys) else None) == ROW_COLUMN or \
+                    not _rank_header(header, request_ranks, title_ranks):
+                continue
+            cells = [(row, summary_rows._number(row[i]) if i < len(row) else None)
+                     for row in rows]
+            given = [number for _, number in cells if number is not None]
+            filled = [row for row, _ in cells if i < len(row) and not _empty(row[i])]
+            if len(given) < MIN_RANKED or len(given) < len(filled) or \
+                    any(number != int(number) or number < 1 for number in given):
+                continue
+            totals = [number for row, number in cells
+                      if number is not None and _total_row(row, {i})]
+            if totals:
+                found.append((table["name"], str(header), "total"))
+                continue
+            items = [(row, int(number)) for row, number in cells if number is not None]
+            if len(items) < MIN_RANKED:
+                continue
+            candidates = []
+            for j in range(width):
+                if j == i or (keys[j] if j < len(keys) else None) == ROW_COLUMN or \
+                        _rank_header(headers[j], True, True):
+                    continue
+                pairs = [(summary_rows._number(row[j]), rank) for row, rank in items
+                         if j < len(row)]
+                if len(pairs) == len(items) and all(value is not None for value, _ in pairs):
+                    candidates.append(pairs)
+            if candidates and not any(_follows(pairs) for pairs in candidates):
+                found.append((table["name"], str(header), "order"))
     return found
 
 

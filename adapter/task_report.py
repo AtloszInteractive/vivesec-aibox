@@ -725,6 +725,20 @@ TEXT = {
         "filtreret fra)",
         "{table}: die Tabelle hat Zeilen (die Quelltabellen enthalten Daten, dennoch wurde "
         "jede Zeile herausgefiltert)"),
+    "control_rank_total": (
+        "{table}: the total row gets no rank in the column \u201c{column}\u201d",
+        "{table}: az összesítő sor nem kap rangot a(z) \u201e{column}\u201d oszlopban",
+        "{table}: totalrækken får ingen rang i kolonnen \u00bb{column}\u00ab",
+        "{table}: die Summenzeile erhält in der Spalte \u201e{column}\u201c keinen Rang"),
+    "control_rank_order": (
+        "{table}: the ranks in the column \u201c{column}\u201d follow the values (higher "
+        "first, a tie shares its rank)",
+        "{table}: a(z) \u201e{column}\u201d oszlop rangjai követik az értékeket (a nagyobb "
+        "az első, holtversenynél azonos rang)",
+        "{table}: rangene i kolonnen \u00bb{column}\u00ab følger værdierne (højest først, "
+        "ved lighed samme rang)",
+        "{table}: die Ränge in der Spalte \u201e{column}\u201c folgen den Werten (höchster "
+        "zuerst, bei Gleichstand derselbe Rang)"),
     "control_fan_out": (
         "{table}: no source row is counted more than once ({n} rows, the source tables "
         "{source} together)",
