@@ -4261,7 +4261,7 @@ function ViveSecAppInner() {
                   <button
                     onClick={() => setAgentMenuOpen((v) => !v)}
                     className="flex items-center gap-1.5 rounded-full border border-ink/10 bg-ink/[0.04] px-2.5 py-1 text-[11px] text-ink/70 transition hover:bg-ink/10"
-                    aria-label="AI agents"
+                    aria-label={tm("AI agents")}
                   >
                     <Bot className="h-3.5 w-3.5" style={{ color: ACCENT_TEXT }} />
                     <span className="text-ink/80">
@@ -4275,7 +4275,7 @@ function ViveSecAppInner() {
                     <>
                       <div
                         role="dialog"
-                        aria-label="AI agents"
+                        aria-label={tm("AI agents")}
                         className="absolute right-0 z-50 mt-2 w-72 overflow-hidden rounded-xl border border-ink/10 bg-surface-3 shadow-2xl shadow-shade/60"
                       >
                         <div className="px-3 py-2 text-[11px] uppercase tracking-wider text-ink/40">
@@ -6259,7 +6259,7 @@ function PdfPreviewPane({
       <div className="flex justify-center pt-2 pb-1 lg:hidden">
         <button
           onClick={onClose}
-          aria-label="Close document viewer"
+          aria-label={tm("Close document viewer")}
           className="h-1.5 w-12 rounded-full bg-ink/20 active:bg-ink/40"
         />
       </div>
@@ -6396,7 +6396,7 @@ function PdfPreviewPane({
               onClick={onPrevMatch}
               disabled={!matchCount || matchCount < 2}
               className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11.5px] text-ink/80 hover:bg-ink/10 disabled:opacity-40"
-              title="Previous match"
+              title={tm("Previous match")}
             >
               <ChevronLeft className="h-3.5 w-3.5" /> Prev
             </button>
@@ -6407,7 +6407,7 @@ function PdfPreviewPane({
               onClick={onNextMatch}
               disabled={!matchCount || matchCount < 2}
               className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11.5px] text-ink/80 hover:bg-ink/10 disabled:opacity-40"
-              title="Next match"
+              title={tm("Next match")}
             >
               Next <ChevronRight className="h-3.5 w-3.5" />
             </button>
@@ -6415,7 +6415,7 @@ function PdfPreviewPane({
             <button
               onClick={onClose}
               className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11.5px] text-ink/80 hover:bg-ink/10"
-              title="Close viewer"
+              title={tm("Close viewer")}
             >
               <X className="h-3.5 w-3.5" /> Close
             </button>
@@ -6999,7 +6999,7 @@ function WizardPanel({
         <button
           onClick={onCancel}
           className="ml-auto grid h-7 w-7 place-items-center rounded-full hover:bg-ink/10"
-          aria-label="Cancel"
+          aria-label={tm("Cancel")}
         >
           <X className="h-3.5 w-3.5 text-ink/50" />
         </button>
@@ -7522,7 +7522,7 @@ function SummaryCard({
                   onClick={() => onToggle(a.id)}
                   className={`grid h-5 w-5 shrink-0 place-items-center rounded-md border transition ${a.done ? "" : "border-ink/20"}`}
                   style={a.done ? { backgroundColor: ACCENT, borderColor: ACCENT } : {}}
-                  aria-label="Toggle"
+                  aria-label={tm("Toggle")}
                 >
                   {a.done && <Check className="h-3.5 w-3.5 text-white" />}
                 </button>
@@ -8990,7 +8990,7 @@ function DeckCard({
             <button
               onClick={() => slide.source && onCitation(slide.source)}
               className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full border border-ink/10 bg-shade/50 px-2 py-1 text-[10.5px] text-ink/75 backdrop-blur hover:bg-shade/70 hover:text-ink"
-              title="Open source in Drive"
+              title={tm("Open source in Drive")}
             >
               <Link2 className="h-3 w-3" style={{ color: ACCENT_TEXT }} /> {tm("Source")}
             </button>
@@ -9739,7 +9739,7 @@ function DrivePanel(props: {
               <button
                 onClick={() => setView(view === "list" ? "grid" : "list")}
                 className="grid h-8 w-8 place-items-center rounded-md hover:bg-ink/10"
-                title="Toggle view"
+                title={t.toggleView}
               >
                 <List className="h-4 w-4 text-ink/70" />
               </button>
@@ -9763,7 +9763,7 @@ function DrivePanel(props: {
                 }}
                 onFocus={() => setAutoOpen(true)}
                 onBlur={() => setTimeout(() => setAutoOpen(false), 180)}
-                placeholder={browseMulti ? tm("Search the selected drives") : t.searchInDriveRoot}
+                placeholder={browseMulti ? tm("Search the selected drives") : tm("Search this drive")}
                 className="w-full rounded-md border border-ink/10 bg-surface-3 py-2 pl-7 pr-2 text-[12.5px] text-ink placeholder:text-ink/40 outline-none focus:border-ink/20"
               />
               {autoOpen &&
@@ -10067,7 +10067,7 @@ function DrivePanel(props: {
                         </button>
                         <button
                           onClick={() => setActionFor(actionFor === f.id ? null : f.id)}
-                          aria-label="File actions"
+                          aria-label={tm("File actions")}
                           className="grid h-9 w-9 shrink-0 place-items-center rounded-md transition hover:bg-ink/10 lg:h-7 lg:w-7 lg:opacity-0 lg:group-hover:opacity-100"
                         >
                           <MoreVertical className="h-4 w-4 text-ink/60 lg:h-3.5 lg:w-3.5" />
