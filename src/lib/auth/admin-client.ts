@@ -803,6 +803,49 @@ export const saveCaseNumbers = (
 export const previewCaseNumbering = (numbering: CaseNumbering) =>
   adapterAdmin<CaseNumberPreview>("case-numbers/preview", { ...numbering });
 
+/* ------------------------------------------------ the machine's VAT rates (vat.py) */
+
+export type VatCategory = "standard" | "reduced" | "zero" | "exempt" | "reverse";
+
+export type VatRate = {
+  /** ISO 3166 two-letter code (GR for Greece, GB for the United Kingdom). */
+  country: string;
+  rate: number;
+  category: VatCategory;
+  valid_from: string | null;
+  valid_to: string | null;
+  note: string | null;
+};
+
+export type VatRateTable = { home: string | null; rates: VatRate[] };
+
+/** One VAT rate table for every app of the machine, with a starting list to check. */
+export type VatRatesView = {
+  configured: boolean;
+  shared: boolean;
+  revision: number;
+  table: VatRateTable & { updated_by: string | null; updated_at: number | null };
+  categories: VatCategory[];
+  suggestions: VatRate[];
+  suggestions_as_of: string;
+  limits: { max_rates: number; max_note: number };
+};
+
+/** The entry and the reason of a refused table (`invalid_vat_rates`). */
+export type VatRatesProblem = { field: string; code: string; message: string };
+
+export function vatRatesProblem(error: unknown): VatRatesProblem | null {
+  if (!(error instanceof AdminError) || error.code !== "invalid_vat_rates") return null;
+  const { field, code } = error.info ?? {};
+  if (typeof field !== "string" || typeof code !== "string") return null;
+  return { field, code, message: error.detail ?? "" };
+}
+
+export const readVatRates = () => adapterAdmin<VatRatesView>("vat-rates", {});
+
+export const saveVatRates = (base: number, table: VatRateTable) =>
+  adapterAdmin<VatRatesView>("vat-rates/save", { base, table });
+
 // POST, not GET: inside the ViVeSecBox (tile, Matrix bootloader) the tunnel
 // drops the query string of a GET.
 export const readFactHistory = (id: string) =>

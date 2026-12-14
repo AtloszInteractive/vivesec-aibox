@@ -119,6 +119,9 @@ Front (what the ViVeSecBox / simulator calls, ViVeSec v2):
                                               numbering, the next number)
     POST /api/v1/ui/admin/case-numbers/save   {base, mode?, numbering?}  (400 with `field`)
     POST /api/v1/ui/admin/case-numbers/preview {template, prefix?, start?, reset?} -> next
+    GET|POST /api/v1/ui/admin/vat-rates       (vat.py: the machine's VAT rate table, shared
+                                              by its apps, with a starting list to check)
+    POST /api/v1/ui/admin/vat-rates/save      {base, table: {home, rates}}  (400 with `field`)
     POST /api/v1/ui/case-numbers/next         {} the next number of a new case (not taken)
     POST /api/v1/ui/case-numbers/list         {q?, offset?, limit?} the caller's earlier cases
     POST /api/v1/ui/case-numbers/validate     {case_ref} -> {valid, code}
@@ -331,6 +334,7 @@ import ui_app  # noqa: E402
 import updates  # noqa: E402
 import box_power  # noqa: E402
 import user_profile  # noqa: E402
+import vat  # noqa: E402
 import voice  # noqa: E402
 import watch  # noqa: E402
 import whole_table  # noqa: E402
@@ -1261,6 +1265,12 @@ def library_template(template_id, scope_drives, access):
 COMPANY = company_profile.CompanyProfile.from_env(TEMPLATES)
 llm.ORGANISATION = lambda question, clearance: company_profile.prompt_block(
     COMPANY.facts(), question, clearance)
+
+
+def _vat_table():
+    """The machine's VAT rate table (vat.py, the company profile's), read afresh for each
+    task; empty when unset or unreadable (the documents alone)."""
+    return vat.RateTable.of(COMPANY.vat_rates())
 
 
 def _company_logo():
@@ -4967,6 +4977,8 @@ def _task_job(job_id, user, drive, cancel_event=None):
             # AE9: the amounts the documents write, read by the code batch after batch
             amounts = None
             count_asked = mode == office_batch.RUN_BATCHES and aggregate.asks_for_count(query)
+            # the administrator's VAT rates (vat.py), one reading for the whole task
+            rates = _vat_table() if count_asked else None
             total = len(groups)
             done = 0
             for index, group in enumerate(groups, 1):
@@ -4994,7 +5006,7 @@ def _task_job(job_id, user, drive, cancel_event=None):
                 texts += read
                 if count_asked:
                     amounts = doc_amounts.add(amounts, doc_amounts.collect(
-                        doc_amounts.of_pack(built)))
+                        doc_amounts.of_pack(built), rates=rates))
                 if mode == office_batch.RUN_BATCHES:
                     # Only the batch's result tables are kept (unified memory).
                     opened.close()
@@ -7673,6 +7685,7 @@ class Handler(BaseHTTPRequestHandler):
                        "/api/v1/ui/admin/company": self._admin_company,
                        "/api/v1/ui/admin/company/history": self._admin_company_history,
                        "/api/v1/ui/admin/case-numbers": self._admin_case_numbers,
+                       "/api/v1/ui/admin/vat-rates": self._admin_vat_rates,
                        "/api/v1/ui/admin/update": self._admin_update,
                        "/api/v1/ui/admin/clamav": self._admin_clamav,
                        "/api/v1/ui/admin/power": self._admin_power,
@@ -7861,6 +7874,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/case-numbers": self._admin_case_numbers,
                 "/api/v1/ui/admin/case-numbers/save": self._admin_case_numbers_save,
                 "/api/v1/ui/admin/case-numbers/preview": self._admin_case_numbers_preview,
+                "/api/v1/ui/admin/vat-rates": self._admin_vat_rates,
+                "/api/v1/ui/admin/vat-rates/save": self._admin_vat_rates_save,
                 "/api/v1/ui/link/preview": self._link_preview,
                 "/api/v1/ui/link/confirm": self._link_confirm,
                 "/api/v1/ui/link/status": self._link_status,
@@ -13841,6 +13856,59 @@ class Handler(BaseHTTPRequestHandler):
                           mode=mode, numbering=numbering.stored() if numbering else None,
                           cleared=clear)
         self._send(200, self._case_numbers_view())
+
+    def _vat_rates_view(self):
+        state = COMPANY.state()
+        return {"ok": True, "configured": COMPANY.configured, "shared": COMPANY.shared,
+                "revision": state["revision"], "table": vat.view(COMPANY.vat_rates()),
+                "categories": list(vat.CATEGORIES),
+                "suggestions": vat.suggestions(), "suggestions_as_of": vat.SUGGESTIONS_AS_OF,
+                "limits": {"max_rates": vat.MAX_RATES, "max_note": vat.MAX_NOTE}}
+
+    def _admin_vat_rates(self, _query=""):
+        """The machine's VAT rate table (vat.py), shared by its apps, with a starting list
+        of standard rates to check and take over."""
+        if self._admin_caller() is None:
+            return
+        self._send(200, self._vat_rates_view())
+
+    def _admin_vat_rates_save(self):
+        """{base, table: {home, rates}}: replace the machine's VAT rate table (an empty
+        `rates`: none, the documents alone). Checked whole (400 invalid_vat_rates with
+        `field`), kept in the company profile (its history) and in the admin events."""
+        caller = self._admin_caller()
+        if caller is None:
+            return
+        payload = self._read_json()
+        if not isinstance(payload, dict):
+            raise ValueError("expected a JSON object")
+        base = payload.get("base")
+        if not isinstance(base, int) or isinstance(base, bool):
+            self._send(400, {"ok": False, "error": "invalid_profile",
+                             "message": "base (the revision read) is required"})
+            return
+        try:
+            table = vat.clean(payload.get("table"))
+            COMPANY.set_vat_rates(table, _actor_label(caller), base)
+        except vat.RatesInvalid as e:
+            self._send(400, e.as_dict())
+            return
+        except company_profile.ProfileConflict:
+            self._send(409, {"ok": False, "error": "profile_changed"})
+            return
+        except company_profile.ProfileInvalid as e:
+            self._send(400, {"ok": False, "error": "invalid_profile", "message": str(e)[:300]})
+            return
+        except templates.TemplateInvalid as e:
+            self._template_refusal(e)
+            return
+        except OSError as e:
+            sys.stderr.write("[adapter] VAT rates: not written: %s\n" % e)
+            self._send(503, {"ok": False, "error": "templates_unwritable"})
+            return
+        self._admin_event("vat_rates_update", caller, "company", rates=len(table["rates"]),
+                          home=table["home"])
+        self._send(200, self._vat_rates_view())
 
     def _admin_case_numbers_preview(self):
         """{template, prefix?, start?, reset?} -> the number the next new case

@@ -4,6 +4,7 @@ import unittest
 import asked_amounts
 import doc_amounts
 import task_report
+import vat
 
 QUOTE = "Nettó összesen: 1 000 Ft\nÁFA (27%): 270 Ft\nFizetendő (bruttó): 1 270 Ft"
 
@@ -104,6 +105,34 @@ class AgreeTest(unittest.TestCase):
                          [("amounts_agree", "passed"), ("amounts_minimum", "passed")])
         self.assertTrue(task_report._controls(result, "hu")[-1]["rule"].startswith(
             "1 dokumentum minimumként (\u201e-tól\u201d) ír összeget"))
+
+
+class VatRatesTest(unittest.TestCase):
+    """The administrator's VAT rates (vat.py): a rate not listed is said, the task stays
+    done."""
+
+    def test_a_rate_the_table_does_not_list_is_a_failed_control_only(self):
+        table = vat.RateTable(vat.clean({"home": "HU", "rates": [{"country": "HU",
+                                                                  "rate": 27}]}))
+        rows = doc_amounts.collect([("a/1.pdf", QUOTE, None),
+                                    ("a/2.pdf", QUOTE.replace("27%", "18%")
+                                     .replace("270", "180").replace("1 270", "1 180"),
+                                     None)], rates=table)["rows"]
+        result = {"status": "done", "error": None, "request": "Mennyi a bruttó összegük?",
+                  "lang": "hu", "tables": doc_amounts.tables(rows, "hu"), "controls": []}
+        self.assertEqual(asked_amounts.settle(result), [])
+        self.assertEqual(result["status"], "done")
+        control = result["controls"][-1]
+        self.assertEqual((control["name"], control["status"], control["rows"]),
+                         ("vat_rates_listed", "failed", 1))
+        self.assertEqual(task_report._controls(result, "hu")[-1]["rule"],
+                         "Minden dokumentum ÁFA-kulcsa szerepel az admin kulcstáblájában "
+                         "(2 dokumentumból 1 nem)")
+
+    def test_without_a_table_there_is_no_such_control(self):
+        result = coded([QUOTE], "Mennyi a bruttó összegük?")
+        asked_amounts.settle(result)
+        self.assertNotIn("vat_rates_listed", [c["name"] for c in result["controls"]])
 
 
 if __name__ == "__main__":

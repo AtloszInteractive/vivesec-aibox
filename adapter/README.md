@@ -1044,6 +1044,25 @@ the own folders are not touched).
 | Company slogan (`intro/slogan` fact) | One fact per language, its `label` being `en`, `hu`, `da` or `de`; a fact without a label is the profile's original single-language slogan and counts for the language of its primary-language fact. A written file (Word and PDF of the built-in look, the task workbook's first sheet) carries the slogan of its own language in the header or band; with none in that language it carries none, never one of another language. Only public facts. Slides and an organisation's own Word frame keep their text as it is. |
 | `POST /api/v1/ui/company/view {}` | Every signed-in user: the facts in effect up to the caller's clearance (group, field, label, value only), the schema, the logo's description and `editable` (the caller administers the profile). The read-only **Company details** entry of the settings menu. |
 | `POST /api/v1/ui/company/logo {}` | Every signed-in user: the logo (`content_b64`, `content_type`); `404 no_logo` without one. |
+| `GET` or `POST /api/v1/ui/admin/vat-rates {}` | The VAT rates of the machine (`vat.py`, the **VAT rates** card): `{configured, shared, revision, table: {home, rates: [{country, rate, category, valid_from, valid_to, note}], updated_by, updated_at}, categories, suggestions, suggestions_as_of, limits: {max_rates, max_note}}`. `suggestions` is a starting list of standard rates (with the earlier rate where one changed lately) the administrator checks before saving; the box never applies it by itself. |
+| `POST /api/v1/ui/admin/vat-rates/save {base, table}` | Replaces the table (`{"rates": []}` empties it). `country` is an ISO 3166 two-letter code (EL → GR, UK/XI → GB), `category` one of `standard`, `reduced`, `zero`, `exempt`, `reverse` (only the last three are 0 %), `rate` 0..100 with at most two decimals, `valid_from`/`valid_to` `YYYY-MM-DD` or empty, `note` one line of at most 200 characters; at most 500 rates; a country has one standard rate at a time, `home` (optional) must have a rate. Refused as a whole: 400 `{error: "invalid_vat_rates", field (e.g. `rates[3].rate`, `home`), code (`country`, `date`, `rate`, `category`, `period`, `note`, `overlap`, `home`, `too_many`, `shape`), message}`; 400 `invalid_profile` without `base`; 409 `profile_changed`. Kept in `profile.json` under `settings.vat_rates` (one table for every app sharing `ADAPTER_COMPANY_DIR`), in the history (`action: setting`, `setting: vat_rates`) and the admin events (`vat_rates_update`). |
+
+**VAT rates.** The table only checks and completes what the documents say;
+it never replaces it. With rates set, the document-amount table of a task
+(`doc_amounts.py`) shows per document the rate it writes and whether that rate
+is listed for its country on its date (`rate_check`: listed / not listed / not
+checked), and its summary counts the rates not listed; the task's controls get
+`vat_rates_listed` (a failed one does not make the task partial). The country
+of a document is read from its tax numbers (EU VAT number, Swiss CHE number,
+Hungarian tax number) among the countries of the table; without one it is the
+`home` country, or the only country of the table. A missing net or gross is
+filled from the rate of the table (`net_from` / `gross_from`, and `vat_from` for
+the VAT then computed: `admin_rate`)
+only after the document's own amounts and the rate the other documents agree on,
+and only when one country and one standard rate apply on its date; two countries
+(a seller and a buyer of different countries) fill nothing. Amount matching
+learns the rates of the document's country besides the usual 27, 25, 19, 18, 7
+and 5 %. An empty table keeps the behaviour without rates.
 
 The logo is kept with the facts (`logo.png` or `logo.jpg` in the company
 folder, so `ADAPTER_COMPANY_DIR` shares it between the instances of a Spark)
@@ -1056,7 +1075,7 @@ is the user's own document and never gets it. XLSX files carry no logo.
 
 Changes and readings are written to `events.jsonl` (`company_fact`,
 `company_state`, `company_delete`, `company_restore`, `company_extract`,
-`company_logo`, `company_logo_delete`, `company_logo_rejected`). On a
+`company_logo`, `company_logo_delete`, `company_logo_rejected`, `vat_rates_update`). On a
 ViVeSecBox-integrated box there is no administration page; a profile already
 in `ADAPTER_TEMPLATES_DIR` still applies.
 
