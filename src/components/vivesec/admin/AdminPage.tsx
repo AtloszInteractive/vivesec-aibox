@@ -20,6 +20,7 @@ import {
   Loader2,
   MessageSquareText,
   Network,
+  Percent,
   Power,
   ScrollText,
   Users,
@@ -60,6 +61,7 @@ import { TemplatesTab } from "./TemplatesTab";
 import { offersTimezone, TimezoneOffer } from "./TimezoneOffer";
 import { UpdatesTab } from "./UpdatesTab";
 import { UsersTab } from "./UsersTab";
+import { VatRatesTab } from "./VatRatesTab";
 import { WorkCalendarTab } from "./WorkCalendarTab";
 import { errorText } from "./ui";
 
@@ -70,6 +72,7 @@ type Tab =
   | "directory"
   | "company"
   | "casenumbers"
+  | "vatrates"
   | "templates"
   | "questions"
   | "schedules"
@@ -211,6 +214,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
       : []),
     { id: "company", label: tm("Company profile"), icon: <Building2 className="h-4 w-4" /> },
     { id: "casenumbers", label: tm("Case numbers"), icon: <FileSearch className="h-4 w-4" /> },
+    { id: "vatrates", label: tm("VAT rates"), icon: <Percent className="h-4 w-4" /> },
     { id: "templates", label: tm("Templates"), icon: <FileText className="h-4 w-4" /> },
     {
       id: "questions",
@@ -346,6 +350,7 @@ function AdminScreen({ onClose }: { onClose?: () => void }) {
           )}
           {tab === "company" && <CompanyTab />}
           {tab === "casenumbers" && <CaseNumbersTab />}
+          {tab === "vatrates" && <VatRatesTab />}
           {tab === "templates" && <TemplatesTab rooms={rooms} />}
           {tab === "questions" && <QuestionsTab />}
           {tab === "schedules" && <SchedulesTab />}

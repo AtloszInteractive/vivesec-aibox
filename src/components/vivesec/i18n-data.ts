@@ -9421,6 +9421,96 @@ const M: Record<string, Tri> = {
     "Nach Aktenzeichen filtern",
   ],
   "All case numbers": ["Minden ügyszám", "Alle sagsnumre", "Alle Aktenzeichen"],
+  "VAT rates": ["ÁFA-kulcsok", "Momssatser", "Mehrwertsteuersätze"],
+  "The VAT rate table was not saved: an entry is not valid.": [
+    "Az ÁFA-kulcstábla nem lett mentve: egy bejegyzés érvénytelen.",
+    "Momssatstabellen blev ikke gemt: en post er ugyldig.",
+    "Die Mehrwertsteuertabelle wurde nicht gespeichert: ein Eintrag ist ungültig.",
+  ],
+  "One table for every app of this machine. The AI Box uses these rates only to check the rate a document shows and to fill in a missing net or gross amount. What the document itself says always wins.":
+    [
+      "Egy tábla a gép minden alkalmazásának. Az AI Box ezeket a kulcsokat csak arra használja, hogy ellenőrizze a dokumentumon szereplő kulcsot, és pótolja a hiányzó nettó vagy bruttó összeget. A dokumentum saját adata mindig elsőbbséget élvez.",
+      "Én tabel for alle apps på denne maskine. AI Box bruger kun satserne til at kontrollere den sats, et dokument viser, og til at udfylde et manglende netto- eller bruttobeløb. Det, dokumentet selv angiver, har altid forrang.",
+      "Eine Tabelle für alle Apps dieses Geräts. Die AI Box nutzt diese Sätze nur, um den Satz in einem Dokument zu prüfen und einen fehlenden Netto- oder Bruttobetrag zu ergänzen. Was im Dokument selbst steht, hat immer Vorrang.",
+    ],
+  "No VAT rates are set: the AI Box reads VAT from the documents alone and does not check the rates.":
+    [
+      "Nincs megadva ÁFA-kulcs: az AI Box az ÁFÁ-t csak a dokumentumokból olvassa, a kulcsokat nem ellenőrzi.",
+      "Der er ikke angivet momssatser: AI Box læser kun moms fra dokumenterne og kontrollerer ikke satserne.",
+      "Es sind keine Mehrwertsteuersätze festgelegt: Die AI Box liest die Mehrwertsteuer nur aus den Dokumenten und prüft die Sätze nicht.",
+    ],
+  "Home country": ["Saját ország", "Hjemland", "Heimatland"],
+  "Used when a document names no country.": [
+    "Akkor érvényes, ha a dokumentumból nem derül ki az ország.",
+    "Bruges, når et dokument ikke angiver et land.",
+    "Gilt, wenn ein Dokument kein Land nennt.",
+  ],
+  "Rate (%)": ["Kulcs (%)", "Sats (%)", "Satz (%)"],
+  Category: ["Kategória", "Kategori", "Kategorie"],
+  "Standard rate": ["Általános kulcs", "Normalsats", "Regelsatz"],
+  "Reduced rate": ["Kedvezményes kulcs", "Nedsat sats", "Ermäßigter Satz"],
+  "Zero rate": ["Nulla kulcs", "Nulsats", "Nullsatz"],
+  Exempt: ["Mentes", "Fritaget", "Steuerbefreit"],
+  "Reverse charge": ["Fordított adózás", "Omvendt betalingspligt", "Reverse Charge"],
+  "Add rate": ["Kulcs hozzáadása", "Tilføj sats", "Satz hinzufügen"],
+  "Add the suggested rates": [
+    "Javasolt kulcsok hozzáadása",
+    "Tilføj de foreslåede satser",
+    "Vorgeschlagene Sätze hinzufügen",
+  ],
+  "The suggested standard rates are as of {date}. Check them against the current law before saving.":
+    [
+      "A javasolt általános kulcsok {date} szerinti állapotot tükröznek. Mentés előtt vesse össze őket a hatályos jogszabályokkal.",
+      "De foreslåede normalsatser er pr. {date}. Kontrollér dem mod gældende lov, før du gemmer.",
+      "Die vorgeschlagenen Regelsätze haben den Stand {date}. Prüfen Sie sie vor dem Speichern anhand der geltenden Rechtslage.",
+    ],
+  "Row {n}: {problem}": ["{n}. sor: {problem}", "Række {n}: {problem}", "Zeile {n}: {problem}"],
+  "The entry is not valid.": [
+    "A bejegyzés érvénytelen.",
+    "Posten er ugyldig.",
+    "Der Eintrag ist ungültig.",
+  ],
+  "The country is a two-letter ISO code (for example HU, DE, GB).": [
+    "Az ország kétbetűs ISO-kód (például HU, DE, GB).",
+    "Landet er en ISO-kode på to bogstaver (for eksempel HU, DE, GB).",
+    "Das Land ist ein zweistelliger ISO-Code (zum Beispiel HU, DE, GB).",
+  ],
+  "A date is not valid.": [
+    "Egy dátum érvénytelen.",
+    "En dato er ugyldig.",
+    "Ein Datum ist ungültig.",
+  ],
+  "The rate is between 0 and 100 % with at most two decimals. Only the zero rate, exempt and reverse charge categories are 0 %.":
+    [
+      "A kulcs 0 és 100 % közötti, legfeljebb két tizedesjeggyel. 0 % csak a nulla kulcs, a mentes és a fordított adózás kategóriában lehet, és ezekben mindig 0 %.",
+      "Satsen ligger mellem 0 og 100 % med højst to decimaler. Kun kategorierne nulsats, fritaget og omvendt betalingspligt er 0 %.",
+      "Der Satz liegt zwischen 0 und 100 % mit höchstens zwei Dezimalstellen. Nur die Kategorien Nullsatz, steuerbefreit und Reverse Charge haben 0 %.",
+    ],
+  "The period ends before it starts.": [
+    "Az időszak vége a kezdete előtt van.",
+    "Perioden slutter, før den begynder.",
+    "Der Zeitraum endet vor seinem Beginn.",
+  ],
+  "The note is one line of at most 200 characters.": [
+    "A megjegyzés egyetlen sor, legfeljebb 200 karakter.",
+    "Noten er én linje på højst 200 tegn.",
+    "Die Notiz ist eine Zeile mit höchstens 200 Zeichen.",
+  ],
+  "This rate overlaps another rate of the same country and category in the same period.": [
+    "Ez a kulcs átfedésben van ugyanazon ország és kategória egy másik kulcsával ugyanabban az időszakban.",
+    "Denne sats overlapper en anden sats for samme land og kategori i samme periode.",
+    "Dieser Satz überschneidet sich mit einem anderen Satz desselben Landes und derselben Kategorie im selben Zeitraum.",
+  ],
+  "The home country has no rate in the table.": [
+    "A saját országnak nincs kulcsa a táblában.",
+    "Hjemlandet har ingen sats i tabellen.",
+    "Für das Heimatland steht kein Satz in der Tabelle.",
+  ],
+  "The table has too many rates.": [
+    "A táblában túl sok kulcs van.",
+    "Tabellen har for mange satser.",
+    "Die Tabelle enthält zu viele Sätze.",
+  ],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {
