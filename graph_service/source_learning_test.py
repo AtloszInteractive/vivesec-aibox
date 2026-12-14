@@ -133,6 +133,28 @@ class LearnTest(unittest.TestCase):
         draft = sl.learn(self.profile, self.raw, "k.csv", llm=llm)
         self.assertEqual("record_id", roles(draft)["Sorszám"][0])
 
+    def ids(self, header, rows):
+        draft = sl.learn(self.profile, csv_bytes(header, rows), "x.csv")
+        return [c["column"] for c in draft["columns"] if c["role"] == "record_id"]
+
+    def test_a_unique_key_like_column_is_suggested_as_the_record_id(self):
+        rows = [["A-1", "Sas Tibor", "x"], ["A-2", "Sas Péter", "x"]]
+        self.assertEqual(["Order"], self.ids(["Order", "Név", "Típus"], rows))
+        self.assertEqual(["Incident"], self.ids(["Név", "Incident", "Típus"],
+                                                [["a", "A-1", "x"], ["b", "A-2", "y"]]))
+        # No key-like name: the first column, when all its values differ.
+        self.assertEqual(["Tétel"], self.ids(["Tétel", "Típus"], [["a", "x"], ["b", "x"]]))
+
+    def test_without_a_unique_column_a_unique_combination_is_suggested(self):
+        rows = [["A", "1", "x"], ["A", "2", "x"], ["B", "1", "x"]]
+        self.assertEqual(["Gép", "Műszak"], self.ids(["Gép", "Műszak", "Típus"], rows))
+
+    def test_no_row_number_is_ever_invented_for_duplicate_rows(self):
+        rows = [["A", "1"], ["A", "1"]]
+        self.assertEqual([], self.ids(["Gép", "Műszak"], rows))
+        # An empty cell makes a column no key.
+        self.assertEqual([], self.ids(["Order", "Típus"], [["A-1", "x"], ["", "x"]]))
+
     def test_a_failed_model_falls_back_and_logs_no_sample(self):
         err = io.StringIO()
         llm = ScriptedLLM(error=LLMError("model call failed: Kerekes Ilona"))

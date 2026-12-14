@@ -1778,6 +1778,12 @@ const M: Record<string, Tri> = {
     "Vælg mindst én post-id-kolonne.",
     "Wählen Sie mindestens eine Datensatz-ID-Spalte.",
   ],
+  "No column identifies the rows on its own, so no record id was suggested. Choose the column (or up to 5 together) whose values are different in every row. A file without one cannot be saved: add an id column to the export. Row numbers are not used, they change when rows are reordered or removed.":
+    [
+      "Egyetlen oszlop sem azonosítja önmagában a sorokat, ezért nem javasoltunk rekordazonosítót. Válassza azt az oszlopot (vagy együtt legfeljebb 5-öt), amelynek értékei minden sorban különbözők. Ilyen nélküli fájl nem menthető: adjon azonosító oszlopot az exporthoz. Sorszámot nem használunk, mert sorok átrendezésekor vagy törlésekor megváltozik.",
+      "Ingen kolonne identificerer rækkerne alene, så der er ikke foreslået noget post-id. Vælg den kolonne (eller op til 5 sammen), hvis værdier er forskellige i hver række. En fil uden en sådan kan ikke gemmes: tilføj en id-kolonne til eksporten. Rækkenumre bruges ikke, fordi de ændres, når rækker omordnes eller fjernes.",
+      "Keine Spalte identifiziert die Zeilen allein, daher wurde keine Datensatz-ID vorgeschlagen. Wählen Sie die Spalte (oder bis zu 5 zusammen), deren Werte in jeder Zeile verschieden sind. Eine Datei ohne solche kann nicht gespeichert werden: Fügen Sie dem Export eine ID-Spalte hinzu. Zeilennummern werden nicht verwendet, da sie sich beim Umsortieren oder Entfernen von Zeilen ändern.",
+    ],
   "The source was not saved.": [
     "A forrás nem lett mentve.",
     "Kilden blev ikke gemt.",
