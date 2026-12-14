@@ -883,6 +883,26 @@ TEXT = {
         "({n} rækker) understøttes af sammenlignelige værdier",
         "{table}: eine in jeder Zeile der Spalte \u201e{column}\u201c ({n} Zeilen) markierte "
         "Abweichung ist durch vergleichbare Werte belegt"),
+    # 53/1 (AK2, AK5): every item judged alike, one looked-up value in every row
+    "control_uniform_verdict": (
+        "{table}: not every item is judged \u201c{value}\u201d in the column "
+        "\u201c{column}\u201d ({n} rows alike: the comparison matched none of them)",
+        "{table}: nem minden tétel ítélete \u201e{value}\u201d a(z) \u201e{column}\u201d "
+        "oszlopban ({n} azonos sor: az összevetés egyik tételt sem párosította)",
+        "{table}: ikke alle elementer vurderes \u00bb{value}\u00ab i kolonnen "
+        "\u00bb{column}\u00ab ({n} ens rækker: sammenligningen matchede ingen af dem)",
+        "{table}: nicht jedes Element wird in der Spalte \u201e{column}\u201c mit "
+        "\u201e{value}\u201c beurteilt ({n} gleiche Zeilen: der Abgleich hat keines "
+        "zugeordnet)"),
+    "control_uniform_lookup": (
+        "{table}: each row holds its own value in the column \u201c{column}\u201d, not "
+        "\u201c{value}\u201d in every row (the source gives: {items})",
+        "{table}: a(z) \u201e{column}\u201d oszlopban minden sor a saját értékét kapja, nem "
+        "mindegyik ezt: \u201e{value}\u201d (a forrás szerint: {items})",
+        "{table}: hver række har sin egen værdi i kolonnen \u00bb{column}\u00ab, ikke "
+        "\u00bb{value}\u00ab i alle (kilden angiver: {items})",
+        "{table}: jede Zeile hat in der Spalte \u201e{column}\u201c ihren eigenen Wert, nicht "
+        "\u201e{value}\u201c in allen (laut Quelle: {items})"),
     "control_header_cells": (
         "{table}: the cells hold values, not a header or a heading ({items})",
         "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",

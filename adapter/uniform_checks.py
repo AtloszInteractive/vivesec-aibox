@@ -1,0 +1,195 @@
+"""Results that say the same thing in every row, though the sources say otherwise (53/1).
+
+The 21st test (.68) gave "done" to results whose every row came out alike: a record of
+processing activities against the signed agreements with "no agreement" for all 8
+processors (the comparison matched no name), and four extra work items billed at one
+unit price (the lookup joined every item to the first price). A person sees at once
+that something is off; these checks see it without a model:
+
+    verdicts(outputs, sources)  [(title, column, value, rows, source)]: an output that
+                                judges every item of a source table (as many rows as the
+                                table, its items named) and gives each the same finding
+                                ("no agreement", "differs", "expired", "yes" under a
+                                header asking "differs?"); a comparison that finds the
+                                same for every item most likely matched nothing
+    lookups(outputs, sources)   [(title, column, value, key, [(key value, source value)])]:
+                                an output column whose every row holds one value taken from
+                                a source table, though that table gives the rows' own keys
+                                different values there (the unit price of each item code)
+
+`outputs`: [{"name", "columns", "rows"}]; `sources`: [(name, headers, rows)] of the source
+tables (item_checks._source_tables). A list of the exceptions only ("missing agreements")
+that does not hold every item of its source is no finding: its rows are alike by design.
+
+Stdlib only.
+"""
+import re
+
+import company_names
+import tablestore
+import value_compare
+
+MIN_ROWS = 4            # fewer rows alike are no sign of a fault
+MIN_LOOKUP_ROWS = 3     # rows of one value against the keys' different source values
+MAX_ITEMS = 8           # items named in a finding
+COVER_SHARE = 0.8       # the share of a source table's items an output must name
+
+# A verdict that is a finding (the item lacks, differs, has expired), in four languages.
+_FINDING = re.compile(
+    r"\bnincs|\bhianyz|\bhianyos|\bnem talal|\bnem szerepel|\bnem egyez|\belter|\belavult|"
+    r"\blejart|\bervenytelen|\besedekes|\bnem megfelel|"
+    r"\bno\b|\bnone\b|\bnot\b|\bmissing|\babsent|\bwithout|\bdiffer|\bmismatch|\boutdated|"
+    r"\bout of date|\bexpired|\boverdue|\bdue\b|\binvalid|\bfail|"
+    r"\bkein|\bfehlt|\bfehlend|\bohne\b|\babweich|\bveraltet|\babgelaufen|\bfallig|"
+    r"\bungultig|\bnicht\b|"
+    r"\bingen\b|\bmangler|\bikke\b|\buden\b|\bafvig|\bforaeldet|\bforældet|\budlobet|"
+    r"\budløbet|\bugyldig")
+
+
+def _fold(value):
+    return value_compare.fold(value)
+
+
+def _same(value):
+    """The one form of a cell for telling values apart (tablestore.norm_value)."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return tablestore.norm_value(value)
+
+
+def _keys(value):
+    """The forms a key cell may be matched in: as written (folded) and as a company name."""
+    if value is None:
+        return set()
+    text = _fold(value)
+    if not text:
+        return set()
+    found = {text}
+    if isinstance(value, str):
+        key = company_names.key(value)
+        if key and len(key) >= 3:
+            found.add("company:" + key)
+    return found
+
+
+def _finding(value, header):
+    """Whether one verdict cell, under its header, says the item has a finding."""
+    said = value_compare._said(value)
+    if said in ("yes", "no"):
+        polarity = value_compare._polarity(header)
+        if polarity is None:
+            return False
+        return (said == "yes") == (polarity == "differs")
+    if said == "matches":
+        return False
+    if said == "differs":
+        return True
+    return bool(_FINDING.search(_fold(value)))
+
+
+def _covered(rows, sources):
+    """(source name, item count) of the source table whose every item the rows name
+    (COVER_SHARE of its rows by a key column), with as many rows as it has; None."""
+    best = None
+    for name, headers, source_rows in sources or ():
+        count = len(source_rows)
+        if count < MIN_ROWS or count > len(rows):
+            continue
+        width = max((len(row) for row in source_rows), default=0)
+        for column in range(width):
+            values = [row[column] if column < len(row) else None for row in source_rows]
+            forms = [_keys(value) for value in values]
+            if not all(forms) or len({frozenset(f) for f in forms}) != count:
+                continue
+            named = sum(1 for form in forms
+                        if any(form & _keys(cell) for row in rows for cell in row))
+            if named >= COVER_SHARE * count:
+                best = (name, count)
+                break
+        if best:
+            return best
+    return None
+
+
+def verdicts(outputs, sources):
+    """See the module docstring."""
+    out = []
+    for output in outputs or ():
+        headers = list(output.get("columns") or output.get("keys") or [])
+        rows = [list(row) for row in output.get("rows") or []]
+        if len(rows) < MIN_ROWS or not headers:
+            continue
+        for index in range(len(headers) - 1, -1, -1):
+            values = {_fold(row[index]) if index < len(row) else "" for row in rows}
+            if len(values) != 1 or not next(iter(values)):
+                continue
+            value = rows[0][index]
+            if not isinstance(value, str) or not _finding(value, headers[index]):
+                continue
+            covered = _covered(rows, sources)
+            if covered:
+                out.append((output["name"], headers[index], value, len(rows), covered[0]))
+                break
+    return out
+
+
+def _key_column(rows, source_rows):
+    """(output column, source column, {output row: source row}) pairing the output's rows
+    with one source row each by a distinct key (an item code); a total row of the output
+    pairs with none. None when no column pairs MIN_LOOKUP_ROWS rows and most of them."""
+    width = max((len(row) for row in rows), default=0)
+    source_width = max((len(row) for row in source_rows), default=0)
+    for column in range(width):
+        keys = [_fold(row[column]) if column < len(row) else "" for row in rows]
+        filled = [key for key in keys if key]
+        if len(set(filled)) != len(filled):
+            continue
+        for source_column in range(source_width):
+            index = {}
+            for number, row in enumerate(source_rows):
+                if source_column < len(row) and row[source_column] is not None:
+                    index.setdefault(_fold(row[source_column]), []).append(number)
+            at = {r: index[key][0] for r, key in enumerate(keys)
+                  if key and len(index.get(key, ())) == 1}
+            if len(at) >= MIN_LOOKUP_ROWS and len(at) >= 0.75 * len(rows):
+                return column, source_column, at
+    return None
+
+
+def lookups(outputs, sources):
+    """See the module docstring."""
+    out = []
+    for output in outputs or ():
+        headers = list(output.get("columns") or output.get("keys") or [])
+        rows = [list(row) for row in output.get("rows") or []]
+        if len(rows) < MIN_LOOKUP_ROWS or not headers:
+            continue
+        done = set()
+        for name, _, source_rows in sources or ():
+            paired = _key_column(rows, source_rows)
+            if paired is None:
+                continue
+            key_column, source_key, at = paired
+            for column in range(len(headers)):
+                if column == key_column or column in done:
+                    continue
+                forms = {_same(rows[r][column]) if column < len(rows[r]) else None
+                         for r in at}
+                if len(forms) != 1 or None in forms:
+                    continue
+                form = forms.pop()
+                for source_column in range(max(len(row) for row in source_rows)):
+                    if source_column == source_key:
+                        continue
+                    own = [(rows[r][key_column], source_rows[s][source_column]
+                            if source_column < len(source_rows[s]) else None)
+                           for r, s in sorted(at.items())]
+                    theirs = [_same(value) for _, value in own]
+                    if None in theirs or form not in theirs or len(set(theirs)) < 2:
+                        continue
+                    wrong = [(key, value) for key, value in own if _same(value) != form]
+                    out.append((output["name"], headers[column], rows[min(at)][column],
+                                headers[key_column], wrong[:MAX_ITEMS]))
+                    done.add(column)
+                    break
+    return out

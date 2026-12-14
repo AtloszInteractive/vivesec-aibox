@@ -175,6 +175,7 @@ import sql_repair
 import task_checks
 import task_figures
 import task_report
+import uniform_checks
 import value_compare
 import verdict_checks
 from tablestore import FUNCTION_HELP, ROW_COLUMN, TableError, clean_name
@@ -4204,6 +4205,29 @@ class Task:
                 "look up the names with company_key() on both sides (company_key(a.name) = " \
                 "company_key(b.name)), so each company is one row; show the name as one " \
                 "table writes it."
+        # 53/1 (AK2, AK5): every item of a source judged alike, one looked-up value for all
+        sources = item_checks._source_tables(self.store, self._own_tables())
+        for title, column, value, rows, source in uniform_checks.verdicts(outputs, sources):
+            add("item_uniform_" + title, "control_uniform_verdict",
+                "%s: every one of its %d rows says %s in the column %s, though it judges "
+                "every item of %s: a comparison that finds the same for every item most "
+                "likely matched none of them" % (title, rows, _shown(value), column, source),
+                rows, table=title, column=column, value=_shown(value), n=rows)
+            findings[-1]["hint"] = "Check the match between the two sources before the " \
+                "verdict: compare the keys in one form (company_key() on both sides for " \
+                "company names, norm_value() for values, trimmed codes; a name in a " \
+                "document's text may stand with other words) and look each item up in the " \
+                "other source; give the finding only to the items really not found there."
+        for title, column, value, key, wrong in uniform_checks.lookups(outputs, sources):
+            items = "; ".join("%s: %s" % (_shown(item), _shown(theirs))
+                              for item, theirs in wrong)
+            add("item_lookup_" + title, "control_uniform_lookup",
+                "%s: every row holds %s in the column %s, though the source gives the rows' "
+                "%s other values there: %s" % (title, _shown(value), column, key, items),
+                len(wrong), table=title, column=column, value=_shown(value), items=items)
+            findings[-1]["hint"] = "The lookup gave every row the same value: join the " \
+                "source on each row's own key (its item code), never take the first row or " \
+                "a MIN/MAX over all of them, and compute the row's figures from its own value."
         return findings
 
     def _name_variants(self, steps):

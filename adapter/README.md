@@ -3500,7 +3500,17 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   its values (no list of exceptions) fails as suspicious
   (`control_compare_all_differ`); a cell holding its own column's header or a
   document's heading line ("Consulting hours:") fails (`control_header_cells`);
-
+- 53/1 (the .68 test, AK2, AK5; `uniform_checks.py`, no model; the reviewer sees each
+  first, what remains is `incomplete`): an output of at least four rows that judges every
+  item of a source table (as many rows, its items named by a key column, a company
+  name by its `company_key` too) and gives each the same finding ("nincs szerződés",
+  "differs", "expired", "yes" under a header asking "differs?") fails
+  (`control_uniform_verdict`: the comparison most likely matched nothing); a list of
+  some items only, or the same positive verdict everywhere, passes. An output column
+  holding one value in every row paired with a source table by its key (an item code;
+  a total row pairs with none), while that table gives those keys different values in
+  a column holding that value, fails (`control_uniform_lookup`: USD 19 for all four
+  extra work items);
 - `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
   correct, convert, replace ... in the four languages) and the column its message
   names holds no value it did not hold in the result it refines (rows dropped or
