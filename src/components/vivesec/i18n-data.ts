@@ -7065,6 +7065,16 @@ const M: Record<string, Tri> = {
     "Skøn efter andet trin",
     "Schätzung nach dem zweiten Schritt",
   ],
+  "Checking the result: no time estimate": [
+    "Az eredmény ellenőrzése: nincs időbecslés",
+    "Resultatet kontrolleres: intet tidsskøn",
+    "Das Ergebnis wird geprüft: keine Zeitschätzung",
+  ],
+  "Taking longer than usual: no time estimate": [
+    "A szokásosnál tovább tart: nincs időbecslés",
+    "Tager længere tid end normalt: intet tidsskøn",
+    "Dauert länger als üblich: keine Zeitschätzung",
+  ],
   "Estimate after the first finished tasks": [
     "Becslés az első befejezett feladatok után",
     "Skøn efter de første afsluttede opgaver",

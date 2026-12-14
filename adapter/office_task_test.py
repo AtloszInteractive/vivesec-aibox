@@ -255,6 +255,53 @@ class SlotModelTest(unittest.TestCase):
             office_task.SlotModel(refused, cancel, self.inner)("s", "u")
         self.assertTrue(cancel.is_set())
 
+    def test_ak16_a_cancel_ends_the_wait_for_the_slot_at_once(self):
+        # test 21: "Stopping…" for 3 minutes; the task's cancel alone (no slot cancel)
+        # ends its wait for a heavy slot another job holds
+        heavy = scheduler.HeavyScheduler(lambda *a, **k: None, workers=1)
+        self.addCleanup(heavy.stop)
+        held, release = threading.Event(), threading.Event()
+
+        def holder():
+            with heavy.slot("other", "u2", "/d"):
+                held.set()
+                release.wait(10)
+        threading.Thread(target=holder, daemon=True).start()
+        self.assertTrue(held.wait(5))
+        self.addCleanup(release.set)
+        cancel = threading.Event()
+        model = office_task.SlotModel(lambda: heavy.slot("job", "u", "/d"), cancel, self.inner)
+        threading.Timer(0.3, cancel.set).start()
+        started = time.monotonic()
+        with self.assertRaises(office_agent.AgentError) as caught:
+            model("s", "u")
+        self.assertEqual(caught.exception.code, "cancelled")
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(heavy.job_ids()[1], [])
+        self.assertEqual(self.calls, [])
+
+    def test_ak16_a_call_cut_by_the_cancel_is_the_task_s_cancel(self):
+        cancel = threading.Event()
+        seen = []
+
+        def inner(system, user, **kwargs):
+            seen.append(gpu_gate.abort_event())
+            cancel.set()
+            raise office_task.llm.GenerationCancelled("generation cancelled")
+
+        with self.assertRaises(office_agent.AgentError) as caught:
+            office_task.SlotModel(self.slot, cancel, inner)("s", "u")
+        self.assertEqual(caught.exception.code, "cancelled")
+        self.assertEqual(seen, [cancel])
+        self.assertIsNone(gpu_gate.abort_event())
+
+    def test_ak16_the_step_and_fix_bounds_come_from_the_settings(self):
+        conf = office_task.settings({"ADAPTER_TASK_STEP_SECONDS": "120",
+                                     "ADAPTER_TASK_FIX_SECONDS": "x"})
+        limits = office_task.agent_limits(conf)
+        self.assertEqual((limits.step_seconds, limits.fix_seconds),
+                         (120.0, office_agent.DEFAULT_FIX_SECONDS))
+
 
 if __name__ == "__main__":
     unittest.main()

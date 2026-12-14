@@ -5623,6 +5623,32 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_TASK_STEP_SECONDS",
+      "component": "adapter",
+      "category": "limits",
+      "type": "float",
+      "default": "900",
+      "allowed": "60..14400",
+      "fail_safe": "Out of range or not a number falls back to 900 s with a warning; a step past it stops the task as time_limit with what it has (partial), never a task that runs on.",
+      "impact": "AK16: the run time of one step of a task (its queries and their corrections, the waits for the model slot and the GPU included), within ADAPTER_TASK_MAX_SECONDS.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_TASK_FIX_SECONDS",
+      "component": "adapter",
+      "category": "limits",
+      "type": "float",
+      "default": "900",
+      "allowed": "60..14400",
+      "fail_safe": "Out of range or not a number falls back to 900 s with a warning; a correction round past it stops the task as time_limit with what it has (partial; the failed control stays failed).",
+      "impact": "AK16: the run time of one round of corrections after a failed control (the reviewer's call and the steps it recomputes, waits included), within ADAPTER_TASK_MAX_SECONDS.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_TASK_SQL_TIMEOUT",
       "component": "adapter",
       "category": "limits",

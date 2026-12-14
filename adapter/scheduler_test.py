@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 
+import gpu_gate
 import jobstore
 import scheduler
 
@@ -85,6 +86,25 @@ class HeavySchedulerTest(unittest.TestCase):
         release.set()
         queue.stop()
         self.assertEqual(["cancelled"], outcome)
+
+    def test_ak16_a_slot_wait_counts_in_the_time_budget(self):
+        release, started = threading.Event(), threading.Event()
+
+        def worker(job_id, **_kwargs):
+            started.set()
+            release.wait(5)
+
+        queue = scheduler.HeavyScheduler(worker)
+        self.addCleanup(queue.stop)
+        self.addCleanup(release.set)
+        queue.submit("j1", "u", "/d", ("j1",))
+        self.assertTrue(started.wait(1))
+        began = time.monotonic()
+        with self.assertRaises(gpu_gate.OutOfTime), gpu_gate.within(0.6):
+            with queue.slot("task", "u", "/d"):
+                pass  # pragma: no cover
+        self.assertLess(time.monotonic() - began, 3)
+        self.assertEqual(queue.job_ids(), (["j1"], []))
 
     def test_fifo_serializes_and_reports_positions(self):
         release = threading.Event()

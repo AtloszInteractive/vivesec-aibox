@@ -10,6 +10,8 @@ from session import session_key
 
 _TERMINAL = ("done", "error", "cancelled", "interrupted")
 _CACHE_MAX = 5000
+# the error of a job the adapter's own restart cut (box_power names the box's)
+ADAPTER_RESTART = "adapter_restart"
 
 
 class JobStore:
@@ -375,12 +377,13 @@ class JobStore:
 
     def _interrupt_error(self, job):
         """Why a job found unfinished at start is over: the box's own restart or
-        shutdown when the power channel says so, else the adapter's restart."""
+        shutdown when the power channel says so, else the adapter's restart (an update, a
+        new time zone, AK16: a code the UI words as "interrupted by a restart")."""
         try:
             cause = self.interrupt_cause(job) if self.interrupt_cause else None
         except Exception:  # noqa: BLE001 -- the reason is a nicety, never a blocker
             cause = None
-        return cause or "adapter restarted before the job completed"
+        return cause or ADAPTER_RESTART
 
     @staticmethod
     def is_task(job):

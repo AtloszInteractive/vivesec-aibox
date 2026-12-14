@@ -41,6 +41,11 @@ no gate (Ollama: 404) the thread stops at once.
 budget, their wait for the GPU included: background() gives up instead of
 waiting on, and _chat_call's time-out is what is left (time_left). bounded()
 wraps an ask with it and logs a call that did not fit.
+
+AK16 (test 21): abort_on(event) ties the model calls of this thread to a cancel
+event: background() and the heavy scheduler's slot() stop waiting (Aborted,
+QueueCancelled), and _chat_call closes the connection of a call under way, so a
+stopped task frees the GPU at once instead of after its running call.
 """
 import http.client
 import json
@@ -71,6 +76,10 @@ _work = threading.local()
 
 class OutOfTime(TimeoutError):
     """The time budget of within() ran out before the model call could start."""
+
+
+class Aborted(Exception):
+    """The abort_on() event was set while the model call waited for its turn."""
 
 
 def parse_exclusive(raw):
@@ -172,6 +181,32 @@ def time_left(timeout):
     if left < MIN_CALL_SECONDS:
         raise OutOfTime("no time left of the budget")
     return min(timeout, left) if timeout else left
+
+
+@contextmanager
+def abort_on(event):
+    """The model calls of this thread inside the block stop when `event` is set: a wait for
+    the GPU or the heavy slot ends, a call under way is cut (llm._chat_call)."""
+    previous = getattr(_work, "abort", None)
+    _work.abort = event if event is not None else previous
+    try:
+        yield
+    finally:
+        if previous is None:
+            if hasattr(_work, "abort"):
+                del _work.abort
+        else:
+            _work.abort = previous
+
+
+def abort_event():
+    """The abort_on() event of this thread, None without one."""
+    return getattr(_work, "abort", None)
+
+
+def aborted():
+    event = abort_event()
+    return event is not None and event.is_set()
 
 
 def bounded(ask, seconds, what):
@@ -345,7 +380,8 @@ class GpuGate:
     @contextmanager
     def background(self):
         """Wait for a background turn. Under within(): OutOfTime when the budget ends first
-        (instead of the forced start after max_wait)."""
+        (instead of the forced start after max_wait); under abort_on(): Aborted once its
+        event is set."""
         deadline = self.clock() + self.max_wait
         left = remaining()
         until = None if left is None else time.monotonic() + left
@@ -354,6 +390,8 @@ class GpuGate:
             self.waiting += 1
             try:
                 while True:
+                    if aborted():
+                        raise Aborted("the call was stopped while it waited for the GPU")
                     if self._free():
                         break
                     if until is not None and time.monotonic() >= until:

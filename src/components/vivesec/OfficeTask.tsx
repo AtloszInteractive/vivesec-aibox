@@ -957,10 +957,11 @@ export function officeOutcomeText(
   }
 }
 
-/** An interrupted job's state: the box's restart or shutdown when it says so
- *  (the adapter's `error` of the job), else the plain "Interrupted". */
+/** An interrupted job's state: the box's or the app's restart, or a shutdown, when the
+ *  adapter says so (the job's `error`), else the plain "Interrupted". */
 export function interruptedText(error: string | null | undefined, tm: Tm): string {
-  if (error === "box_restart") return tm("Interrupted by a restart");
+  if (error === "box_restart" || error === "adapter_restart")
+    return tm("Interrupted by a restart");
   if (error === "box_shutdown") return tm("Interrupted by a shutdown");
   return tm("Interrupted");
 }
@@ -987,6 +988,9 @@ export function estimateText(
 ): string | null {
   if (!estimate) return null;
   if (!estimate.known) {
+    if (estimate.reason === "finishing") return tm("Checking the result: no time estimate");
+    if (estimate.reason === "longer_than_usual")
+      return tm("Taking longer than usual: no time estimate");
     return estimate.reason === "after_second_step"
       ? tm("Estimate after the second step")
       : tm("Estimate after the first finished tasks");
