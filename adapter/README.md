@@ -3407,7 +3407,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   `control_name_variant`); a short name without a legal form beside a full one
   ("Adatpark" / "Adatpark Informatikai Kft.") is never merged: a note among the
   assumptions says they may be the same company. Two names that both write a legal form
-  ("Példa Kft." / "Példa Plusz Kft.") stay two companies;
+  ("Példa Kft." / "Példa Plusz Kft.") stay two companies. A name a document's text writes
+  with words around it ("a(z) Felhőtár Zrt. (adatfeldolgozó)", "SysAdmin Ltd., Berlin")
+  ends at its legal form, and a leading article is no word of it (53/1, AK2);
 - an output step whose source column is empty in some rows while the request asks for
   sources (X26: UC14's KOV-04..12 written as "no commitment" from one template) is
   asked once, naming those rows, to look each up in the documents; a row that stays
