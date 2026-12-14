@@ -506,6 +506,33 @@ class CompanyHttpTest(StandaloneHttpCase):
         self.assertIn("Büntetés-végrehajtás", cp.prompt_block(other.facts(), today=TODAY))
         self.assertEqual([e["action"] for e in self.store.tail_events()], ["company_state"])
 
+    def test_the_vat_rate_table_of_the_machine(self):
+        status, body = self.send("POST", "/api/v1/ui/admin/vat-rates", {})
+        self.assertEqual((status, body["revision"], body["table"]["rates"]), (200, 0, []))
+        self.assertIn({"country": "HU", "rate": 27, "category": "standard", "valid_from": None,
+                       "valid_to": None, "note": None}, body["suggestions"])
+        status, body = self.send("POST", "/api/v1/ui/admin/vat-rates/save",
+                                 {"base": 0, "table": {"rates": [{"country": "HU",
+                                                                  "rate": 270}]}})
+        self.assertEqual((status, body["error"], body["field"]),
+                         (400, "invalid_vat_rates", "rates[0].rate"))
+        status, body = self.send("POST", "/api/v1/ui/admin/vat-rates/save",
+                                 {"table": {"rates": []}})
+        self.assertEqual((status, body["error"]), (400, "invalid_profile"))
+        table = {"home": "HU", "rates": [{"country": "HU", "rate": 27},
+                                         {"country": "HU", "rate": 5, "category": "reduced"}]}
+        status, body = self.send("POST", "/api/v1/ui/admin/vat-rates/save",
+                                 {"base": 0, "table": table})
+        self.assertEqual((status, body["revision"], len(body["table"]["rates"]),
+                          body["table"]["updated_by"]), (200, 1, 2, "anna"))
+        status, body = self.send("POST", "/api/v1/ui/admin/vat-rates/save",
+                                 {"base": 0, "table": {"rates": []}})
+        self.assertEqual((status, body["error"]), (409, "profile_changed"))
+        self.assertTrue(self.service._vat_table().configured)
+        self.assertEqual([e["action"] for e in self.store.tail_events()], ["vat_rates_update"])
+        status, body = self.send("GET", "/api/v1/ui/admin/vat-rates", roles=("analyst",))
+        self.assertEqual((status, body.get("error")), (403, "forbidden"))
+
 
 class SharedProfileTest(unittest.TestCase):
     """R-K7: one profile for the instances of a machine (ADAPTER_COMPANY_DIR)."""
@@ -568,6 +595,26 @@ class SharedProfileTest(unittest.TestCase):
         with open(matrix._path(), "w") as handle:
             handle.write("{broken")
         self.assertIsNone(matrix.case_ref_required())
+
+    def test_the_vat_rates_are_one_table_for_the_machine(self):
+        matrix, office = self.instance("main"), self.instance("office")
+        self.assertEqual(matrix.vat_rates(), {})
+        table = {"home": "HU", "rates": [{"country": "HU", "rate": 27}]}
+        matrix.set_vat_rates(table, "anna", 0, now=1000)
+        stored = office.vat_rates()
+        self.assertEqual((stored["home"], stored["rates"][0]["rate"], stored["updated_by"]),
+                         ("HU", 27, "anna"))
+        # The same table again changes nothing; an old revision is a conflict.
+        self.assertEqual(office.set_vat_rates(table, "bela", 1)["revision"], 1)
+        with self.assertRaises(cp.ProfileConflict):
+            office.set_vat_rates({"rates": []}, "bela", 0)
+        with self.assertRaises(cp.vat.RatesInvalid):
+            office.set_vat_rates({"rates": [{"country": "HU", "rate": 270}]}, "bela", 1)
+        office.set_vat_rates({"rates": []}, "bela", 1)
+        self.assertEqual(matrix.vat_rates()["rates"], [])
+        self.assertEqual([(h["setting"], h["user"], len(h["before"]["rates"]),
+                           len(h["after"]["rates"])) for h in matrix.history()],
+                         [("vat_rates", "bela", 1, 0), ("vat_rates", "anna", 0, 1)])
 
     def test_concurrent_changes_lose_nothing(self):
         profiles = [self.instance("main"), self.instance("office")]

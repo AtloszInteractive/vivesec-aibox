@@ -704,6 +704,16 @@ TEXT = {
         "For hvert dokument er netto + moms = brutto ({n} af {of} dokumenter afviger)",
         "Bei jedem Dokument ist Netto + MwSt. = Brutto ({n} von {of} Dokumenten weichen "
         "ab)"),
+    # the administrator's VAT rates (vat.py, asked_amounts.py)
+    "control_vat_rates_listed": (
+        "Every document's VAT rate is in the administrator's VAT rate table ({n} of {of} "
+        "documents not)",
+        "Minden dokumentum ÁFA-kulcsa szerepel az admin kulcstáblájában ({of} dokumentumból "
+        "{n} nem)",
+        "Hvert dokuments momssats findes i administratorens momstabel ({n} af {of} "
+        "dokumenter ikke)",
+        "Der MwSt.-Satz jedes Dokuments steht in der Tabelle des Administrators ({n} von "
+        "{of} Dokumenten nicht)"),
     "control_amounts_minimum": (
         "{n} document(s) write an amount as a minimum (\u201cfrom\u201d): the totals add it "
         "at its minimum, so they are at least these (column \u201cOf it, at least\u201d)",

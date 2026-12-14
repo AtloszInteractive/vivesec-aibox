@@ -33,7 +33,14 @@ written on the documents are read here by the code instead:
 - AI1: an amount written as a minimum ("635 000 Ft -tól", "from 500 EUR", "ab 500 €")
   opens the document's total: its net, VAT and gross are added at their minimum
   (a second block of an offer: the product, then the installation "from"), and the row
-  says so (minimum: the gross, else the net, added at its minimum).
+  says so (minimum: the gross, else the net, added at its minimum);
+- the administrator's VAT rates (vat.py, one table per machine; none: all of this is
+  left out): the rates of a document's country (its VAT number, else the home country)
+  join the usual ones, its VAT rate (the one it writes, else its VAT of its net) is
+  checked against the table on its date (rate_check: listed, not listed, unchecked;
+  a flag, the amounts stay), and a document with only a net or only a gross gets the
+  other from the single standard rate of its country on its date, the last resort after
+  the other documents' common rate (gross_from / net_from / vat_from: admin_rate).
 
 The number, customer and date a document writes tell its duplicates (AF3): the
 same number, the same customer, date and amount, or the same text; AG1: the same net
@@ -58,11 +65,14 @@ import hashlib
 import re
 import unicodedata
 
+import vat as vat_table
+
 TABLE = "document_amounts"
 COLUMNS = ["document", "net", "vat", "gross", "currency", "check", "status", "quote"]
-# a row's further fields, after COLUMNS (AF3)
+# a row's further fields, after COLUMNS (AF3); the last four only with the
+# administrator's VAT rates (vat.py)
 EXTRA = ["number", "customer", "date", "gross_from", "number_key", "customer_key", "content",
-         "vat_from", "minimum", "words"]
+         "vat_from", "minimum", "words", "vat_rate", "rate_check", "fill_rate", "net_from"]
 READ, NO_AMOUNT, UNREADABLE = "read", "no_amount", "unreadable"
 CHECK_OK, CHECK_OFF = "ok", "mismatch"
 MIN_DOCUMENTS = 2           # a table only when this many documents write an amount
@@ -117,14 +127,18 @@ LABEL_CHARS = 60
 LOOSE_WORDS = 4
 _PERCENT = re.compile(r"\d{1,2}(?:[.,]\d{1,2})?\s*%")
 # The VAT rates an amount is matched against when the document writes none (AG1): HU 27,
-# 18, 5; DK 25; DE 19, 7. A VAT computed item by item is off its rate by a rounding.
-STANDARD_RATES = (27.0, 25.0, 19.0, 18.0, 7.0, 5.0)
+# 18, 5; DK 25; DE 19, 7; with the administrator's rates of the document's country
+# (vat.py). A VAT computed item by item is off its rate by a rounding.
+STANDARD_RATES = vat_table.USUAL_RATES
 VAT_SLACK = 0.005
 MIN_SAME_AMOUNT = 1000
 GROSS_DOCUMENT, GROSS_NET_VAT, GROSS_RATE = "document_gross", "net_vat", "vat_rate"
 # AG1: an amount the document writes that is its net + VAT (or net × a VAT rate), where
 # no label could be paired with it; net × the VAT rate every other document agrees on
 GROSS_MATCHED, GROSS_COMMON = "document_amount", "common_rate"
+# the single standard rate the administrator set for the document's country and date
+# (vat.py): the gross of a net, the net of a gross, and their VAT
+FROM_ADMIN = "admin_rate"
 # AI1: the VAT the document writes, or its gross − net
 VAT_DOCUMENT, VAT_DERIVED = "document_vat", "gross_minus_net"
 SAME_NUMBER, SAME_CUSTOMER, SAME_CONTENT = ("same_number", "same_customer_date_amount",
@@ -292,12 +306,12 @@ def _value_of(kind, line):
     return line
 
 
-def _scan(text):
+def _scan(text, usual=STANDARD_RATES):
     """The labelled amounts and fields of a text: {"picked": {kind: (rank, position,
     value, quote)}, "minimum": the same of the amounts written as a minimum (AI1),
     "currency", "fields": {field: value}, "rates": VAT rates written,
     "amounts": [(every amount written, its line)], "lines", "labelled": does the text
-    name a net, VAT or gross amount at all}."""
+    name a net, VAT or gross amount at all}. `usual`: the rates to match against."""
     lines = [line.strip() for line in str(text or "").splitlines()]
     lines = [line for line in lines if line]
     folded_lines = [_fold(line) for line in lines]
@@ -305,7 +319,7 @@ def _scan(text):
     minimum = {}
     rates = {_rate(match.group("a") or match.group("b"))
              for match in _RATE.finditer("\n".join(folded_lines))} - {None}
-    known = rates | set(STANDARD_RATES)
+    known = rates | set(usual)
 
     def offer(kind, rank, position, value, quote, segment, at_least=False):
         money = _CURRENCY.search(segment)
@@ -684,15 +698,16 @@ def read(text):
     return _read(text)[0]
 
 
-def _read(text):
-    """(read()'s row or None, the document's fields)."""
-    scan = _scan(text)
+def _read(text, usual=STANDARD_RATES):
+    """(read()'s row or None, the document's fields); `usual`: the rates an amount is
+    matched against when the document writes none."""
+    scan = _scan(text, usual)
     picked, fields, rates, amounts = scan["picked"], scan["fields"], scan["rates"], \
         scan["amounts"]
     if not picked and not scan["labelled"]:
         return None, fields
     # an unlabelled amount matches the rate the document writes, else a usual one
-    rated = sorted(rates) or list(STANDARD_RATES)
+    rated = sorted(rates) or list(usual)
     net, vat, gross = (picked[kind][2] if kind in picked else None
                        for kind in ("net", "vat", "gross"))
     gross_from = GROSS_DOCUMENT if gross is not None else None
@@ -732,12 +747,13 @@ def _read(text):
         if found and (vat is None or abs(found[1] - vat) <= TOLERANCE):
             net, vat, gross, matched_at = found
             gross_from = GROSS_MATCHED
-    at_least = _completed({kind: value[2] for kind, value in scan["minimum"].items()}, rates)
+    at_least = _completed({kind: value[2] for kind, value in scan["minimum"].items()}, rates,
+                          usual)
     if net is None and gross is None and not at_least:
         return None, fields
     vat_from = VAT_DOCUMENT if vat is not None else None
     if vat is None and gross_from is not None and None not in (net, gross) and \
-            _vat_fits(net, gross - net, rates):
+            _vat_fits(net, gross - net, rates, usual):
         vat, vat_from = _round(gross - net), VAT_DERIVED
     check, added = None, None
     if gross_from in (GROSS_DOCUMENT, GROSS_MATCHED) and None not in (net, gross):
@@ -770,11 +786,11 @@ def _read(text):
                  scan["minimum"].get("vat"))[3]
     row = {"net": net, "vat": vat, "gross": gross, "currency": scan["currency"],
            "check": check, "quote": quote[:QUOTE_CHARS], "gross_from": gross_from,
-           "vat_from": vat_from, "minimum": added}
+           "vat_from": vat_from, "minimum": added, "rates": sorted(rates)}
     return row, fields
 
 
-def _vat_fits(net, vat, written):
+def _vat_fits(net, vat, written, usual=STANDARD_RATES):
     """AI1: is `vat` (a gross − net) the VAT of `net`: the net × a rate the document
     writes, else × a usual one; between the rates it writes when it writes several; 0
     when it writes no rate (a document exempt of VAT); a credit note's too."""
@@ -784,7 +800,7 @@ def _vat_fits(net, vat, written):
         return False
     if vat == 0:
         return not written
-    if _vat_like(net, vat, sorted(written) or STANDARD_RATES):
+    if _vat_like(net, vat, sorted(written) or usual):
         return True
     if len(written) > 1:
         share = vat * 100.0 / net
@@ -792,7 +808,7 @@ def _vat_fits(net, vat, written):
     return False
 
 
-def _completed(found, rates):
+def _completed(found, rates, usual=STANDARD_RATES):
     """(net, VAT, gross) of the amounts a document writes as a minimum {kind: value}, the
     one it does not write computed from the two it does; None without a net or a gross;
     False when they disagree (net + VAT is not the gross, or the VAT is none of the net)."""
@@ -801,15 +817,15 @@ def _completed(found, rates):
         if abs(net + vat - gross) > TOLERANCE:
             return False
     elif None not in (net, vat):
-        if not _vat_fits(net, vat, rates):
+        if not _vat_fits(net, vat, rates, usual):
             return False
         gross = _round(net + vat)
     elif None not in (vat, gross):
-        if not _vat_fits(gross - vat, vat, rates):
+        if not _vat_fits(gross - vat, vat, rates, usual):
             return False
         net = _round(gross - vat)
     elif None not in (net, gross):
-        if not _vat_fits(net, gross - net, rates):
+        if not _vat_fits(net, gross - net, rates, usual):
             return False
         vat = _round(gross - net)
     if net is None and gross is None:
@@ -826,10 +842,16 @@ def _is_table_file(path):
     return str(path or "").lower().endswith(TABLE_FORMATS)
 
 
-def collect(files):
+def collect(files, rates=None):
     """The rows of `files` [(path, text, reason)]: `reason` is why a file has no text
     (None when it has some). Spreadsheets are left out. {"rows", "documents", "amounts"}:
-    rows in COLUMNS + EXTRA order."""
+    rows in COLUMNS + EXTRA order.
+
+    `rates`: the administrator's VAT rates (a vat.RateTable). With a table, the rates of a
+    document's country join the usual ones, its VAT rate is checked against the table on
+    its date (rate_check) and the single standard rate it could be filled from is kept
+    (fill_rate, used by tables()); without one, the documents alone."""
+    table = rates if rates is not None and rates.configured else None
     rows, documents, amounts = [], 0, 0
     for path, text, reason in files:
         if _is_table_file(path):
@@ -839,11 +861,16 @@ def collect(files):
             rows.append([path, None, None, None, None, None, UNREADABLE,
                          str(reason or "")[:QUOTE_CHARS] or None] + [None] * len(EXTRA))
             continue
-        found, fields = _read(text)
+        countries = table.countries(text) if table else []
+        usual = STANDARD_RATES
+        if countries:
+            usual = tuple(sorted(set(STANDARD_RATES) | table.rates_of(countries),
+                                 reverse=True))
+        found, fields = _read(text, usual)
         ident = identify(fields, text)
         extra = [ident["number"], ident["customer"], ident["date"], None,
                  ident["number_key"], ident["customer_key"], ident["content"], None, None,
-                 ident["words"]]
+                 ident["words"], None, None, None, None]
         if found is None or (found["gross"] is None and found["net"] is None):
             rows.append([path, None, None, None, None, None, NO_AMOUNT, None] + extra)
             continue
@@ -851,9 +878,33 @@ def collect(files):
         extra[3] = found["gross_from"]
         extra[EXTRA.index("vat_from")] = found["vat_from"]
         extra[EXTRA.index("minimum")] = found["minimum"]
+        if table:
+            _rated(extra, found, table, countries, ident["date"])
         rows.append([path, found["net"], found["vat"], found["gross"], found["currency"],
                      found["check"], READ, found["quote"]] + extra)
     return {"rows": rows, "documents": documents, "amounts": amounts}
+
+
+def _rated(extra, found, table, countries, day):
+    """The administrator's VAT rates on a document's row (`extra`, in place): the rate it
+    writes (else its VAT of its net) and whether the table lists it for its country on its
+    date (else today); the single standard rate a missing net or gross may be filled from."""
+    day = day or vat_table.today()
+    written = found["rates"]
+    net, vat = found["net"], found["vat"]
+    if found["vat_from"] not in (VAT_DOCUMENT, VAT_DERIVED):
+        vat = None
+    if written:
+        shown = ", ".join("%g" % rate for rate in written)
+    elif None not in (net, vat) and net:
+        shown = "%g" % round(vat * 100.0 / net, 1)
+    else:
+        shown = None
+    extra[EXTRA.index("vat_rate")] = shown
+    extra[EXTRA.index("rate_check")] = table.check(countries, day, written=written, net=net,
+                                                   vat=vat)
+    if (found["net"] is None) != (found["gross"] is None) and not written:
+        extra[EXTRA.index("fill_rate")] = table.fill_rate(countries, day)
 
 
 def _at(name):
@@ -1137,6 +1188,26 @@ LABELS = {
                    "nettó × a többi dokumentum közös ÁFA-kulcsa",
                    "netto × de øvrige dokumenters momssats",
                    "Netto × gemeinsamer MwSt.-Satz der übrigen Dokumente"),
+    FROM_ADMIN: ("the administrator's VAT rate for the country and date",
+                 "az admin által beállított ÁFA-kulcs (ország és dátum szerint)",
+                 "administratorens momssats for land og dato",
+                 "vom Administrator festgelegter MwSt.-Satz für Land und Datum"),
+    "net_from": ("Net from", "Nettó forrása", "Netto fra", "Netto aus"),
+    "net_computed": ("Net computed", "Számolt nettó", "Beregnet netto", "Berechnetes Netto"),
+    "vat_rate": ("VAT rate (%)", "ÁFA-kulcs (%)", "Momssats (%)", "MwSt.-Satz (%)"),
+    "rate_check": ("VAT rate in the administrator's table",
+                   "ÁFA-kulcs az admin kulcstáblájában",
+                   "Momssats i administratorens tabel",
+                   "MwSt.-Satz in der Tabelle des Administrators"),
+    "rates_off": ("VAT rate not in the table", "Táblában nem szereplő ÁFA-kulcs",
+                  "Momssats ikke i tabellen", "MwSt.-Satz nicht in der Tabelle"),
+    "rate_" + vat_table.RATE_OK: ("listed", "szerepel", "findes", "enthalten"),
+    "rate_" + vat_table.RATE_OFF: ("not listed", "nem szerepel", "findes ikke",
+                                   "nicht enthalten"),
+    "rate_" + vat_table.RATE_UNCHECKED: ("not checked (country or rate unknown)",
+                                         "nem ellenőrzött (ismeretlen ország vagy kulcs)",
+                                         "ikke kontrolleret (ukendt land eller sats)",
+                                         "nicht geprüft (Land oder Satz unbekannt)"),
     SAME_NUMBER: ("same number", "azonos szám", "samme nummer", "gleiche Nummer"),
     SAME_CUSTOMER: ("same customer, date and amount", "azonos ügyfél, dátum és összeg",
                     "samme kunde, dato og beløb", "gleicher Kunde, Datum und Betrag"),
@@ -1226,6 +1297,29 @@ def _with_common_rate(rows):
     return out
 
 
+def _with_admin_rate(rows):
+    """The rows, a document with only a net (or only a gross) given the other from the
+    single standard rate the administrator set for its country and date (fill_rate, the
+    last resort after the documents' common rate; its source says so); the rows
+    themselves are not changed."""
+    out = []
+    for row in rows:
+        rate = _field_of(row, "fill_rate")
+        if row[6] == READ and rate and (row[1] is None) != (row[3] is None):
+            row = list(row) + [None] * (len(COLUMNS) + len(EXTRA) - len(row))
+            if row[3] is None:
+                row[3] = _round(row[1] * (1 + rate / 100.0))
+                row[_at("gross_from")] = FROM_ADMIN
+            else:
+                row[1] = _round(row[3] / (1 + rate / 100.0))
+                row[_at("net_from")] = FROM_ADMIN
+            if row[2] is None:
+                row[2] = _round(row[3] - row[1])
+                row[_at("vat_from")] = FROM_ADMIN
+        out.append(row)
+    return out
+
+
 def compared(rows):
     """Could the documents be compared for their duplicates: told apart by a number or a
     customer and a date (identified), or by their amounts (AG1)?"""
@@ -1255,7 +1349,10 @@ def tables(rows, lang, duplicates_asked=False):
                     "not_processed", "net_total", "vat_total", "gross_total", "checks_off",
                     "gross_computed", "open_totals", "duplicates", "net_unique",
                     "gross_unique"]
-    rows = _with_common_rate(rows)
+    rows = _with_admin_rate(_with_common_rate(rows))
+    # the administrator's VAT rates (vat.py): their columns only where a rate was checked
+    rated = any(_field_of(row, "rate_check") for row in rows)
+    net_filled = any(_field_of(row, "net_from") for row in rows)
     groups = duplicates(rows)
     copies = {i for group in groups for i, basis in group if basis != FIRST}
     checked = compared(rows) or bool(groups)
@@ -1294,9 +1391,19 @@ def tables(rows, lang, duplicates_asked=False):
                         repeated if checked else None,
                         total(1, unique) if checked else None,
                         total(3, unique) if checked else None])
+        if net_filled:
+            summary[-1].append(sum(1 for i in group if _field_of(rows[i], "net_from")))
+        if rated:
+            summary[-1].append(sum(1 for i in group if _field_of(rows[i], "rate_check")
+                                   == vat_table.RATE_OFF))
+    if net_filled:
+        summary_keys.append("net_computed")
+    if rated:
+        summary_keys.append("rates_off")
     if not summary:
         summary.append([None, len(rows), 0, counts[NO_AMOUNT], counts[UNREADABLE],
-                        None, None, None, 0, 0, 0, None, None, None])
+                        None, None, None, 0, 0, 0, None, None, None] +
+                       [0] * (len(summary_keys) - 14))
     out = [_table(label("summary", lang), summary_keys,
                   [label("files" if key == "documents" else key, lang)
                    for key in summary_keys], summary,
@@ -1311,6 +1418,18 @@ def tables(rows, lang, duplicates_asked=False):
                row[4], worded(row[5]) if row[5] else None, _field_of(row, "minimum"),
                worded(row[6]), row[7]]
               for row in rows]
+    if net_filled:
+        detail_keys.insert(7, "net_from")
+        for line, row in zip(detail, rows):
+            line.insert(7, worded(_field_of(row, "net_from")) if _field_of(row, "net_from")
+                        else None)
+    if rated:
+        at = detail_keys.index("check") + 1
+        detail_keys[at:at] = ["vat_rate", "rate_check"]
+        for line, row in zip(detail, rows):
+            line[at:at] = [_field_of(row, "vat_rate"),
+                           worded("rate_" + _field_of(row, "rate_check"))
+                           if _field_of(row, "rate_check") else None]
     out.append(_table(label("documents", lang), detail_keys,
                       [label(key, lang) for key in detail_keys], detail, TABLE))
     if groups or duplicates_asked:

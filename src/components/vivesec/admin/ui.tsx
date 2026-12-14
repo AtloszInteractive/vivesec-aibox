@@ -69,6 +69,7 @@ const ERROR_TEXT: Record<string, string> = {
     "The days were not saved: a date is not a date of its year, or it is both a rest day and a working day.",
   workcalendar_not_configured: "The work calendar is not set up on this box.",
   workcalendar_unwritable: "The work calendar could not be saved. Try again.",
+  invalid_vat_rates: "The VAT rate table was not saved: an entry is not valid.",
   login_required: "Your session has ended. Sign in again.",
   user_exists: "A user with this name already exists.",
   user_not_found: "The user no longer exists. Reload the list.",
