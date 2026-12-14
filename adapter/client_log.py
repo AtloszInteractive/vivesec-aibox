@@ -4,7 +4,9 @@ The ViVeSec tile reaches the UI through the frame socket of the ViVeSec page;
 when that channel drops, nothing of it shows on the box. The UI keeps the
 drop in session storage and, after the reload, posts it to
 POST /api/v1/ui/client-log; the adapter writes one bounded line of it to its
-log (stderr). Nothing is stored and nothing is answered but ok.
+log (stderr). A single call that got no answer while the channel works (event
+`failed`, AK26) is posted at once. Nothing is stored and nothing is answered
+but ok.
 
 Everything the browser sends is cut to a few short fields: it is the user's
 browser speaking, never trusted beyond being logged.

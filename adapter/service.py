@@ -1953,6 +1953,9 @@ _INLINE_TYPES = {
 # proxies/tunnels do not time out; finished-but-unpolled jobs are reaped.
 LONGPOLL_SECONDS = float(os.environ.get("ADAPTER_LONGPOLL_SECONDS", "25") or 25)
 LONGPOLL_MAX = float(os.environ.get("ADAPTER_LONGPOLL_MAX", "55") or 55)
+# An answer that took this long is marked in the request log (a long poll's wait
+# is not): the ViVeSecBox frame socket may give up on a slow one (AK26).
+SLOW_REQUEST_S = 5.0
 JOBS = jobstore.JobStore.from_env(interrupt_cause=POWER.interrupt_cause)
 JOB_QUEUE_MAX = int(os.environ.get("ADAPTER_JOB_QUEUE_MAX", "5") or 5)
 # Heavy jobs (and office tasks, in their own queue) running at once; each model call
@@ -7353,6 +7356,22 @@ class Handler(BaseHTTPRequestHandler):
         # The peer address distinguishes the local UI from the ViVeSecBox, which
         # is the only way to tell a failed pairing from a quiet one.
         sys.stderr.write("[adapter] %s %s\n" % (self.client_address[0], fmt % args))
+
+    def parse_request(self):
+        self._began = time.monotonic()
+        return super().parse_request()
+
+    def log_request(self, code="-", size="-"):
+        # A slow answer is marked (AK26): the ViVeSecBox frame socket may give up
+        # on it, and the page then only sees that the call got no answer.
+        began = getattr(self, "_began", None)
+        elapsed = time.monotonic() - began if began is not None else 0.0
+        code = getattr(code, "value", code)
+        long_poll = getattr(self, "path", "").partition("?")[0].rstrip("/").endswith("/poll")
+        if elapsed >= SLOW_REQUEST_S and not long_poll:
+            self.log_message('"%s" %s %s slow=%.1fs', self.requestline, code, size, elapsed)
+        else:
+            self.log_message('"%s" %s %s', self.requestline, code, size)
 
     # -- channel and identity (E02) --------------------------------------------
     def _peer_is_loopback(self):
@@ -13577,12 +13596,13 @@ class Handler(BaseHTTPRequestHandler):
         caller = self._admin_caller()
         if caller is None:
             return
+        roots = self._admin_reindex_drives(caller)
+        counts = MIRROR.count_files_under(roots)
         drives = []
-        for root in self._admin_reindex_drives(caller):
+        for root in roots:
             drives.append({"drive": root, "name": root.rsplit("/", 1)[-1],
                            "kind": "store" if _store_holds(root) else "box",
-                           "files": sum(1 for p in MIRROR.paths_under(root)
-                                        if (MIRROR.get(p) or {}).get("file")),
+                           "files": counts.get(corpus.norm(root), 0),
                            "run": REINDEX.get(root)})
         self._send(200, {"ok": True, "drives": drives,
                          "channel": WSFS.connected() if TWO_CHANNEL else None})

@@ -95,6 +95,20 @@ class MetaMirror:
         with self._lock:
             return [p for p in self._docs if under(p, base)]
 
+    def count_files_under(self, roots):
+        """{root: number of files at or under it} in one pass under one lock, so
+        a listing of many drives does not queue for the lock once per file
+        behind a sync that persists the mirror on every write (AK26)."""
+        bases = {norm(r): 0 for r in roots}
+        with self._lock:
+            for p, meta in self._docs.items():
+                if not meta.get("file"):
+                    continue
+                for base in bases:
+                    if p == base or p.startswith(base + "/"):
+                        bases[base] += 1
+        return bases
+
     def files(self):
         """Every synced file's {path, file, mtime, size} (graph catch-up)."""
         with self._lock:
