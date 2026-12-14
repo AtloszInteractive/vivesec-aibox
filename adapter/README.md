@@ -508,7 +508,10 @@ and `GET /api/v1/ui/scope` returns it as `search` (`null`: none), the stored
 drives the caller is no longer granted left out. It is a preference, never a
 grant: the app still sends the drives as a narrowing of every request, which
 the box checks as before. An older browser copy (`localStorage`) moves to the
-box once.
+box once. The analyst app (Matrix) has no Search in choice: its chat sends no
+narrowing, so it searches every room the caller is granted, as Explore does,
+and an opened conversation keeps the drives it was started with (AK8; before,
+the default "active drive" meant the first room only, e.g. `common`).
 
 The box probe (`drive_probe.py`, `ADAPTER_SCOPE_BOX_PROBE`, on by default in
 `vivesecbox` integration) is the fallback for a tile request without

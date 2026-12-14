@@ -1595,6 +1595,11 @@ function ViveSecAppInner() {
   /** The drives a request narrows to; [] = every drive the box grants (one
    *  drive only, or "all" chosen). */
   const selectedDrives = useMemo(() => {
+    // AK8: the analyst app (Matrix) offers no "Search in" choice and its active
+    // room is only the first one granted, so a chat searches every room the box
+    // grants, like Explore; an opened conversation keeps the drives it was
+    // started with (the box continues it only under them).
+    if (appMode === "analyst") return conversationId !== null ? conversationDrives : [];
     if (scopeFor !== drive) return activeRoot ? [activeRoot] : [];
     if (scopeDrives.length <= 1 || scopeChoice.mode === "all") return [];
     if (scopeChoice.mode === "pick") {
@@ -1603,7 +1608,16 @@ function ViveSecAppInner() {
       if (kept.length) return kept;
     }
     return activeRoot ? [activeRoot] : [];
-  }, [scopeFor, drive, scopeDrives, scopeChoice, activeRoot]);
+  }, [
+    appMode,
+    conversationId,
+    conversationDrives,
+    scopeFor,
+    drive,
+    scopeDrives,
+    scopeChoice,
+    activeRoot,
+  ]);
   // E33: asked again for another drive, scope or language (the box counts the
   // data behind each question in that scope); a failure keeps the neutral list.
   const starterScope = selectedDrives.join("\n");
