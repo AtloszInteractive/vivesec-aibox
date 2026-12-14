@@ -570,7 +570,9 @@ def norm_value(value):
             "%02d:%02d-%02d:%02d" % (a // 60, a % 60, b // 60, b % 60) for a, b in read)
     if kind == "date":
         return ", ".join(day.isoformat() for day in read)
-    return "%.12g" % read
+    # 53/1 (AK3): a number stays a number, so that norm_value(x) > 0.05 and abs() compare
+    # figures (a text is greater than any number in SQLite)
+    return int(read) if float(read).is_integer() and abs(read) < 2 ** 53 else float(read)
 
 
 def same_value(a, b):
@@ -578,6 +580,90 @@ def same_value(a, b):
     if a is None or b is None:
         return None
     return 1 if norm_value(a) == norm_value(b) else 0
+
+
+# 53/1 (AK3): the analyst reads "±0,05 mm" with CAST(REPLACE(x, ' mm', '') AS REAL),
+# which SQLite reads as 0 (its decimal comma), and every point is out of tolerance. A
+# query's CAST to a number runs as checked_cast(): the same value as SQLite's, but a text
+# whose figure it reads otherwise is remembered, and the step is asked once to read it with
+# norm_value() (office_agent UNREAD_NUMBERS_AGAIN).
+_UNREAD_NUMBERS = threading.local()
+_NUMERIC_TYPES = {"real", "integer", "int", "numeric", "float", "double", "decimal"}
+_CAST_OPEN = re.compile(r"\bcast\s*\(", re.IGNORECASE)
+_CAST_TYPE = re.compile(r"\s+as\s+([a-z]+)\s*$", re.IGNORECASE)
+
+
+def _closing(sql, start):
+    """The index of the parenthesis closing the one before `start`, skipping string
+    literals and quoted names; None."""
+    depth, i = 1, start
+    while i < len(sql):
+        ch = sql[i]
+        if ch in "'\"`":
+            end = sql.find(ch, i + 1)
+            while end != -1 and sql[end + 1:end + 2] == ch:
+                end = sql.find(ch, end + 2)
+            if end == -1:
+                return None
+            i = end + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def checked_casts(sql):
+    """The query with its CAST(x AS <number type>) run as checked_cast(x, '<type>')."""
+    out, i = [], 0
+    while True:
+        match = _CAST_OPEN.search(sql, i)
+        if not match:
+            out.append(sql[i:])
+            return "".join(out)
+        # a CAST inside a string literal is text: count the quotes before it
+        if sql[:match.start()].count("'") % 2:
+            out.append(sql[i:match.end()])
+            i = match.end()
+            continue
+        end = _closing(sql, match.end())
+        if end is None:
+            out.append(sql[i:])
+            return "".join(out)
+        inner = sql[match.end():end]
+        kind = _CAST_TYPE.search(inner)
+        if not kind or kind.group(1).lower() not in _NUMERIC_TYPES:
+            out.append(sql[i:match.end()])
+            i = match.end()
+            continue
+        expression = checked_casts(inner[:kind.start()])
+        out.append(sql[i:match.start()])
+        out.append("checked_cast((%s), '%s')" % (expression, kind.group(1).lower()))
+        i = end + 1
+
+
+def checked_cast(value, kind):
+    """SQLite's CAST(value AS kind); a text whose figure norm_value reads otherwise is
+    remembered for the running query (unread_numbers)."""
+    kind = str(kind or "").lower()
+    if kind not in _NUMERIC_TYPES:
+        return None
+    result = _aux().execute("SELECT CAST(? AS %s)" % kind, (value,)).fetchone()[0]
+    found = getattr(_UNREAD_NUMBERS, "found", None)
+    if found is None or not isinstance(value, str) or len(found) >= MAX_UNREAD:
+        return result
+    import value_compare  # noqa: PLC0415 -- it reads tablestore's helpers in turn
+    read = value_compare.normalized(value)
+    if not read or read[0] != "number":
+        return result
+    figure = float(int(read[1])) if kind in ("integer", "int") else read[1]
+    if result is None or abs(float(result) - figure) > 1e-9 * max(1.0, abs(figure)):
+        found.add(value.strip())
+    return result
 
 
 FUNCTIONS = {
@@ -594,6 +680,7 @@ FUNCTIONS = {
     "in_period": [(2, in_period)],
     "norm_value": [(1, norm_value)],
     "same_value": [(2, same_value)],
+    "checked_cast": [(2, checked_cast)],
 }
 
 FUNCTION_HELP = (
@@ -607,6 +694,9 @@ FUNCTION_HELP = (
     "same_value(a, b) is 1 when two values are the same once written in one form (time "
     "ranges '8–12' = '8:00-12:00' = '08.00–12.00 óra', '-' = 'closed', dates, numbers), "
     "norm_value(x) gives that form: compare values of two sources with them, never as text. "
+    "A figure written as text with a decimal comma, a sign, a currency or a unit ('±0,05 mm', "
+    "'+0,04 mm', '18.000 Ft', 'USD 19') is read as a number with norm_value(x); never CAST it "
+    "or strip it with replace(). "
     "Dates are ISO text (YYYY-MM-DD). to_date(text) reads a date written as text in any "
     "common form (2027-03-10, 2027.03.10., 10/03/2027, 10.03.2027, '2027. március 10.', "
     "'10 March 2027') as YYYY-MM-DD, NULL when it is none; days_between, add_days and "
@@ -894,12 +984,13 @@ class TableStore:
             raise TableError("query too long: %d characters (limit %d)" % (len(sql), MAX_SQL_LENGTH))
         if _leading_keyword(sql) not in ("select", "with", "values"):
             raise TableError("only one SELECT (or WITH ... SELECT) statement is allowed")
-        sql = iso_weeks(sql)
+        sql = checked_casts(iso_weeks(sql))
         self._reads = set()
         self._deadline = time.monotonic() + self.sql_timeout
         self._con.set_authorizer(self._authorize)
         self._con.set_progress_handler(self._progress, 1000)
         _UNREAD.found = set()
+        _UNREAD_NUMBERS.found = set()
         try:
             cursor = self._con.execute(sql)
             columns = [column[0] for column in cursor.description or ()]
@@ -923,6 +1014,7 @@ class TableStore:
             self._deadline = None
             reads, self._reads = self._reads, None
             unread, _UNREAD.found = _UNREAD.found, None
+            numbers, _UNREAD_NUMBERS.found = _UNREAD_NUMBERS.found, None
         sources = [table for table in self._order if table in reads]
         entry["sources"] = sources
         if not columns:
@@ -970,6 +1062,8 @@ class TableStore:
             # by hand, or passed as it is written to a function that found no date):
             # its rows drop out of a date filter without a word
             found["unread_dates"] = entry["unread_dates"] = sorted(unread)
+        if numbers:
+            found["unread_numbers"] = entry["unread_numbers"] = sorted(numbers)
         return found
 
     def drop(self, name):

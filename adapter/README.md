@@ -3486,11 +3486,19 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   row's line (the document naming a text cell of the row, its line naming another:
   "Csütörtök: 13:00 - 17:00"; `control_compare_source`). The table engine gives the
   queries `same_value(a, b)` and `norm_value(x)` (`tablestore.py`, the same reading),
-  named in every SQL prompt and in the reviewer's hint;
+  named in every SQL prompt and in the reviewer's hint. `norm_value` gives a figure as a
+  number (53/1, AK3: a text is greater than any number in SQLite, so `norm_value(x) >
+  0.05` held for every row), and reads it with its currency or unit before or after it,
+  a sign or ± and a thousands separator ("USD 19", "$19", "18.000,- Ft", "+0,04 mm",
+  "±0,05 mm", "12 000 Ft/fm"). A query's `CAST(x AS REAL|INTEGER|NUMERIC...)` runs as
+  `checked_cast` (SQLite's value); a text whose figure it reads otherwise ("0,05" as 0,
+  "18.000 Ft" as 18) is the step's `unread_numbers`, and the analyst is asked once to read
+  it with `norm_value` (`UNREAD_NUMBERS_AGAIN`; the same query back keeps it);
   one of at least three rows that differs in every row while the code cannot compare
   its values (no list of exceptions) fails as suspicious
   (`control_compare_all_differ`); a cell holding its own column's header or a
   document's heading line ("Consulting hours:") fails (`control_header_cells`);
+
 - `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
   correct, convert, replace ... in the four languages) and the column its message
   names holds no value it did not hold in the result it refines (rows dropped or
