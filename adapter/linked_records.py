@@ -201,14 +201,19 @@ def _rows(chunk):
 
 
 def _context(path, head, row, tied, sources, chunk):
-    tie = ", ".join("%s (%s)" % (key, how) if how != key else key for key, how in tied)
+    tie = "; ".join(
+        ("%s is inside the range %s the row writes" % (key, how)) if how != key
+        else ("the row writes %s" % key) for key, how in tied)
+    ranges = [how for key, how in tied if how != key]
     text = ["LINKED RECORD: a row of %s, found by the box (not by a search) because it writes "
-            "codes the documents of this question write (%s): %s. It is a record about the "
-            "same case (for example a corrective action, an open issue, a recall or a "
-            "contract). Where it bears on the question, name it in the answer with what it "
-            "says (its identifier, status, owner, due date) and cite it; do not mix its "
-            "figures with another row's." % (_name(path), ", ".join(_name(s) for s in sources),
-                                              tie),
+            "codes the documents of this question write (%s). Why it belongs to this case: "
+            "%s. It is a record about the same case (for example a corrective action, an "
+            "open issue, a recall or a contract). Where it bears on the question, name it "
+            "in the answer with its key fields as the row writes them (identifier, the "
+            "%sowner, due date, status), say why it is tied to the case, and cite it; do "
+            "not mix its figures with another row's."
+            % (_name(path), ", ".join(_name(s) for s in sources), tie,
+               "range %s, " % ", ".join(ranges) if ranges else ""),
             "File: %s" % _name(path)]
     text.extend(head)
     text.append("Row: %s" % row)
