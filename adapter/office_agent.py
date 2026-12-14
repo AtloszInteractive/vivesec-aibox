@@ -62,8 +62,12 @@ request's language), otherwise, or when the caller answered and the binding
 still lacks it, it is an input no source holds.
 
 The task is bounded by the number of model calls and its run time, and can be
-cancelled between calls; when a bound is reached the steps done so far are
-kept and the result is partial.
+cancelled; when a bound is reached the steps done so far are kept and the result
+is partial. AK16: the run time counts the waits for the heavy slot and the GPU
+(gpu_gate.within), one step and one round of corrections have bounds of their own
+inside it (Limits.step_seconds, fix_seconds; a stop as time_limit naming the bound),
+the work between model calls stops at checkpoints, and a cancel cuts the model call
+under way (gpu_gate.abort_on), not only the next one.
 
 Inputs and controls (the A6 checks, brought forward). The plan names, before
 its steps, the input every figure is computed from and where it is
@@ -139,6 +143,7 @@ replies. A call may also get `sampling` (a retry of a looping reply) and `think`
 
 Stdlib only.
 """
+import contextlib
 import datetime
 import difflib
 import json
@@ -182,6 +187,12 @@ from tablestore import to_date as tablestore_date
 
 DEFAULT_MAX_MODEL_CALLS = 40
 DEFAULT_MAX_SECONDS = 1800.0
+# AK16 (test 21: a task stood 53 minutes in "Correcting a step"): the time of one step
+# (its queries and their corrections) and of one round of corrections (the reviewer's
+# call and the steps it recomputes), the waits for the model included; past it the task
+# stops as time_limit with what it has (partial). The task's own limit stays the outer one.
+DEFAULT_STEP_SECONDS = 900.0
+DEFAULT_FIX_SECONDS = 900.0
 DEFAULT_MAX_STEPS = 14
 DEFAULT_SQL_ATTEMPTS = 4        # the first query and three corrections
 PLAN_ATTEMPTS = 2
@@ -795,11 +806,15 @@ class _TooLong(_Stop):
 
 class Limits:
     def __init__(self, max_model_calls=DEFAULT_MAX_MODEL_CALLS, max_seconds=DEFAULT_MAX_SECONDS,
-                 max_steps=DEFAULT_MAX_STEPS, sql_attempts=DEFAULT_SQL_ATTEMPTS):
+                 max_steps=DEFAULT_MAX_STEPS, sql_attempts=DEFAULT_SQL_ATTEMPTS,
+                 step_seconds=DEFAULT_STEP_SECONDS, fix_seconds=DEFAULT_FIX_SECONDS):
         self.max_model_calls = max(2, int(max_model_calls))
         self.max_seconds = max(1.0, float(max_seconds))
         self.max_steps = max(1, int(max_steps))
         self.sql_attempts = max(1, int(sql_attempts))
+        # AK16: one step's computation, and one round of corrections after a failed control
+        self.step_seconds = max(1.0, float(step_seconds))
+        self.fix_seconds = max(1.0, float(fix_seconds))
 
 
 class LlmModel:
@@ -1661,6 +1676,7 @@ class Task:
         self.controls_skipped = []  # plan controls that only re-checked a recipe's tables
         self.copies = []            # plan outputs left out as copies of a recipe's table
         self.started = None
+        self._budgets = []          # AK16: (until, name) of the step or round under way
         self.calls = []
         self.plan = None
         self.stop = None
@@ -1693,6 +1709,35 @@ class Task:
         self._groups = []           # 52/3: the outputs grouped by a key some rows lack
 
     # -- model calls --
+
+    def _time_left(self):
+        """(seconds, bound) of the tightest time bound now: the task's limit, or a step's
+        or a correction round's (_budget) inside it."""
+        left = self.limits.max_seconds - (self.clock() - self.started)
+        bound = "the time limit of %.0f s" % self.limits.max_seconds
+        for until, name in self._budgets:
+            if until - self.clock() < left:
+                left, bound = until - self.clock(), name
+        return left, bound
+
+    @contextlib.contextmanager
+    def _budget(self, name, seconds):
+        """AK16: the work inside the block (its model calls, their waits, its checkpoints)
+        must be done within `seconds`, and within every outer bound."""
+        self._budgets.append((self.clock() + seconds, "%s of %.0f s" % (name, seconds)))
+        try:
+            yield
+        finally:
+            self._budgets.pop()
+
+    def _checkpoint(self):
+        """AK16: between pieces of work that call no model (a query, a recomputed step, a
+        round of controls): the task stops when it was cancelled or a time bound passed."""
+        if self.cancel.is_set():
+            raise _Stop("cancelled", "the task was cancelled")
+        left, bound = self._time_left()
+        if left <= 0:
+            raise _Stop("time_limit", "%s was reached" % bound)
 
     def _call(self, role, step, system, user, history=None, num_predict=None, retry=False):
         """One model call; a model server error that may pass (HTTP 5xx, a dropped
@@ -1731,10 +1776,9 @@ class Task:
         if len(self.calls) >= self.limits.max_model_calls:
             raise _Stop("model_call_limit", "the limit of %d model calls was reached"
                         % self.limits.max_model_calls)
-        left = self.limits.max_seconds - (self.clock() - self.started)
+        left, bound = self._time_left()
         if left <= 0:
-            raise _Stop("time_limit", "the time limit of %.0f s was reached"
-                        % self.limits.max_seconds)
+            raise _Stop("time_limit", "%s was reached" % bound)
         record = {"role": role, "step": step, "seconds": None, "tokens": None, "error": None}
         # .51 (P1): the audit of every call, step by step: its temperature and seed, and
         # why it was asked again
@@ -1750,9 +1794,13 @@ class Task:
         extra = {"sampling": sampling} if sampling else {}
         if think is not None:
             extra["think"] = think
+        timeout = min(MODEL_TIMEOUT, max(1.0, left))
         try:
-            reply = self.model(system, user, history=history, num_predict=num_predict,
-                               timeout=min(MODEL_TIMEOUT, max(1.0, left)), **extra)
+            # AK16: the waits for the heavy slot and the GPU count in the time left, and the
+            # task's cancel cuts the call under way (gpu_gate.abort_on)
+            with gpu_gate.within(max(1.0, left)), gpu_gate.abort_on(self.cancel):
+                reply = self.model(system, user, history=history, num_predict=num_predict,
+                                   timeout=timeout, **extra)
         except (AgentError, llm.ThinkingBudgetExhausted) as e:
             record["error"] = str(e)
             if isinstance(e, AgentError):
@@ -1760,15 +1808,15 @@ class Task:
             return ""
         except Exception as e:  # noqa: BLE001 -- network, timeout, model server
             record["error"] = "%s: %s%s" % (type(e).__name__, e, _error_body(e))
+            if self.cancel.is_set():
+                raise _Stop("cancelled", "the task was cancelled during a model call")
             if (isinstance(e, urllib.error.HTTPError) and e.code >= 500) or \
                     isinstance(e, ConnectionError):
                 raise _Transient(record["error"])
             if _timed_out(e):
-                timeout = min(MODEL_TIMEOUT, max(1.0, left))
-                if timeout < MODEL_TIMEOUT:
+                if timeout < MODEL_TIMEOUT or isinstance(e, gpu_gate.OutOfTime):
                     # AE9: the call had only what was left of the task's time
-                    raise _Stop("time_limit", "the time limit of %.0f s was reached during "
-                                "a model call" % self.limits.max_seconds)
+                    raise _Stop("time_limit", "%s was reached during a model call" % bound)
                 # AE9: a call that waited for the GPU and ran past its time-out is not a
                 # model that could not be reached
                 raise _Stop("model_timeout", "the model call did not finish within %.0f s: %s"
@@ -3208,7 +3256,9 @@ class Task:
         for round_ in range(1, CHECK_ROUNDS + 1):
             if not any(control["status"] == CHECK_FAILED for control in live):
                 break
-            self._fix(steps, live, round_)
+            self._checkpoint()
+            with self._budget("the time limit of a correction round", self.limits.fix_seconds):
+                self._fix(steps, live, round_)
         failed = [control for control in live if control["status"] == CHECK_FAILED
                   and not task_checks.order_only(control["rule"])]
         if failed:
@@ -3430,6 +3480,9 @@ class Task:
             record["error"] = str(e)
             return
         record["cause"] = str(data.get("cause") or "").strip()[:1000] or None
+        # AK16: past its bound (or cancelled) the round stops before it changes a query or
+        # drops a table: the tables stay as they were, the control stays failed
+        self._checkpoint()
         done = {step["name"]: step for step in steps if step["status"] == STEP_DONE}
         controls = {control["name"]: control for control in live if not control.get("engine")}
         step_fixes = {}
@@ -3574,7 +3627,10 @@ class Task:
                     broken.add(step["name"])
                     continue
                 step["status"] = "running"
-                if self._run_step(step, done):
+                self._checkpoint()
+                with self._budget("the time limit of a step", self.limits.step_seconds):
+                    computed = self._run_step(step, done)
+                if computed:
                     step["status"] = STEP_DONE
                     done.append(step["table"])
                 else:
@@ -3725,12 +3781,15 @@ class Task:
                          status=CHECK_FAILED) for finding in findings]
             before = {step["name"]: step["status"] for step in steps}
             try:
-                self._fix(steps, live + rerun, len(self.fixes) + 1)
-                # a correction may rename the columns a control of the plan read: its
-                # query is written again on the tables as they are now
-                lost = [control for control in rerun if control["status"] == CHECK_ERROR]
-                if lost:
-                    self._write_controls(steps, lost)
+                self._checkpoint()
+                with self._budget("the time limit of a correction round",
+                                  self.limits.fix_seconds):
+                    self._fix(steps, live + rerun, len(self.fixes) + 1)
+                    # a correction may rename the columns a control of the plan read: its
+                    # query is written again on the tables as they are now
+                    lost = [control for control in rerun if control["status"] == CHECK_ERROR]
+                    if lost:
+                        self._write_controls(steps, lost)
             except _Stop as e:
                 # a stop before any step changed leaves the result as it was
                 if any(step["status"] != before[step["name"]] for step in steps):

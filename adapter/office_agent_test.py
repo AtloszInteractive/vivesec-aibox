@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from unittest import mock
 
 import answer_guard
+import gpu_gate
 import llm
 import office_agent
 import office_methods
@@ -705,6 +706,39 @@ class OfficeAgentTest(StoreCase):
         self.assertEqual(result["error"]["code"], "cancelled")
         self.assertEqual(len(model.calls), 1)
 
+    def test_ak16_a_cancel_cuts_the_model_call_under_way(self):
+        # the call runs under the task's abort event and its time left (the slot and GPU
+        # waits included); the cut call is the cancel, not a model error
+        cancel = threading.Event()
+        seen = []
+
+        def cut(number):
+            seen.append((gpu_gate.abort_event(), gpu_gate.remaining()))
+            cancel.set()
+        model = ScriptedModel(llm.GenerationCancelled("generation cancelled"), on_call=cut)
+        result = self.run_task(model, cancel=cancel, limits=Limits(max_seconds=120))
+        self.assertEqual(result["error"]["code"], "cancelled")
+        self.assertIs(seen[0][0], cancel)
+        self.assertTrue(0 < seen[0][1] <= 120)
+        self.assertIsNone(gpu_gate.abort_event())
+
+    def test_ak16_a_step_past_its_own_bound_stops_the_task_with_what_is_done(self):
+        clock = FakeClock()
+        refused = sql("SELECT nincs FROM szamla")
+        model = ScriptedModel(plan(step("a"), step("b", output=True)),
+                              sql("SELECT count(*) AS n FROM szamla"), refused, refused,
+                              clock=clock, tick=400.0)
+        result = self.run_task(model, limits=Limits(max_seconds=14400, step_seconds=600),
+                               clock=clock)
+        self.assertEqual(result["error"]["code"], "time_limit")
+        self.assertIn("time limit of a step of 600 s", result["error"]["message"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual([s["status"] for s in result["steps"]], ["done", "failed"])
+        self.assertEqual([(t["name"], t["rows"]) for t in result["tables"]], [("a", [[4]])])
+        # b's bound began at 800: its second call had what was left of it
+        self.assertEqual([call["timeout"] for call in model.calls[2:]], [600.0, 200.0])
+        self.assertEqual(len(model.calls), 4)
+
     def test_a_failing_model_server_stops_the_task(self):
         model = ScriptedModel(OSError("connection refused"))
         result = self.run_task(model)
@@ -1098,6 +1132,25 @@ class InputsAndControlsTest(StoreCase):
                          [("step", "tetelek", ALL_ROWS, BASE, None)])
         self.assertEqual([(s["name"], s["status"], s["sql"]) for s in result["steps"]],
                          [("tetelek", "done", BASE), ("osszesites", "done", SUMMARY)])
+
+    def test_ak16_a_correction_round_past_its_bound_keeps_the_tables_as_they_were(self):
+        # test 21: a task stood 53 minutes in "Correcting a step"
+        clock = FakeClock()
+        fix = json.dumps({"cause": "The duplicate row was kept.",
+                          "fixes": [{"kind": "step", "name": "tetelek", "sql": BASE}]})
+        model = ScriptedModel(two_steps(controls=[CONTROL]), sql(ALL_ROWS), sql(SUMMARY),
+                              controls(osszeg_egyezik=TOTAL_CONTROL), fix,
+                              clock=clock, tick=400.0)
+        result = self.run_task(model, limits=Limits(max_seconds=14400, fix_seconds=300),
+                               clock=clock)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["error"]["code"], "time_limit")
+        self.assertIn("time limit of a correction round of 300 s", result["error"]["message"])
+        self.assertEqual(model.calls[4]["timeout"], 300.0)
+        self.assertEqual(result["tables"][0]["rows"], [["Gyártás", 150], ["Logisztika", 60]])
+        self.assertEqual([(s["status"], s["sql"]) for s in result["steps"]],
+                         [("done", ALL_ROWS), ("done", SUMMARY)])
+        self.assertEqual(result["controls"][0]["status"], "failed")
 
     def test_a_control_that_still_fails_stops_the_task_and_keeps_the_tables(self):
         refused = json.dumps({"cause": "?", "fixes": [{"kind": "step", "name": "tetelek",

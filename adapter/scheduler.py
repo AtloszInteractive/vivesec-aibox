@@ -78,7 +78,9 @@ class HeavyScheduler:
         """Hold a heavy worker from a thread of one's own (a chat turn that
         turned out to need a long analysis). Waits its FIFO turn and yields the
         cancel event, which cancel() and cancel_user() set; QueueCancelled when
-        the job is cancelled while still waiting."""
+        the job is cancelled while still waiting, or the thread's
+        gpu_gate.abort_on() event is set; gpu_gate.OutOfTime when its
+        gpu_gate.within() budget ends first (AK16: the wait counts in a task's time)."""
         granted, released = threading.Event(), threading.Event()
         item = {"job_id": job_id, "user": user or "", "drive": drive or "", "args": (),
                 "cancel_event": threading.Event(), "granted": granted,
@@ -88,12 +90,18 @@ class HeavyScheduler:
             self._condition.notify()
         try:
             while not granted.wait(0.5):
-                if item["cancel_event"].is_set():
+                left = gpu_gate.remaining()
+                stop = None
+                if item["cancel_event"].is_set() or gpu_gate.aborted():
+                    stop = QueueCancelled("cancelled while queued")
+                elif left is not None and left <= 0:
+                    stop = gpu_gate.OutOfTime("no heavy slot within the budget")
+                if stop is not None:
                     with self._condition:
                         if item in self._queue:
                             self._queue.remove(item)
                     if not granted.is_set():
-                        raise QueueCancelled("cancelled while queued")
+                        raise stop
             with gpu_gate.work_class("task"):
                 yield item["cancel_event"]
         finally:

@@ -20,6 +20,7 @@ import time
 
 import drivestore
 import gpu_gate
+import llm
 import office_agent
 import office_batch
 import prose_task
@@ -110,6 +111,11 @@ def settings(env=None):
                                    office_agent.DEFAULT_MAX_MODEL_CALLS, 2, 200),
         "max_seconds": _number(env, "ADAPTER_TASK_MAX_SECONDS",
                                office_agent.DEFAULT_MAX_SECONDS, 60.0, 14400.0, float),
+        # AK16: one step, and one round of corrections, within the task's time
+        "step_seconds": _number(env, "ADAPTER_TASK_STEP_SECONDS",
+                                office_agent.DEFAULT_STEP_SECONDS, 60.0, 14400.0, float),
+        "fix_seconds": _number(env, "ADAPTER_TASK_FIX_SECONDS",
+                               office_agent.DEFAULT_FIX_SECONDS, 60.0, 14400.0, float),
         "sql_timeout": _number(env, "ADAPTER_TASK_SQL_TIMEOUT",
                                tablestore.DEFAULT_SQL_TIMEOUT, 0.5, 120.0, float),
         "queue_max": _number(env, "ADAPTER_TASK_QUEUE_MAX", DEFAULT_QUEUE_MAX, 1, 20),
@@ -132,7 +138,11 @@ def pack_limits(conf):
 
 def agent_limits(conf):
     return office_agent.Limits(max_model_calls=conf["max_model_calls"],
-                               max_seconds=conf["max_seconds"])
+                               max_seconds=conf["max_seconds"],
+                               step_seconds=conf.get("step_seconds",
+                                                     office_agent.DEFAULT_STEP_SECONDS),
+                               fix_seconds=conf.get("fix_seconds",
+                                                    office_agent.DEFAULT_FIX_SECONDS))
 
 
 def table_store(conf):
@@ -375,8 +385,9 @@ class SlotModel:
     context manager yielding the slot's cancel event) and runs in it, alone on the
     model server (gpu_gate.exclusive, 34/1: the same task gives the same plan). A cancel
     of the task or of its waiting slot stops the engine at once:
-    AgentError("cancelled") is not caught by the engine. A model call already
-    running is not cut; the engine stops before its next one."""
+    AgentError("cancelled") is not caught by the engine. AK16: the task's cancel event
+    is the call's abort event (gpu_gate.abort_on): the wait for the slot or the GPU ends
+    and a model call already running is cut, not waited for."""
 
     def __init__(self, slot, cancel, inner=None, on_call=None):
         self.slot = slot
@@ -400,13 +411,18 @@ class SlotModel:
         if images:
             extra["images"] = images
         try:
-            with self.slot() as slot_cancel, gpu_gate.exclusive():
+            with gpu_gate.abort_on(self.cancel), self.slot() as slot_cancel, \
+                    gpu_gate.exclusive():
                 if slot_cancel.is_set() or self.cancel.is_set():
                     raise self._cancelled()
                 reply = self.inner(system, user, history=history, num_predict=num_predict,
                                    timeout=timeout, **extra)
-        except scheduler.QueueCancelled:
+        except (scheduler.QueueCancelled, gpu_gate.Aborted, llm.GenerationCancelled):
             raise self._cancelled()
+        except Exception:
+            if self.cancel.is_set():
+                raise self._cancelled()
+            raise
         if slot_cancel.is_set():
             self.cancel.set()
         return reply

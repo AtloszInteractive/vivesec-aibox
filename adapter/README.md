@@ -3717,7 +3717,9 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TASK_MAX_BYTES` | `104857600` | Total bytes of one work pack (up to 1 GiB). |
 | `ADAPTER_TASK_MAX_ROWS` | `100000` | Table rows of one work pack (up to 200000); more refuses the pack, never cuts it. |
 | `ADAPTER_TASK_MAX_MODEL_CALLS` | `40` | Model calls of one task (2..200); the report description adds at most two. |
-| `ADAPTER_TASK_MAX_SECONDS` | `1800` | Run time of one task (60..14400), slot waits included. |
+| `ADAPTER_TASK_MAX_SECONDS` | `1800` | Run time of one task (60..14400), the waits for the heavy slot and the GPU included (AK16). |
+| `ADAPTER_TASK_STEP_SECONDS` | `900` | Run time of one step of a task (60..14400), waits included, within the task's; past it the task stops as `time_limit` with what it has (AK16). |
+| `ADAPTER_TASK_FIX_SECONDS` | `900` | Run time of one round of corrections after a failed control (60..14400), within the task's; past it the task stops as `time_limit`, partial (AK16). |
 | `ADAPTER_TASK_SQL_TIMEOUT` | `5.0` | Seconds one SQL query may run (0.5..120). |
 | `ADAPTER_TASK_QUEUE_MAX` | `3` | Tasks one user may have waiting (1..20). |
 | `ADAPTER_TASK_SUGGEST_SECONDS` | `60` | Seconds the task classifier call may take, waits included (5..600); past it the message is uncertain. |
@@ -4398,7 +4400,18 @@ and the query log sum them up. AE9: a task's model call that ran past its time-o
 (`MODEL_TIMEOUT`, 600 s, the wait at the GPU gate included) stops the task as
 `model_timeout` ("did not answer in time"), not as `model_error` ("could not be
 reached"); one whose time-out was only what was left of the task's time
-(`ADAPTER_TASK_MAX_SECONDS`) stops as `time_limit`. A planner prompt the model
+(`ADAPTER_TASK_MAX_SECONDS`) stops as `time_limit`. AK16 (test 21: a task stood 53
+minutes in "Correcting a step", its estimate "under 1 min"): the time left bounds the
+waits for the heavy slot and the GPU too (`gpu_gate.within`), a step and a round of
+corrections have bounds of their own (`ADAPTER_TASK_STEP_SECONDS`,
+`ADAPTER_TASK_FIX_SECONDS`; the stop's message names the bound), and the engine stops at
+checkpoints between its queries. A cancel cuts the model call under way: the task's
+cancel event is the call's abort event (`gpu_gate.abort_on`), the slot and GPU waits end,
+and the non-streamed call's connection is hung up, so the machine gate ends the model
+server's call. With every step computed the estimate gives no band (`finishing`), nor one
+from the earlier tasks once this one ran past most of them (`longer_than_usual`). A job
+the adapter's own restart cut (an update, a new time zone) is `interrupted` with
+`error: "adapter_restart"`, worded "Interrupted by a restart" like the box's. A planner prompt the model
 server refuses as longer than its context (HTTP 400 "context length"; a batch of
 ~90 quotes with the planner's 100000-character document text past a num_ctx of
 65536) is asked again with the text budget of the other calls, then, when the

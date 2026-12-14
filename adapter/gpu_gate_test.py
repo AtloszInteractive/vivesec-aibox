@@ -329,6 +329,22 @@ class WaitReportTest(unittest.TestCase):
                 llm._chat_call("system", "user", stream=False, timeout=5)
         self.assertEqual(reports, [])
 
+    def test_ak16_a_call_waiting_at_the_gate_ends_when_its_abort_event_is_set(self):
+        # test 21: a stopped task kept its call at the model for 3 minutes
+        FakeGate.hold.set()
+        abort = threading.Event()
+        threading.Timer(0.3, abort.set).start()
+        started = time.monotonic()
+        with mock.patch.object(llm, "OLLAMA_URL", self.url), gpu_gate.abort_on(abort), \
+                self.assertRaises(llm.GenerationCancelled):
+            llm._chat_call("system", "user", stream=False, timeout=30)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertIsNone(gpu_gate.abort_event())
+        # without an abort event the same call waits for its answer
+        threading.Timer(0.3, FakeGate.hold.clear).start()
+        with mock.patch.object(llm, "OLLAMA_URL", self.url), gpu_gate.abort_on(threading.Event()):
+            self.assertEqual(llm._chat_call("system", "user", stream=False, timeout=30)[0], "ok")
+
 
 class BudgetTest(unittest.TestCase):
     """35/5 (X38/X40): a time budget, the wait for the GPU included."""
@@ -338,6 +354,18 @@ class BudgetTest(unittest.TestCase):
         with gate.foreground():
             started = time.monotonic()
             with self.assertRaises(gpu_gate.OutOfTime), gpu_gate.within(0.3):
+                with gate.background():
+                    pass
+            self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(gate.stats()["background_waiting"], 0)
+
+    def test_ak16_a_background_wait_ends_when_its_abort_event_is_set(self):
+        gate = gpu_gate.GpuGate(grace_seconds=0, max_wait_seconds=600)
+        abort = threading.Event()
+        threading.Timer(0.3, abort.set).start()
+        with gate.foreground():
+            started = time.monotonic()
+            with self.assertRaises(gpu_gate.Aborted), gpu_gate.abort_on(abort):
                 with gate.background():
                     pass
             self.assertLess(time.monotonic() - started, 2)

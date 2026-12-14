@@ -14,6 +14,7 @@ skipped gracefully and the caller still gets the raw hits.
 import base64
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -355,7 +356,79 @@ def thinking_on():
 
 
 class GenerationCancelled(RuntimeError):
-    """The caller cancelled a streaming generation."""
+    """The caller cancelled a generation (a stream, or a call cut by its abort event)."""
+
+
+# how often a non-streamed call looks at its cancel event
+CANCEL_POLL_SECONDS = 0.2
+
+
+class _KeptConnections(urllib.request.HTTPHandler):
+    """An HTTP handler that keeps the connections it opens, so another thread can hang
+    one up while a read blocks on it."""
+
+    def __init__(self):
+        super().__init__()
+        self.connections = []
+
+    def http_open(self, req):
+        def connect(host, **kwargs):
+            conn = http.client.HTTPConnection(host, **kwargs)
+            self.connections.append(conn)
+            return conn
+        return self.do_open(connect, req)
+
+
+def _hang_up(conn):
+    """Close a connection under a blocked read: shutdown wakes it on Linux; on Windows only
+    closing the handle does, and the response's file object would defer sock.close()."""
+    sock = conn.sock
+    if sock is None:
+        return
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        socket.close(sock.detach())
+    except OSError:
+        pass
+
+
+def _cancellable_json(req, timeout, cancel_event):
+    """AK16: a non-streamed model call (its wait at the machine gate included) that ends
+    within a fraction of a second once `cancel_event` is set: the connection is hung up,
+    the machine gate ends the model server's call, and GenerationCancelled is raised."""
+    if cancel_event.is_set():
+        raise GenerationCancelled("generation cancelled")
+    handler = _KeptConnections()
+    opener = urllib.request.build_opener(handler)
+    done, hung = threading.Event(), threading.Event()
+
+    def watch():
+        while not done.is_set():
+            if cancel_event.wait(CANCEL_POLL_SECONDS):
+                if done.is_set():
+                    return
+                hung.set()
+                for conn in list(handler.connections):
+                    _hang_up(conn)
+                return
+
+    threading.Thread(target=watch, daemon=True, name="ollama-call-cancel").start()
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            data = r.read()
+    except Exception:
+        if hung.is_set() or cancel_event.is_set():
+            raise GenerationCancelled("generation cancelled") from None
+        raise
+    finally:
+        done.set()
+    if hung.is_set():
+        raise GenerationCancelled("generation cancelled")
+    return json.loads(data.decode("utf-8"))
+
 
 
 # Agent personas. The persona shapes ROLE and TONE only — GROUNDING_RULES and
@@ -2433,11 +2506,17 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
         trace.append(entry)
     timeout = gpu_gate.time_left(timeout)
     deadline = time.monotonic() + timeout if timeout else None
+    if cancel_event is None:
+        # AK16: the thread's abort event (a task's cancel) cuts the call as well
+        cancel_event = gpu_gate.abort_event()
     with gpu_gate.watch_call(OLLAMA_URL) as ticket:
         req = urllib.request.Request(OLLAMA_URL + "/api/chat", data=data,
                                      headers=dict(gpu_gate.call_headers(), **ticket,
                                                   **{"Content-Type": "application/json"}))
-        if not use_stream:
+        if not use_stream and cancel_event is not None and \
+                OLLAMA_URL.lower().startswith("http://"):
+            out = _cancellable_json(req, timeout, cancel_event)
+        elif not use_stream:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 out = json.loads(r.read().decode("utf-8"))
         else:
