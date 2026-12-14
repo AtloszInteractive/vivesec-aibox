@@ -38,6 +38,13 @@ const EVENT_TEXT: Record<string, string> = {
   tunnel_user_created: "ViVeSecBox user first signed in",
   tunnel_refused: "ViVeSecBox user refused",
   tunnel_owner_admin: "ViVeSecBox owner made administrator",
+  user_granted: "User added to the app",
+  user_revoked: "User removed from the app",
+  vvs_linked: "ViVeSecBox user linked",
+  vvs_unlinked: "ViVeSecBox user unlinked",
+  link_code_created: "Link code created",
+  link_throttled: "Too many link attempts",
+  link_failed: "Link code wrong or expired",
   upload: "Upload received",
   scan: "Virus scan",
   store: "Stored",
@@ -78,6 +85,58 @@ const FAILURES = new Set([
   "directory_access_ended",
   "directory_unavailable",
 ]);
+
+const ROLE_TEXT: Record<string, string> = {
+  admin: "Administrator",
+  analyst: "Analyst",
+  leader: "Leader",
+};
+
+const FIELD_TEXT: Record<string, string> = {
+  display_name: "Display name",
+  roles: "Roles",
+  groups: "Groups",
+  drives: "Drives",
+  status: "Status",
+};
+
+// Whole-detail codes of the authentication service.
+const DETAIL_TEXT: Record<string, string> = {
+  locked: "Locked",
+  suspended: "Suspended",
+  unknown_user: "Unknown user",
+  directory_off: "Directory sign-in is off",
+  directory_name_taken: "Directory name already taken",
+  totp: "Authenticator code",
+  enroll: "Authenticator enrolment",
+};
+
+/** The detail text of the authentication service in the UI language; parts
+ *  that are not recognised stay as they are. */
+function authDetail(detail: string, tm: (text: string) => string): string {
+  const whole = DETAIL_TEXT[detail];
+  if (whole) return tm(whole);
+  const list = (value: string, names: Record<string, string>) =>
+    value
+      .split(",")
+      .map((item) => (names[item] ? tm(names[item]) : item))
+      .join(", ");
+  return detail
+    .replace(/VVS-User ([^\s,:]+)/g, (_m, id: string) => `${tm("ViVeSecBox user")} ${id}`)
+    .replace(/\broles=([^\s;]+)/g, (_m, v: string) => `${tm("Roles")}: ${list(v, ROLE_TEXT)}`)
+    .replace(
+      /\bfields=([^\s;]+)/g,
+      (_m, v: string) => `${tm("Changed fields")}: ${list(v, FIELD_TEXT)}`,
+    )
+    .replace(/sessions ended: (\d+)/g, (_m, n: string) => `${tm("Sessions ended")}: ${n}`)
+    .replace(/^session (\S+)$/, (_m, id: string) => `${tm("Session")} ${id}`)
+    .replace(
+      /the limit of (\d+) automatic users is reached/,
+      (_m, n: string) => `${tm("Automatic user limit reached")} (${n})`,
+    )
+    .replace(/: ViVeSecBox owner$/, () => `: ${tm("ViVeSecBox owner")}`)
+    .replace(/: wrong or expired code$/, () => `: ${tm("Wrong or expired code")}`);
+}
 
 function storeDetail(event: StoreEvent): string {
   const skip = new Set(["ts", "action", "user", "path"]);
@@ -224,7 +283,7 @@ export function EventsTab() {
                   <td className="py-1.5 pr-2 text-ink/80">{event.username || "—"}</td>
                   <td className="py-1.5 pr-2 text-ink/60">{event.actor || "—"}</td>
                   <td className="py-1.5 pr-2 text-ink/60">{event.client || "—"}</td>
-                  <td className="break-all py-1.5 text-ink/50">{event.detail}</td>
+                  <td className="break-all py-1.5 text-ink/50">{authDetail(event.detail, tm)}</td>
                 </tr>
               ))}
             </tbody>

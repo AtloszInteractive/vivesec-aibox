@@ -9421,6 +9421,83 @@ const M: Record<string, Tri> = {
     "Nach Aktenzeichen filtern",
   ],
   "All case numbers": ["Minden ügyszám", "Alle sagsnumre", "Alle Aktenzeichen"],
+  // AK23: event log, details and the last English aria-labels/titles.
+  "User added to the app": [
+    "Felhasználó hozzáadva az alkalmazáshoz",
+    "Bruger tilføjet til appen",
+    "Benutzer zur App hinzugefügt",
+  ],
+  "User removed from the app": [
+    "Felhasználó eltávolítva az alkalmazásból",
+    "Bruger fjernet fra appen",
+    "Benutzer aus der App entfernt",
+  ],
+  "ViVeSecBox user linked": [
+    "ViVeSecBox-felhasználó összekapcsolva",
+    "ViVeSecBox-bruger forbundet",
+    "ViVeSecBox-Benutzer verknüpft",
+  ],
+  "ViVeSecBox user unlinked": [
+    "ViVeSecBox-felhasználó leválasztva",
+    "ViVeSecBox-bruger afkoblet",
+    "ViVeSecBox-Benutzer getrennt",
+  ],
+  "Link code created": ["Összekapcsolási kód létrehozva", "Koblingskode oprettet", "Verknüpfungscode erstellt"],
+  "Too many link attempts": [
+    "Túl sok összekapcsolási kísérlet",
+    "For mange koblingsforsøg",
+    "Zu viele Verknüpfungsversuche",
+  ],
+  "Link code wrong or expired": [
+    "Az összekapcsolási kód hibás vagy lejárt",
+    "Koblingskoden er forkert eller udløbet",
+    "Verknüpfungscode falsch oder abgelaufen",
+  ],
+  Administrator: ["Adminisztrátor", "Administrator", "Administrator"],
+  Analyst: ["Elemző", "Analytiker", "Analyst"],
+  Leader: ["Vezető", "Leder", "Leiter"],
+  Drives: ["Meghajtók", "Drev", "Laufwerke"],
+  Status: ["Állapot", "Status", "Status"],
+  "Unknown user": ["Ismeretlen felhasználó", "Ukendt bruger", "Unbekannter Benutzer"],
+  "Directory sign-in is off": [
+    "A címtáras bejelentkezés ki van kapcsolva",
+    "Katalogindlogning er slået fra",
+    "Die Verzeichnisanmeldung ist ausgeschaltet",
+  ],
+  "Directory name already taken": [
+    "A címtári név már foglalt",
+    "Katalognavnet er allerede i brug",
+    "Der Verzeichnisname ist bereits vergeben",
+  ],
+  "Authenticator code": ["Hitelesítőkód", "Godkendelseskode", "Authentifizierungscode"],
+  "Authenticator enrolment": [
+    "Hitelesítő alkalmazás regisztrálása",
+    "Registrering af godkendelsesapp",
+    "Registrierung der Authenticator-App",
+  ],
+  "ViVeSecBox user": ["ViVeSecBox-felhasználó", "ViVeSecBox-bruger", "ViVeSecBox-Benutzer"],
+  "Changed fields": ["Módosított mezők", "Ændrede felter", "Geänderte Felder"],
+  "Sessions ended": ["Megszüntetett munkamenetek", "Afsluttede sessioner", "Beendete Sitzungen"],
+  Session: ["Munkamenet", "Session", "Sitzung"],
+  "Automatic user limit reached": [
+    "Az automatikus felhasználók korlátja elérve",
+    "Grænsen for automatiske brugere er nået",
+    "Limit für automatische Benutzer erreicht",
+  ],
+  "ViVeSecBox owner": ["ViVeSecBox tulajdonosa", "ViVeSecBox-ejer", "ViVeSecBox-Eigentümer"],
+  "Wrong or expired code": ["Hibás vagy lejárt kód", "Forkert eller udløbet kode", "Falscher oder abgelaufener Code"],
+  "AI agents": ["MI-ügynökök", "AI-agenter", "KI-Agenten"],
+  "Close document viewer": ["Dokumentumnézet bezárása", "Luk dokumentvisning", "Dokumentansicht schließen"],
+  "Previous match": ["Előző találat", "Forrige match", "Vorheriger Treffer"],
+  "Next match": ["Következő találat", "Næste match", "Nächster Treffer"],
+  "Close viewer": ["Nézet bezárása", "Luk visning", "Ansicht schließen"],
+  Toggle: ["Be/ki", "Skift", "Umschalten"],
+  "Open source in Drive": [
+    "Forrás megnyitása a meghajtón",
+    "Åbn kilden i drevet",
+    "Quelle im Laufwerk öffnen",
+  ],
+  "File actions": ["Fájlműveletek", "Filhandlinger", "Dateiaktionen"],
 };
 
 export function translateExact(text: string, lang: Lang): string | null {
