@@ -4342,6 +4342,23 @@ accent-folded):
   to the figures of its sources like a grounded one (`confidence.py`): an ungrounded
   figure replaces it with the standard defensive reply (`(suppressed: ungrounded
   numbers)`).
+- AK12 (test 21, knowledge pack K18, a NIS2 text question answered "no answer with
+  unchecked figures"): the number check reads a figure the sources write in another
+  form as backed: a date with the month's name ("2023. január 16." for "2023-01-16"),
+  an hour or day count written in words ("huszonnégy órán belül" for "24 órán belül"),
+  the digits of a code apart from the next figure ("NIS2 23. cikk" is 2 and 23, not
+  223), and a short pair ("24/72 órás"). The identifier of a legal act, an article or a
+  standard ("(EU) 2022/2555", "2023. évi XXIII. törvény", "23. cikk", "(2) bekezdés",
+  "Article 23(4)", "§ 12", "ISO/IEC 27001:2022", "A.8.13") names a text and is no
+  quantity: it is left out of the check. When a chat answer still holds an unbacked
+  figure and the question asks for no figure (no amount, price, count, calculation or
+  figure of its own in the question), only the sentences, table rows or lines holding
+  it go (`confidence.prune`, backend `(unbacked sentences removed)`); a note under the
+  answer says how many (`confidence.pruned_note`, HU/EN/DA/DE) and the answer is never
+  green (`unbacked_removed`). The whole answer is still withheld when the question asks
+  for figures, a removed sentence holds an amount (Ft, EUR, $ …), a calculation is
+  wrong, a figure is not tied to one sentence, or less than half the answer would be
+  left (`PRUNE_MIN_KEPT`).
 - The grounded profile and the Matrix AI are unchanged.
 
 ### Follow-ups that reshape the previous answer (Q10)

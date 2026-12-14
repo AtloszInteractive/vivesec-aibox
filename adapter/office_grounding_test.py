@@ -539,6 +539,30 @@ class ServiceTest(StandaloneHttpCase):
         self.assertNotIn("149 850", result["answer"])
         self.assertIn("suppressed: ungrounded numbers", result["backend"])
 
+    def test_a_text_question_loses_only_the_sentence_with_an_unbacked_figure(self):
+        # AK12 (test 21, K18): "nem közöl ellenőrizetlen számot" for a NIS2 text question
+        self.ranked = [FAQ]
+        for profile in ("hybrid", "grounded"):
+            self.reply = ("A fájlokat AES-SIV titkosítja [#1]. A kulcscsere Curve25519 [#1]. "
+                          "A kulcsokat 72 óránként cseréli.")
+            result = self.ask("Milyen titkosítással dolgozik a vivesecbox?", profile=profile)
+            answer = result["answer"]
+            self.assertIn("unbacked sentences removed", result["backend"], profile)
+            self.assertNotIn("suppressed", result["backend"])
+            self.assertIn("A fájlokat AES-SIV titkosítja [#1]. A kulcscsere Curve25519 [#1].",
+                          answer)
+            self.assertNotIn("72", answer.split("---")[0])
+            self.assertIn("> A válaszból kimaradt 1 mondat", answer)
+            if result["confidence"] is not None:
+                self.assertNotEqual("green", result["confidence"]["band"])
+                self.assertIn("unbacked_removed", result["confidence"]["degraded"])
+        # a fabricated price still withholds the whole answer
+        self.reply = ("A fájlokat AES-SIV titkosítja [#1]. A kulcscsere Curve25519 [#1]. "
+                      "A titkosítási modul ára 149 850 Ft.")
+        result = self.ask("Milyen titkosítással dolgozik a vivesecbox?")
+        self.assertIn("suppressed: ungrounded numbers", result["backend"])
+        self.assertNotIn("AES-SIV titkosítja", result["answer"])
+
     def test_a_withheld_calculation_says_why_and_keeps_its_sources(self):
         # X48 (test 9, UC13): a wrong fee was withheld, and only a "System message" with
         # no source was left. 40/2 (AC2): no source rows in the answer's place either --

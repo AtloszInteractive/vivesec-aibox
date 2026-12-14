@@ -397,5 +397,142 @@ class RealAnswerTest(unittest.TestCase):
         self.assertEqual(c["components"]["context_adherence"], {"points": 25, "max": 25})
 
 
+class LegalTextTest(unittest.TestCase):
+    """AK12 (test 21, knowledge pack K18): a NIS2 text question was answered "no answer with
+    unchecked figures": "NIS2 23. cikke" read as 223, "24/72 órás" as 2472, and the source's
+    "huszonnégy órán belül" did not back "24 órán belül"."""
+
+    NIS2 = ctx("Az (EU) 2022/2555 irányelv 2023. január 16-án lépett hatályba. Bejelentés "
+               "jelentős incidensnél (23. cikk): korai figyelmeztetés huszonnégy órán belül, "
+               "incidensbejelentés hetvenkét órán belül, zárójelentés egy hónapon belül. "
+               "Bírság: legfeljebb 10 000 000 EUR vagy a világszintű éves forgalom 2 %-a. "
+               "A vezetők személyesen felelősek (20. cikk).")
+    PRODUCT = ctx("A ViVeSec Box a NIS2 technikai kontrolljait támogatja: immutable mentés, "
+                  "auditnapló, titkosítás. A bejelentés a szervezet feladata.")
+    QUESTION = "Mit mondjunk az ügyfélnek a NIS2 bejelentési kötelezettségéről?"
+    # the shape of the real answer of the model (.161, qwen4:35b-a3b, 2026-12-14)
+    ANSWER = ("## A NIS2 bejelentési kötelezettsége\n\n"
+              "A NIS2 23. cikke három lépésben ír elő bejelentést [#1]:\n\n"
+              "| Lépés | Határidő |\n|---|---|\n"
+              "| Korai figyelmeztetés | 24 órán belül |\n"
+              "| Incidensbejelentés | 72 órán belül |\n"
+              "| Zárójelentés | 1 hónapon belül |\n\n"
+              "A bírság legfeljebb 10 000 000 EUR vagy a forgalom 2%-a [#1]. A vezetők "
+              "személyesen felelősek (20. cikk) [#1].\n\n"
+              "A ViVeSec Box a NIS2 21. cikkének technikai kontrolljait támogatja [#2], de a "
+              "24/72 órás/1 hós határidők betartása a szervezet feladata [#2].")
+
+    def adherence(self, answer, contexts, question=None):
+        c = confidence.score(contexts, answer, question=question or self.QUESTION, now=NOW)
+        return c, c["components"]["context_adherence"]
+
+    def test_the_real_answer_is_grounded(self):
+        c, comp = self.adherence(self.ANSWER, [self.NIS2, self.PRODUCT])
+        self.assertFalse(c["suppress"], comp)
+        self.assertEqual({"points": 25, "max": 25}, comp)
+
+    def test_a_figure_in_another_form_of_the_source_is_grounded(self):
+        for answer in ("Az irányelv 2023-01-16-án lépett hatályba [#1].",
+                       "A korai figyelmeztetés huszonnégy, a bejelentés 72 órán belül jár [#1].",
+                       "A bírság legfeljebb 10 000 000 euró, vagyis 10 millió euró [#1].",
+                       "Az (EU) 2022/2555 irányelv (NIS2) [#1] a forgalom 2 %-áig bírságol."):
+            c, comp = self.adherence(answer, [self.NIS2])
+            self.assertEqual({"points": 25, "max": 25}, comp, answer)
+
+    def test_an_identifier_of_a_legal_act_or_article_is_no_quantity(self):
+        # none of these identifiers is in the passage
+        for answer in ("A bejelentést a NIS2 23. cikkének (4) bekezdése írja elő [#1].",
+                       "Lásd az irányelv 34. cikkét és a 2023. évi XXIII. törvényt [#1].",
+                       "Article 21(2)(d) and Art. 23 of Directive (EU) 2022/2555 apply [#1].",
+                       "Az ISO/IEC 27001:2022 A.8.13 kontrollja és a GDPR 32. cikk [#1].",
+                       "A 2016/679/EU rendelet és az (EU) 2019/881 rendelet [#1]."):
+            c, comp = self.adherence(answer, [self.NIS2])
+            self.assertFalse(c["suppress"], (answer, comp))
+            self.assertNotIn("ungrounded", comp, answer)
+
+    def test_digits_of_a_code_or_a_short_pair_stay_apart(self):
+        self.assertEqual({"2", "23"}, confidence._numbers("NIS2 23. cikk"))
+        self.assertEqual({"24", "72", "1"}, confidence._numbers("24/72 órás/1 hós"))
+        self.assertEqual({"20222555"}, confidence._numbers("2022/2555"))
+        self.assertEqual({"20261012"}, confidence._numbers("2026/10/12"))
+
+    def test_a_fabricated_figure_is_still_caught(self):
+        for answer in ("Bejelentés 48 órán belül [#1].",
+                       "A bírság legfeljebb 15 000 000 EUR [#1].",
+                       "A bírság a forgalom 9 %-a [#1]."):
+            c, comp = self.adherence(answer, [self.NIS2])
+            self.assertTrue(c["suppress"], answer)
+
+
+class PruneTest(unittest.TestCase):
+    """AK12: an unbacked figure in the answer of a text question costs its sentence, not the
+    whole answer; a fabricated amount, a question about figures and a wrong calculation
+    still withhold it all."""
+
+    SOURCE = ctx("A NIS2 (EU) 2022/2555 irányelv. Bejelentés: korai figyelmeztetés huszonnégy "
+                 "órán belül. A ViVeSec Box auditnaplót és immutable mentést ad. A licenc "
+                 "éves díja 120 000 Ft.")
+    QUESTION = "Mit mondjunk az ügyfélnek a NIS2 bejelentési kötelezettségéről?"
+    ANSWER = ("## Bejelentés\n\n"
+              "A korai figyelmeztetés 24 órán belül jár [#1]. A teljes bejelentés 72 órán "
+              "belül esedékes. A ViVeSec Box auditnaplót és immutable mentést ad [#1].\n\n"
+              "| Lépés | Határidő |\n|---|---|\n"
+              "| Korai figyelmeztetés | 24 órán belül |\n"
+              "| Teljes bejelentés | 72 órán belül |\n\n"
+              "- A bejelentés a szervezet feladata [#1].")
+
+    def test_only_the_sentences_with_unbacked_figures_go(self):
+        c = confidence.score([self.SOURCE], self.ANSWER, question=self.QUESTION, now=NOW)
+        self.assertTrue(c["suppress"])
+        text, removed = confidence.prune(self.ANSWER, [self.SOURCE], self.QUESTION)
+        self.assertEqual(2, removed)
+        self.assertNotIn("72", text)
+        self.assertNotIn("Teljes bejelentés", text)
+        for kept in ("A korai figyelmeztetés 24 órán belül jár [#1].",
+                     "A ViVeSec Box auditnaplót és immutable mentést ad [#1].",
+                     "| Korai figyelmeztetés | 24 órán belül |",
+                     "- A bejelentés a szervezet feladata [#1]."):
+            self.assertIn(kept, text)
+        c = confidence.score([self.SOURCE], text, question=self.QUESTION, now=NOW)
+        self.assertFalse(c["suppress"])
+        self.assertNotIn("ungrounded", c["components"]["context_adherence"])
+
+    def test_the_note_in_four_languages(self):
+        for lang, head in (("Hungarian", "A válaszból kimaradt 2 mondat"),
+                           ("English", "Sentences left out of this answer: 2."),
+                           ("Danish", "Sætninger udeladt af svaret: 2."),
+                           ("German", "Aus der Antwort weggelassene Sätze: 2.")):
+            self.assertTrue(confidence.pruned_note(lang, 2).startswith(head), lang)
+
+    def test_a_fabricated_amount_withholds_the_whole_answer(self):
+        for answer in (self.ANSWER + "\n\nA bevezetés díja 450 000 Ft.",
+                       "A licenc ára 99 000 EUR [#1]. A ViVeSec Box auditnaplót ad [#1]. "
+                       "A NIS2 bejelentést ír elő [#1]. A mentés immutable [#1].",
+                       "A korai figyelmeztetés 24 órán belül jár [#1]. Díj: $ 1 500."):
+            self.assertTrue(confidence.score([self.SOURCE], answer, question=self.QUESTION,
+                                             now=NOW)["suppress"], answer)
+            self.assertIsNone(confidence.prune(answer, [self.SOURCE], self.QUESTION), answer)
+
+    def test_a_question_about_figures_withholds_the_whole_answer(self):
+        for question in ("Mennyi a licenc éves díja?", "Hány órán belül kell bejelenteni?",
+                         "What does the licence cost?", "Was kostet die Lizenz?",
+                         "Számold ki a 2026-os költséget!"):
+            self.assertIsNone(confidence.prune(self.ANSWER, [self.SOURCE], question), question)
+
+    def test_a_wrong_calculation_withholds_the_whole_answer(self):
+        answer = ("A ViVeSec Box auditnaplót és immutable mentést ad [#1]. A bejelentés a "
+                  "szervezet feladata [#1]. Két év díja 120 000 + 120 000 = 250 000 Ft [#1].")
+        self.assertIsNone(confidence.prune(answer, [self.SOURCE], self.QUESTION))
+
+    def test_too_little_left_withholds_the_whole_answer(self):
+        answer = ("A teljes bejelentés 72 órán belül esedékes, a zárójelentés 30 napon belül, "
+                  "a hatóság 14 napon belül válaszol. Lásd [#1].")
+        self.assertIsNone(confidence.prune(answer, [self.SOURCE], self.QUESTION))
+
+    def test_a_grounded_answer_is_not_pruned(self):
+        answer = "A korai figyelmeztetés 24 órán belül jár [#1]."
+        self.assertIsNone(confidence.prune(answer, [self.SOURCE], self.QUESTION))
+
+
 if __name__ == "__main__":
     unittest.main()

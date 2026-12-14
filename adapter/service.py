@@ -3621,6 +3621,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     office_general = False
     office_figures = []
     calc_figures = []
+    pruned_count = 0
     withheld_text = None
     withheld_refs = set()
     if office_arg is not None and action is None and gen_profile == "hybrid" and answer:
@@ -3652,6 +3653,18 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             # Test 5 (Q3): an answer built on the documents is held to their figures, as
             # on the grounded path.
             check = confidence.score(contexts, answer, question=query, history=history)
+            pruned = confidence.prune(answer, contexts, query, history) \
+                if check["suppress"] and action is None else None
+            if pruned:
+                # AK12 (test 21): a text question loses the sentences with unbacked
+                # figures, not the whole answer
+                sys.stderr.write("[adapter] hybrid: %d sentence(s) with unbacked figures "
+                                 "removed: ungrounded=%s\n" % (
+                                     pruned[1], (check["components"].get("context_adherence")
+                                                 or {}).get("ungrounded")))
+                answer, pruned_count = pruned
+                backend = (backend or "") + " (unbacked sentences removed)"
+                check = confidence.score(contexts, answer, question=query, history=history)
             if check["suppress"]:
                 bad = (check["components"].get("context_adherence") or {}).get("ungrounded")
                 sys.stderr.write("[adapter] suppress (hybrid): ungrounded=%s answer=%r\n"
@@ -3695,6 +3708,23 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         else answer
     conf = confidence.score(contexts, scored, question=query, history=history,
                             conversational=chat_only) if gen_profile == "grounded" else None
+    pruned = confidence.prune(scored, contexts, query, history) \
+        if scored and conf and conf["suppress"] and action is None and not chat_only else None
+    if pruned:
+        # AK12 (test 21): a text question loses the sentences with unbacked figures, not
+        # the whole answer; marked under it and never green
+        sys.stderr.write("[adapter] %d sentence(s) with unbacked figures removed: "
+                         "ungrounded=%s\n" % (pruned[1], (conf["components"].get(
+                             "context_adherence") or {}).get("ungrounded")))
+        answer, pruned_count = pruned
+        scored = answer
+        backend = (backend or "") + " (unbacked sentences removed)"
+        conf = confidence.score(contexts, scored, question=query, history=history)
+    if pruned_count and conf is not None and not conf["suppress"]:
+        conf["score"] = min(conf["score"], 84)
+        if conf["band"] == confidence.GREEN:
+            conf["band"] = confidence.AMBER
+        conf["degraded"] = list(conf.get("degraded") or []) + ["unbacked_removed"]
     if scored and conf and conf["suppress"]:
         # Spec: detected hallucination (ungrounded figure) -> the defensive
         # standard response replaces the fabricated text.
@@ -3844,6 +3874,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         display = display + "\n\n> " + instruction_note
     if display and negative_note:
         display = display + "\n\n> " + negative_note
+    if display and pruned_count:
+        display = display + "\n\n> " + confidence.pruned_note(office_lang, pruned_count)
     if display and calc_figures:
         display = display + "\n\n> " + confidence.calculation_note(
             office_lang, calc_figures,
