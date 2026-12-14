@@ -883,6 +883,21 @@ TEXT = {
         "({n} rækker) understøttes af sammenlignelige værdier",
         "{table}: eine in jeder Zeile der Spalte \u201e{column}\u201c ({n} Zeilen) markierte "
         "Abweichung ist durch vergleichbare Werte belegt"),
+    "control_identifier_cut": (
+        "{table}: identifiers are written whole, letters included (cut: {items})",
+        "{table}: az azonosítók betűkkel együtt, egészben szerepelnek (megcsonkítva: {items})",
+        "{table}: identifikatorer er skrevet hele, med bogstaver (afkortet: {items})",
+        "{table}: Kennungen sind vollständig geschrieben, samt Buchstaben (abgeschnitten: "
+        "{items})"),
+    "control_identifier_forms": (
+        "{table}: the sources write their identifiers in the same form, or the difference is "
+        "said and makes no gap ({items})",
+        "{table}: a források azonos formában írják az azonosítókat, vagy a különbség ki van "
+        "mondva, és nem csinál hiányt ({items})",
+        "{table}: kilderne skriver deres identifikatorer i samme form, eller forskellen er "
+        "nævnt og skaber ingen mangler ({items})",
+        "{table}: die Quellen schreiben ihre Kennungen in derselben Form, oder der "
+        "Unterschied ist genannt und macht keine Lücke ({items})"),
     "control_header_cells": (
         "{table}: the cells hold values, not a header or a heading ({items})",
         "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",

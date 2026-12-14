@@ -3491,6 +3491,13 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   its values (no list of exceptions) fails as suspicious
   (`control_compare_all_differ`); a cell holding its own column's header or a
   document's heading line ("Consulting hours:") fails (`control_header_cells`);
+- an identifier is kept whole (AK6, `identifier_forms.py`): a cell of an output that no
+  source holds but that a source identifier holds after a letter prefix ("-2611-131" of
+  "B-2611-131") fails (`control_identifier_cut`); two source columns that write the same
+  identifiers in different forms (one side with no letter prefix at all, next to no value
+  equal as written, most equal once the prefix is left out) while an output lists their
+  identifiers fail (`control_identifier_forms`), so a form difference makes no "missing"
+  item silently. The table analyst's prompt keeps codes whole (no substr/ltrim/replace/CAST);
 - `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
   correct, convert, replace ... in the four languages) and the column its message
   names holds no value it did not hold in the result it refines (rows dropped or
