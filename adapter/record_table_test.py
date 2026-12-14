@@ -187,6 +187,81 @@ class ComputeTest(unittest.TestCase):
         self.assertIn("covers the first 120", text)
 
 
+# 53/2 (AK7): a self-join on the supplier counts each ticket once per ticket of another
+# line: Alfa Kft. (4 tickets, 2 lines) came back with 8 tickets and twice its downtime.
+PAIRED_SQL = (
+    "SELECT a.beszallito, COUNT(*) AS jegyek, SUM(a.allasido_perc) AS allasido, "
+    "group_concat(DISTINCT a._row) AS record_rows "
+    "FROM hibajegyek a JOIN hibajegyek b ON a.beszallito = b.beszallito "
+    "AND substr(a.gep, 1, 5) <> substr(b.gep, 1, 5) "
+    "WHERE a.beszallito <> '' GROUP BY a.beszallito")
+ONCE_SQL = (
+    "SELECT beszallito, COUNT(*) AS jegyek, SUM(allasido_perc) AS allasido, "
+    "group_concat(_row) AS record_rows FROM hibajegyek WHERE beszallito <> '' "
+    "GROUP BY beszallito HAVING COUNT(DISTINCT substr(gep, 1, 5)) > 1")
+
+
+class MultipliedTest(unittest.TestCase):
+    QUESTION = "Melyik beszállító alkatrésze hibázik több soron, hány jeggyel?"
+
+    def test_a_join_that_counts_a_record_twice_is_asked_again(self):
+        model = Script(reply(PAIRED_SQL), reply(ONCE_SQL))
+        out = record_table.compute(self.QUESTION, "", [source()], everything, model)
+        self.assertIn("IT COUNTED RECORDS MORE THAN ONCE", model.seen[1][1])
+        self.assertIn("jegyek = 8 for Alfa Kft., but the records of its row give only 4",
+                      model.seen[1][1])
+        text = out["contexts"][0]["text"]
+        self.assertIn("- Alfa Kft. | 4 | 120 | records: HJ-001, HJ-002, HJ-003, HJ-004", text)
+        self.assertEqual(ONCE_SQL, out["info"]["sql"])
+        self.assertEqual([], out["info"]["multiplied_left"])
+        self.assertNotIn("left out", text)
+
+    def test_a_count_still_multiplied_is_left_out_and_said(self):
+        model = Script(reply(PAIRED_SQL), reply(PAIRED_SQL))
+        out = record_table.compute(self.QUESTION, "", [source()], everything, model)
+        text = out["contexts"][0]["text"]
+        self.assertEqual(["jegyek", "allasido"], out["info"]["multiplied_left"])
+        self.assertIn("Result (1 rows): beszallito | records", text)
+        self.assertIn("- Alfa Kft. | records: HJ-001", text)
+        self.assertNotIn("| 8 |", text)
+        self.assertIn("The box left out allasido, jegyek", text)
+
+    def test_a_count_times_a_constant_is_no_quantity(self):
+        made_up = ("SELECT beszallito, COUNT(*) AS jegyek, COUNT(*) * 10 AS allasido, "
+                   "group_concat(_row) AS record_rows FROM hibajegyek WHERE beszallito <> '' "
+                   "GROUP BY beszallito HAVING COUNT(DISTINCT substr(gep, 1, 5)) > 1")
+        model = Script(reply(made_up), reply(made_up))
+        out = record_table.compute(self.QUESTION, "", [source()], everything, model)
+        self.assertIn("allasido is a count multiplied by 10", model.seen[1][1])
+        text = out["contexts"][0]["text"]
+        self.assertEqual(["allasido"], out["info"]["multiplied_left"])
+        self.assertIn("- Alfa Kft. | 4 | records:", text)
+
+    def test_a_join_to_a_second_register_is_held_to_the_records(self):
+        parts = {"id": "alkatreszek", "title": "Alkatrészek", "label": {},
+                 "key_columns": ["Cikkszám"], "columns": ["Cikkszám", "Beszállító"],
+                 "count": 3, "from_text": 0, "folders": [FOLDER],
+                 "rows": [{"record": "p:%d" % i, "corpus_id": "c1", "title": "Alkatrészek",
+                           "path": "%s/~records/alkatreszek/%04d" % (FOLDER, i),
+                           "values": ["A-%d" % i, "Alfa Kft."]} for i in range(3)]}
+        joined = ("SELECT h.beszallito, COUNT(*) AS jegyek, group_concat(DISTINCT h._row) "
+                  "AS record_rows FROM hibajegyek h JOIN alkatreszek p "
+                  "ON p.beszallito = h.beszallito GROUP BY h.beszallito")
+        out = record_table.compute(self.QUESTION, "", [source(), parts], everything,
+                                   Script(reply(joined), reply(joined)))
+        self.assertEqual(["jegyek"], out["info"]["multiplied_left"])
+        self.assertEqual(12, out["info"]["multiplied"][0]["value"])
+
+    def test_a_pair_per_record_and_a_share_are_no_multiplication(self):
+        out = record_table.compute("?", "", [source()], everything, Script(reply(REPEAT_SQL)))
+        self.assertNotIn("multiplied", out["info"])
+        share = ("SELECT beszallito, COUNT(*) * 100.0 / (SELECT COUNT(*) FROM hibajegyek) "
+                 "AS arany, group_concat(_row) AS record_rows FROM hibajegyek "
+                 "GROUP BY beszallito")
+        out = record_table.compute("?", "", [source()], everything, Script(reply(share)))
+        self.assertNotIn("multiplied", out["info"])
+
+
 class PlannerTest(unittest.TestCase):
     def test_the_tool_is_offered_only_with_a_visible_register(self):
         self.assertEqual("", record_table.planner_line([]))
