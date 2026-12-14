@@ -283,7 +283,8 @@ box, modell és GPU nélkül: a nem félretett esetek forrásfájljai egy meghaj
 folyamaton belül, a RAG saját tára indexeli őket (`rag_service/sqlite_store.py`, a
 fallback hash-beágyazással és a teljes szöveges indexszel), és minden eset tesztpromptja
 az adapter javaslat-útján megy át (megnevezett fájl/mappa, tartalomkeresés 20 passzusa,
-a táblák fejlécei a `/rag/table_headers` kódjával, `office_suggest.propose`). Mér:
+a táblák fejlécei a `/rag/table_headers` kódjával, a passzusok vektoros pontszáma és nyelve
+(AK13), `office_suggest.propose`). Mér:
 **fedés** (az eset forrásfájljainak aránya a javaslatban; találat, ha mind), **pontosság**
 (a javasolt fájlok közül a forrásfájlok aránya), **idegen mappák** (a javaslat mappái,
 amelyekben az esetnek nincs fájlja), és a kimaradt fájlok típusonként. Elrendezések:
@@ -300,7 +301,9 @@ méri. Az összesítő az idegen fájl nélküli eseteket és az idegen fájlok 
 (pl. `git show <commit>:adapter/office_suggest.py` kimenetét), így a régi és az új
 ugyanazon a szobán vethető össze. A beágyazás alapból nem a boxé (bge-m3); valódi
 beágyazással `VIVESEC_BACKEND=ollama` és `OLLAMA_URL` (pl. a Spark GPU-kapuja tunnelen,
-csak `/api/embed` hívások) mellett fut. Az abszolút számokat valódi box dönti el, ez két
+csak `/api/embed` hívások) mellett fut. A javaslat a passzusok pontszámát is súlyozza (AK13),
+ezért a fallback-beágyazás pontszámai ott zajnak számítanak: változatok összevetéséhez a
+valódi beágyazás a mérvadó. Az abszolút számokat valódi box dönti el, ez két
 változat összevetésére való. A kimenet
 `<eset>.select.json`, `select-summary.json` és `.md`; fájlneveket idéz, ezért az `--out`
 a repón kívül vagy a `docs/` alatt legyen.

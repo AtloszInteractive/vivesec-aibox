@@ -2554,11 +2554,11 @@ def _review_folders(query, req_scope, access, scope_files, folders, files):
     max_files = min(OFFICE_TASK["max_files"], office_task.MAX_ITEMS)
     try:
         proposal = office_suggest.propose(
-            query, req_scope.drive_roots, scope_files,
-            _suggest_content(query, req_scope, access), max_files=max_files,
+            query, req_scope.drive_roots, scope_files, max_files=max_files,
             within=folders, max_total=OFFICE_TASK["max_files"] * OFFICE_TASK["max_batches"],
             headers=_suggest_headers(req_scope, access, scope_files),
-            identified=_suggest_identified(query, req_scope, access))
+            identified=_suggest_identified(query, req_scope, access),
+            **_suggest_passages(query, req_scope, access))
     except (RagError, OSError, ValueError) as e:
         sys.stderr.write("[adapter] review folders: proposal failed: %s\n" % e)
         return files
@@ -2598,12 +2598,13 @@ def _review_anchor(question, req_scope, access, files):
     write none of the question's words while their names and columns do."""
     limit = FULL_REVIEW["anchor_files"]
     pool = set(files)
-    content = [path for path in _suggest_content(question, req_scope, access) if path in pool]
+    passages = _suggest_passages(question, req_scope, access, within=pool)
+    content = passages["content_paths"]
     ranked = list(dict.fromkeys(content))
     proposal = office_suggest.propose(
-        question, req_scope.drive_roots, files, content, max_files=FULL_REVIEW["max_files"],
+        question, req_scope.drive_roots, files, max_files=FULL_REVIEW["max_files"],
         max_total=FULL_REVIEW["max_files"], headers=_suggest_headers(req_scope, access, files),
-        identified=_suggest_identified(question, req_scope, access))
+        identified=_suggest_identified(question, req_scope, access), **passages)
     picked = [path for path in proposal.get("files") or [] if path in pool]
     # The proposal's files with passages first, best first; then the rest of it.
     order = {path: i for i, path in enumerate(ranked)}
@@ -6403,9 +6404,13 @@ def _suggest_files(req_scope, access, named=()):
     return sorted(out)
 
 
-def _suggest_content(query, req_scope, access):
-    """The source files of a content search for the request, best first. A
-    search that fails leaves the proposal to the file names."""
+def _suggest_passages(query, req_scope, access, within=None):
+    """The content search of a request for office_suggest.propose:
+    {content_paths, content_scores, content_foreign} (AK13: each passage's vector
+    score and whether it is written in another language than the request), its
+    passages kept to the files of `within` when given. A search that fails gives
+    none (the proposal goes by the file names)."""
+    out = {"content_paths": [], "content_scores": None, "content_foreign": None}
     try:
         res = rag_post_json("/rag/search_context",
                             {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
@@ -6415,10 +6420,14 @@ def _suggest_content(query, req_scope, access):
                              "access": access.as_rag()})
     except (RagError, OSError, ValueError) as e:
         sys.stderr.write("[adapter] task proposal: content search failed: %s\n" % e)
-        return []
-    contexts = _visible_contexts(res.get("contexts") or [], access)
-    return [c["source_path"] for c in contexts
-            if c.get("source_path") and req_scope.contains_path(c["source_path"])]
+        return out
+    contexts = [c for c in _visible_contexts(res.get("contexts") or [], access)
+                if c.get("source_path") and req_scope.contains_path(c["source_path"])
+                and (within is None or c["source_path"] in within)]
+    out["content_paths"] = [c["source_path"] for c in contexts]
+    out["content_scores"] = chat_focus.scores_of(contexts)
+    out["content_foreign"] = chat_focus.foreign(query, contexts, llm.detect_lang)
+    return out
 
 
 def _suggest_identified(query, req_scope, access):
@@ -6822,11 +6831,12 @@ def _suggest(user, drive, query, req_scope, access, conversation_id=None, files=
             proposal = None
     if proposal is None:
         proposal = office_suggest.propose(
-            query, req_scope.drive_roots, files, _suggest_content(query, req_scope, access),
-            list((previous or {}).get("items") or []), max_files=max_files,
+            query, req_scope.drive_roots, files,
+            anchors=list((previous or {}).get("items") or []), max_files=max_files,
             within=named_files.folders(query, req_scope.drive_roots, files),
             max_total=max_total, headers=_suggest_headers(req_scope, access, files),
-            identified=_suggest_identified(query, req_scope, access))
+            identified=_suggest_identified(query, req_scope, access),
+            **_suggest_passages(query, req_scope, access))
     # A keyword search's left-out matches are not part of the selection; a chosen
     # folder's files beyond what was proposed are.
     whole = proposal.get("basis") != office_suggest.FROM_SEARCH

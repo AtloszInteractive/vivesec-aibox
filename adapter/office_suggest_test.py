@@ -233,6 +233,59 @@ class ProposeTest(unittest.TestCase):
                         [ROOT], files, content_paths=content, headers=headers)
         self.assertEqual(out["files"], sorted(files[3:5]))
 
+    # AK13 (test 21): the drivers' folder, the return log and the calibration
+    # certificates of one test drive; the content search's passages and their bge-m3
+    # scores as measured for "Kinek jár le valamelyik okmánya a következő 90 napban?
+    # Kérem a listát Excelben, lejárat szerint rendezve."
+    DRIVERS = ROOT + "/O1_Fuvarozo"
+    LOG = ROOT + "/O3_Webshop/visszaru_naplo_2026Q3.xlsx"
+    CERTS = ["%s/O6_Kalibralas/bizonyitvany_ME-%02d.docx" % (ROOT, i) for i in range(1, 7)]
+    O1 = ("Kinek jár le valamelyik okmánya a következő 90 napban? Kérem a listát Excelben, "
+          "lejárat szerint rendezve.")
+
+    def drive(self):
+        sheets = ["%s/sofor_adatlap_%02d.docx" % (self.DRIVERS, i) for i in range(1, 13)]
+        files = sheets + [self.DRIVERS + "/flotta_szabalyzat.docx", self.LOG] + self.CERTS
+        content = [self.DRIVERS + "/flotta_szabalyzat.docx"] + self.CERTS + [self.LOG] * 10
+        scores = [0.583] + [0.448, 0.441, 0.434, 0.443, 0.444, 0.445] + [
+            0.442, 0.449, 0.431, 0.424, 0.44, 0.407, 0.437, 0.449, 0.427, 0.456]
+        headers = {self.LOG: "Sheet: Napló\nColumns: Rendelésszám | Dátum | Termék | "
+                             "Visszaküldés oka | Visszatérítés (Ft)"}
+        return files, content, scores, headers
+
+    def test_the_passage_nearest_by_meaning_outweighs_many_far_ones(self):
+        files, content, scores, headers = self.drive()
+        # without the scores, the many far passages carry it, as before
+        out = s.propose(self.O1, [ROOT], files, content_paths=content, headers=headers)
+        self.assertFalse(any(p.startswith(self.DRIVERS) for p in out["files"]))
+        out = s.propose(self.O1, [ROOT], files, content_paths=content, headers=headers,
+                        content_scores=scores)
+        self.assertEqual(out["files"], sorted(p for p in files if p.startswith(self.DRIVERS)))
+        # the units of many far passages are still offered, unselected
+        self.assertIn(self.LOG, out["doubtful"])
+        self.assertTrue(set(self.CERTS) <= set(out["doubtful"]))
+        # "rendezve" (sorted) is not "Rendelésszám" (order number): two words
+        self.assertFalse(s._same_word("rendezve", "rendelesszam"))
+        self.assertTrue(s._same_word("kerdoiv", "kerdoivkerdeshez"))
+
+    def test_the_copy_in_the_request_s_language_comes_first(self):
+        # "Whose licence or medical certificate expires soon?" on a drive with the
+        # drivers' sheets in Hungarian and in English: the Hungarian ones scored higher
+        en, hu = ROOT + "/O1_Carrier_EN", ROOT + "/O1_Fuvarozo"
+        files = (["%s/driver_record_%02d.docx" % (en, i) for i in range(1, 7)]
+                 + ["%s/sofor_adatlap_%02d.docx" % (hu, i) for i in range(1, 7)])
+        content = files[6:10] + files[:6]
+        scores = [0.624, 0.61, 0.6, 0.59, 0.544, 0.54, 0.53, 0.53, 0.52, 0.52]
+        foreign = [True] * 4 + [False] * 6
+        out = s.propose("Whose licence expires soon?", [ROOT], files, content_paths=content,
+                        content_scores=scores, content_foreign=foreign)
+        self.assertEqual(out["files"], files[:6])
+        # a matter only another language holds, clearly nearer, still wins (AJ16)
+        out = s.propose("Whose licence expires soon?", [ROOT], files, content_paths=content,
+                        content_scores=[0.75, 0.74, 0.73, 0.72] + scores[4:],
+                        content_foreign=foreign)
+        self.assertEqual(out["files"], files[6:])
+
 
 class ExplicitTest(unittest.TestCase):
     FOLDER = ROOT + "/tudaslap"

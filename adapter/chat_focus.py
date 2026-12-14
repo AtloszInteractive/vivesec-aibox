@@ -68,6 +68,8 @@ POOL_TOKENS = 16000
 # X42: the passages a kind of document the question sets beside another one
 # (office_suggest.DOC_KINDS) gets at least, when the focus holds files of it.
 KIND_PASSAGES = 2
+# AK13: how much of a passage its language is told from.
+PASSAGE_SAMPLE = 2000
 # R-K11: what the chat's searches ask the RAG for besides the question: the
 # keyword search by word stems ("vivesecboxon" finds "ViVeSecBox").
 SEARCH_OPTIONS = {"lexical_stems": True}
@@ -224,15 +226,50 @@ def _searched_in(search, question, top_k, max_tokens, paths):
     return _cut(found, top_k, max_tokens)
 
 
-def proposed(question, pool, files, roots, headers=None):
+def proposed(question, pool, files, roots, headers=None, lang_of=None):
     """The files the task proposal's weighing (office_suggest.propose: names,
-    folders, table headers, period, the pool's passages) picks for the question."""
-    proposal = office_suggest.propose(question, roots, files,
-                                      [c.get("source_path") for c in pool
-                                       if c.get("source_path")],
-                                      max_files=BATCH * MAX_BATCHES,
-                                      max_total=BATCH * MAX_BATCHES, headers=headers)
-    return proposal.get("files") or []
+    folders, table headers, period, the pool's passages, their scores and, with
+    `lang_of`, their language against the question's, AK13) picks for the question."""
+    pool = [c for c in pool if c.get("source_path")]
+    return office_suggest.propose(question, roots, files,
+                                  [c.get("source_path") for c in pool],
+                                  max_files=BATCH * MAX_BATCHES,
+                                  max_total=BATCH * MAX_BATCHES, headers=headers,
+                                  content_scores=scores_of(pool),
+                                  content_foreign=foreign(question, pool, lang_of)
+                                  ).get("files") or []
+
+
+def scores_of(contexts):
+    """The vector score of each passage, or None when one lacks it."""
+    scores = [c.get("score") for c in contexts]
+    return scores if scores and all(isinstance(s, (int, float)) for s in scores) else None
+
+
+def foreign(question, contexts, lang_of):
+    """[True for a passage written in another language than `question`], or None when
+    the question's language is not known (AK13). A passage's language is its unit's
+    (office_suggest.unit: a folder, or a code group of it): the one most of the unit's
+    passages are written in, none on a tie; a short passage of terms alone (a policy's
+    "Zahlungsziel höchstens 45 Tage") says too little on its own."""
+    if lang_of is None or not contexts:
+        return None
+    asked = lang_of(question or "")
+    if not asked:
+        return None
+    votes = {}
+    for context in contexts:
+        written = lang_of((context.get("text") or "")[:PASSAGE_SAMPLE])
+        if written:
+            count = votes.setdefault(office_suggest.unit(context.get("source_path") or ""), {})
+            count[written] = count.get(written, 0) + 1
+    language = {}
+    for key, count in votes.items():
+        ranked = sorted(count.values(), reverse=True)
+        if len(ranked) == 1 or ranked[0] > ranked[1]:
+            language[key] = max(count, key=count.get)
+    return [language.get(office_suggest.unit(c.get("source_path") or ""), asked) != asked
+            for c in contexts]
 
 
 def _within(search, question, top_k, max_tokens, paths, wide=None):
@@ -362,7 +399,7 @@ def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=N
     # terms), and a focus doubtful in either gives way. The pick itself stays the
     # question's.
     weighing = "\n".join([naming] + also)
-    picked = proposed(naming, pool, files, roots, headers)
+    picked = proposed(naming, pool, files, roots, headers, lang_of)
     if picked:
         found = [c for c in _within(search, question, top_k, max_tokens, picked, wide)
                  if keep(c.get("source_path"))]
@@ -491,7 +528,7 @@ def _one_language(contexts, top_k, max_tokens, lang, lang_of, info, group_of=Non
         info["translations"] = len(gone)
     kept = [c for c in contexts if id(c) not in gone]
     if group_of is not None:
-        return coherent(kept, top_k, max_tokens, group_of, question, info)
+        return coherent(kept, top_k, max_tokens, group_of, question, info, lang, lang_of)
     return _cut(kept, top_k, max_tokens)
 
 
@@ -564,26 +601,71 @@ def strays(contexts, group_of, question=None):
     return out, main
 
 
-def coherent(contexts, top_k, max_tokens, group_of, question=None, info=None):
+def coherent(contexts, top_k, max_tokens, group_of, question=None, info=None, lang=None,
+             lang_of=None):
     """_cut of `contexts` (best first) with its strays left out, their places going to
-    the next passages of the main folders; info["strays"] says how many when any."""
+    the next passages of the main folders; info["strays"] says how many when any. With
+    the answer's language `lang` and `lang_of`, a main folder written in another
+    language gives way to one written in `lang` (other_language); info["other_language"]
+    says how many passages."""
     first = _cut(contexts, top_k, max_tokens)
     gone, main = strays(first, group_of, question)
+    other = other_language(first, group_of, lang, lang_of)
+    if other:
+        dropped = {id(c) for c in first if group_of(c.get("source_path") or "") in other}
+        gone = gone | dropped
+        main = (main | {group_of(c.get("source_path") or "") for c in first}) - other
+        if info is not None:
+            info["other_language"] = len(dropped)
     if not gone:
         return first
-    if info is not None:
-        info["strays"] = len(gone)
+    if info is not None and gone - (dropped if other else set()):
+        info["strays"] = len(gone - (dropped if other else set()))
     chosen = {id(c) for c in first}
     return _cut([c for c in contexts if id(c) not in gone and (
         id(c) in chosen or group_of(c.get("source_path") or "") in main)], top_k, max_tokens)
 
 
+def other_language(contexts, group_of, lang, lang_of):
+    """AK13 (test 21): the folders of `contexts` that give way to a folder written in
+    the answer's language `lang`: a German question about contract versions got the
+    passages of the German contracts and of the drive's Hungarian copy of the case
+    beside them, and the answer mixed EUR and Ft. A folder whose passages are written
+    mostly in another language gives way when a folder in `lang` stands no more than
+    office_suggest.FOREIGN_PENALTY below it by score; a matter only another language
+    holds, clearly nearer, stays (AJ16). A folder's language is the one most of its
+    passages are written in."""
+    if not lang or lang_of is None:
+        return set()
+    votes, best = {}, {}
+    for context in contexts:
+        group = group_of(context.get("source_path") or "")
+        best[group] = max(best.get(group, 0.0), float(context.get("score") or 0.0))
+        written = lang_of((context.get("text") or "")[:PASSAGE_SAMPLE])
+        if written:
+            count = votes.setdefault(group, {})
+            count[written] = count.get(written, 0) + 1
+    language = {}
+    for group, count in votes.items():
+        ranked = sorted(count.values(), reverse=True)
+        if len(ranked) == 1 or ranked[0] > ranked[1]:
+            language[group] = max(count, key=count.get)
+    native = [g for g in best if language.get(g) == lang]
+    if not native:
+        return set()
+    near = max(best[g] for g in native)
+    return {g for g in best if language.get(g) and language[g] != lang
+            and best[g] - office_suggest.FOREIGN_PENALTY <= near}
+
+
 def question_terms(question):
     """The terms a passage can share with the question: its words that can name
-    something (office_suggest.keywords) and its codes ("d207")."""
+    something (office_suggest.keywords), each word once whatever its forms ("changed",
+    "changes", AK13), and its codes ("d207")."""
     words = [w for w in office_suggest.keywords(question)
              if w not in office_suggest._TASK_VERBS]
-    return words, question_codes(question)
+    family = office_suggest._families(words)
+    return [w for w in words if family[w] == w], question_codes(question)
 
 
 def _shared(terms, text):
@@ -621,11 +703,14 @@ def weak(question, found, pool, picked):
     search's best passage lies outside the picked files and writes at least as many
     of the question's terms as the best passage inside them (X39: a "Kezdje itt"
     file whose name writes "partnerportál" took the focus, the lead protection
-    rules in another folder ranked first). A guide's passage (41/4) is passed over."""
+    rules in another folder ranked first). A guide's passage (41/4) is passed over.
+    AK13: a best passage that writes none of the terms says nothing (an English
+    translation of a German question beside the German contracts it found)."""
     inside = set(picked)
     pool = [c for c in pool if not secondary_source.says_nothing_of_place(c)]
     if not pool or not found or pool[0].get("source_path") in inside:
         return False
     terms = question_terms(question)
     best_in = max(_shared(terms, c.get("text")) for c in found)
-    return _shared(terms, pool[0].get("text")) >= best_in
+    outside = _shared(terms, pool[0].get("text"))
+    return outside > 0 and outside >= best_in

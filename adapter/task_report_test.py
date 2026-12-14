@@ -2064,5 +2064,26 @@ class JoinedSumTest(unittest.TestCase):
             self.assertEqual(tr.joined_sums(kept), kept)
 
 
+class ReadableValuesTest(unittest.TestCase):
+    def test_a_category_the_query_made_up_is_shown_as_words(self):
+        # AK15 (test 21): "minőségi_hiba" in the return reasons' table, written by the
+        # query's CASE, not by the log; a code the log itself writes stays as written
+        store = TableStore()
+        store.load("naplo", ["Visszaküldés oka", "Cikkszám"],
+                   [["Kicsi a méret", "SKU_12"], ["Sérülten érkezett", "SKU_14"]])
+        table = {"origin": "query", "formats": ["auto", "auto", "number"],
+                 "rows": [["minőségi_hiba", "SKU_12", 3], ["Kicsi a méret", "SKU_14", 5],
+                          ["szállítás_késés", "rendelés_azonosító", 1]]}
+        recipe = {"origin": "recipe", "formats": ["auto"], "rows": [["ok_kod"]]}
+        report = {"tables": [table, recipe], "editor": {}}
+        tr._readable_values(report, store, texts=[("leiras.docx", "rendelés_azonosító")])
+        self.assertEqual(table["rows"], [["Minőségi hiba", "SKU_12", 3],
+                                         ["Kicsi a méret", "SKU_14", 5],
+                                         ["Szállítás késés", "rendelés_azonosító", 1]])
+        self.assertEqual(recipe["rows"], [["ok_kod"]])
+        self.assertEqual(report["editor"]["labelled_values"], 2)
+        store.close()
+
+
 if __name__ == "__main__":
     unittest.main()

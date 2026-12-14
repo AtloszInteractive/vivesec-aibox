@@ -4287,6 +4287,14 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
   deepest folder holding every file of the scope on the drive, so the sub-folders
   of one pack count as one. Named files, a code and a named folder are not
   touched. `office_focus.strays` counts the passages that gave way.
+- **One language** (AK13, `chat_focus.other_language`): a folder of the passages
+  written mostly in another language than the answer's gives way to a folder written
+  in it that stands no more than `FOREIGN_PENALTY` (0.10) below it by score (a German
+  question got the German contract versions and the drive's Hungarian copy of the case,
+  EUR and Ft mixed); a matter only another language holds, clearly nearer, stays.
+  `office_focus.other_language` counts the passages that gave way. The focus's check
+  with the translation's terms (`weak`) no longer counts a best passage that writes none
+  of them, and the forms of one word ("changed", "changes") count once.
 
 No new variable for R-K9 (AJ16 added `ADAPTER_CROSS_LINGUAL` and
 `ADAPTER_TRANSLATE_TIMEOUT`). The Matrix AI is unchanged. Measured without a box by
@@ -4553,7 +4561,12 @@ overlap a chunk repeats from the one before read once, rows the file itself repe
 kept); the answer debug lists them under `whole_tables`. UC39's time sheet came in five
 overlapping passages that missed the client's first rows (T-200 counted twice, the
 margin with no hours). A larger table, one the index truncated or with rows not
-indexed, keeps its passages. `billed_offset.repair`: still A − B = C after the second
+indexed, keeps its passages. AK15 (test 21: an English return-log question read 6 rows
+of about a hundred and gave the wrong reasons): the table at least half of the passages
+come from is given whole up to 40 000 characters (`FOCUS_LIMIT`), followed by the box's
+count lines (`[Box count…]`): its rows and the total of its first amount column, and per
+category column (`register_tally._breakdowns`) the rows and amounts by value, the
+values and the currency as the file writes them. `billed_offset.repair`: still A − B = C after the second
 call, C is written as A (the unbilled items' sum), the "− B" of the calculation and a
 table row or clause that only takes B off go (a margin line keeps B), and a note says
 the box corrected it; when the check still finds the fault, the answer keeps its note
@@ -5335,7 +5348,13 @@ the arithmetic finds wrong still is.
   writes it as an identifier (`unit_price` in a CSV export); any other alias
   goes to the editor to be written as words. When the editor leaves out more
   than half of the translations,
-  its one correction call asks for them (with the numbers, if any).
+  its one correction call asks for them (with the numbers, if any). AK15 (test 21: a
+  return reasons' table showed "minőségi_hiba", a category the query made up): a text
+  cell of a query's table written as an identifier that no source table and no document
+  writes is shown as words ("Minőségi hiba", `_readable_values`, counted in
+  `editor.labelled_values`); a value the sources write stays as written. The planner and
+  the analyst are told to group by a text column's values as the table writes them,
+  never into labels of their own unless the request names the groups.
 - **Workbook**: an overview sheet first (title, status, request, summary, each
   table with its sheet and how the report shows it, parameters, controls), then
   one sheet per table with a frozen,
@@ -5457,7 +5476,20 @@ no other unit near it outnumbers in the request's words (in its names, folder or
 headers) and that holds at least half of the content search's passages and twice those
 of any other is the best unit, no folder without it goes whole, and a unit of no more
 words with less than half of its passages is listed unselected. An identifier still
-decides over the passages, and more words do. A unit that only the content search brings is listed
+decides over the passages, and more words do. AK13 (test 21: "Kinek jár le valamelyik
+okmánya…?" went to a return log and calibration certificates, whose many rows matched
+the request's general words in the keyword search, over the drivers' folder nearest to
+it by meaning; a request in one language counted the passages of the case's copy in
+another): the task proposal, the chat's focus and the full review's anchors give
+`propose` each passage's vector score (`content_scores`) and whether its unit is written
+in another language than the request (`content_foreign`, `chat_focus.foreign`: the
+language most of the unit's passages are written in). A passage within `NEAR_SCORE`
+(0.05) of the best one is near the request, one further below weighs `FAR_SHARE` (0.25)
+of a passage, and a passage of another language stands `FOREIGN_PENALTY` (0.10) lower;
+the content search then decides by the near passages (one is enough when no other unit
+has one), the unit of the nearest passage always weighed. Without the scores (an older
+caller) nothing changes. "rendezve" no longer matches "Rendelésszám" (a long compound
+needs a common start of `MIN_STEM` letters). A unit that only the content search brings is listed
 unselected when another unit fits by name, headers or an identifier. A keyword several
 files of one unit write counts whole once there, a quarter on the others (a folder of
 "ft_teszt.*" files does not win on repetition); a short file name word does not match a

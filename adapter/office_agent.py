@@ -501,8 +501,11 @@ PLANNER = (
     "first, rows of the same value sharing one rank (RANK() OVER (ORDER BY value DESC)); a "
     "total row (Összesen, Összeg, Végösszeg, Total, Gesamt, I alt, Összeredmény) gets no rank "
     "and is not counted in the ranking.\n"
+    "- A breakdown by a text column (a reason, a category, a status) groups by its values "
+    "as the table writes them; the plan never sorts them into groups or labels of its own "
+    "unless the request names the groups.\n"
     "- An output table that lists items or source rows carries their identifying and "
-    " or source rows carries their identifying and "    "descriptive columns (codes, names, dates, partner, currency) and the input values its "
+    "descriptive columns (codes, names, dates, partner, currency) and the input values its "
     "figures come from (e.g. both periods' amounts next to their difference), so every row "
     "can be checked. A list of exceptions carries the amount at stake as a number.\n"
     "- An output with one row per item of a coded list (requirement codes, clause or point "
@@ -701,6 +704,9 @@ ANALYST = (
     "NULL AND trim(key) <> ''), unless the task asks for them; a group's descriptive values "
     "(a name, a partner) come from its own rows, never MAX() or MIN() over rows that hold "
     "different ones.\n"
+    "- A breakdown by a text column (a reason, a category, a status) groups by its values "
+    "exactly as the table writes them and shows them so: never map them into categories or "
+    "labels of your own (CASE ... THEN 'quality_issue') unless the task names the groups.\n"
     'Reply with one JSON object only: {"sql": "<the query>", "percent": ["<alias of a '
     'column holding a fraction to show as a percentage>"]}'
 )
