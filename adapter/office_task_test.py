@@ -119,6 +119,9 @@ class ResultNameTest(unittest.TestCase):
     def test_the_name_is_the_time_and_the_cut_title(self):
         name = office_task.result_name('Költség: "Q3"/2025 *végleges*', "docx", now=0)
         self.assertRegex(name, r"^\d{4}-\d\d-\d\d \d\d-\d\d Költség Q3 2025 végleges\.docx$")
+        for labelled in ("Title: Költség", "Title Költség", "**Title:** Költség"):
+            self.assertRegex(office_task.result_name(labelled.replace("*", ""), "pdf", now=0),
+                             r"^\d{4}-\d\d-\d\d \d\d-\d\d Költség\.pdf$")
         self.assertRegex(office_task.result_name("", "xlsx", now=0), r" result\.xlsx$")
         self.assertRegex(office_task.result_name(" .. ", "xlsx", now=0), r" result\.xlsx$")
         long = office_task.result_name("x" * 300, "docx", now=0)
