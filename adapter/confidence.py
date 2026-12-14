@@ -617,7 +617,10 @@ def withheld(lang, answer, contexts, ungrounded=(), button=None):
 
 def audit_id(user, drive, query, answer, now=None):
     """Deterministic local audit hash for the footer (no I/O, replayable
-    within the same minute; `now` injectable for tests)."""
+    within the same minute; `now` injectable for tests). By design: the same user, scope,
+    question and answer in the same minute give the same id (AK25: two runs of one
+    question that came out alike share it; a run a minute later, or one that answers
+    differently, has its own), so the id can be recomputed from the record."""
     now = now if now is not None else time.time()
     basis = "\x00".join([user or "", drive or "", query or "", answer or "",
                          str(int(now // 60))])

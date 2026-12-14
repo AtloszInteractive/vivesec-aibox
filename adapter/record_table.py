@@ -38,6 +38,7 @@ import json
 import re
 import unicodedata
 
+import group_checks
 import sql_repair
 import tablestore
 
@@ -494,6 +495,31 @@ def _held_to_records(loaded, base, system, model, info, result, sql, computes):
     return result, sql, computes, bad
 
 
+def _keyless_note(loaded, sql):
+    """AJ3 (AK25): how many records have no value in the column the query groups by, as
+    group_checks says it for an Office task; "" when the query groups by no source column
+    or none of the records is without one."""
+    for clause in group_checks._clauses([sql or ""]):
+        word = re.search(r"([A-Za-z_]\w*)\s*$", clause.split(",")[0].strip().strip('"`[]'))
+        if not word:
+            continue
+        for entry in loaded.store.catalog():
+            names = [column["name"].lower() for column in entry.get("columns") or []]
+            if entry.get("kind") != "source" or word.group(1).lower() not in names:
+                continue
+            at = names.index(word.group(1).lower())
+            rows = [row for (table, _), (_, row) in loaded.records.items()
+                    if table == entry["name"]]
+            missing = sum(1 for row in rows
+                          if group_checks.empty((row.get("values") or [None] * (at + 1))[at]))
+            if missing:
+                column = entry["columns"][at].get("original") or word.group(1)
+                return ("The column \"%s\" is empty in %d of the %d records: they belong to no "
+                        "group, and the result does not count them. Say so in the answer."
+                        % (column, missing, len(rows)))
+    return ""
+
+
 def _contexts(loaded, result, computes, from_text, truncated, info, left_out=()):
     names = result["columns"]
     keep = [i for i, n in enumerate(names) if n != ROWS_COLUMN]
@@ -548,6 +574,9 @@ def _contexts(loaded, result, computes, from_text, truncated, info, left_out=())
                      "column holds, and asked again did not set it right. Do not state, "
                      "estimate or compute these figures; say that the box could not count "
                      "them reliably." % ", ".join(sorted({item["column"] for item in left_out})))
+    keyless = _keyless_note(loaded, info.get("sql"))
+    if keyless:
+        notes.append(keyless)
     shown_rows = result["row_count"] - dropped
     if shown_rows:
         body = ["Result (%d rows): %s%s" % (shown_rows,

@@ -45,6 +45,9 @@ MAX_OFFSET_MINUTES = 14 * 60    # UTC-12:00 .. UTC+14:00
 _ON = ("on", "true", "1", "yes")
 _OFF = ("", "off", "false", "0", "no")
 _UNSAFE_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]+')
+# AK25: a model that writes its title field's label into it ("Title: Report", "Title Report")
+_TITLE_LABEL = re.compile(r"^\s*(?:(?:title|titel|titre|c[ií]m)\s*[:\-\u2013\u2014]\s*|title\s+(?=\S))",
+                          re.IGNORECASE)
 
 
 def _warn(message):
@@ -612,7 +615,8 @@ def result_name(title, fmt, now=None, offset=None):
     the time is the caller's local time when the request gave its UTC offset (with a
     dash: a bare "2023" reads as a year)."""
     stamp = time.strftime("%Y-%m-%d %H-%M", local_time(now, offset))
-    short = cut_title(" ".join(_UNSAFE_NAME.sub(" ", str(title or "")).split()), MAX_TITLE_CHARS)
+    title = _TITLE_LABEL.sub("", str(title or ""))
+    short = cut_title(" ".join(_UNSAFE_NAME.sub(" ", title).split()), MAX_TITLE_CHARS)
     short = short.rstrip(" .").lstrip(". ")
     name = "%s %s.%s" % (stamp, short or "result", fmt)
     try:

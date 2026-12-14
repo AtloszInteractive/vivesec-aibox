@@ -137,6 +137,9 @@ class ComputeTest(unittest.TestCase):
         self.assertIn("- Alfa Kft. | 2 | records: HJ-001, HJ-002, HJ-003, HJ-004", head)
         self.assertNotIn("Gamma", head)
         self.assertNotIn("Béta", head)
+        self.assertRegex(head, r'The column "Beszállító" is empty in \d+ of the 120 records')
+        self.assertNotIn("is empty in", record_table.compute(
+            "?", "", [source()], everything, Script(reply(REPEAT_SQL)))["contexts"][0]["text"])
 
     def test_an_empty_value_is_no_group_of_the_result(self):
         sql = ("SELECT beszallito, count(DISTINCT gep) AS gepek, group_concat(_row) AS "

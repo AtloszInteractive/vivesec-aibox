@@ -1268,8 +1268,45 @@ def strip_reasoning(text):
                     continue
                 line = line[0].upper() + line[1:]
         lines.append(line)
-    cleaned = "\n".join(lines).strip()
+    cleaned = _drop_repeated_tables("\n".join(lines)).strip()
     return cleaned if cleaned or not out.strip() else (text or "").strip()
+
+
+def _drop_repeated_tables(text):
+    """AK25: a table the answer already shows (same rows, whitespace aside) is not shown
+    a second time, as when the request asks to save it to Excel and the model writes
+    the table again around the offer. Only whole markdown tables of a header, a divider
+    and a row at least, outside fenced blocks; everything else stays verbatim."""
+    if text.count("|") < 12:
+        return text
+    lines, out, seen, block, fenced = text.split("\n"), [], set(), [], False
+
+    def flush():
+        if not block:
+            return
+        key = tuple(" ".join(row.split()) for row in block)
+        if len(block) >= 3 and key in seen:
+            while out and not out[-1].strip():
+                out.pop()
+            out.append("")
+            return
+        seen.add(key)
+        out.extend(block)
+
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            flush()
+            block.clear()
+            fenced = not fenced
+            out.append(line)
+        elif not fenced and line.lstrip().startswith("|"):
+            block.append(line)
+        else:
+            flush()
+            block.clear()
+            out.append(line)
+    flush()
+    return "\n".join(out)
 
 
 def _build_guard(lang, has_history=False, office=None, chat=False):
