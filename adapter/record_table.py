@@ -22,6 +22,15 @@ context each, verbatim, so the answer cites them. A query that cannot be made
 to run gives a note instead: the answer must not state a count or a "none" as
 complete.
 
+53/2 (AK7): "Melyik beszállító alkatrésze hibázik több soron?" came back with the right
+suppliers but 7-15 times their tickets (Fertő 296 of 120 tickets in all) and a downtime
+of tickets x 10: a join repeated each ticket once per row it matched, and a quantity no
+column holds was made from a count. Every result is now held to the records: a count
+(COUNT without DISTINCT) above the records of the tables or of the records its row
+rests on, a SUM above its column's total over the same records, or a count or sum
+multiplied by a constant is asked again once with what is wrong; a figure still so is
+left out of the result, and the answer is told not to state it.
+
 The model never writes into the tables and sees only what the caller may see.
 Stdlib only.
 """
@@ -60,7 +69,16 @@ PROMPT = (
     "first event (who did it, what it was) comes from a, one attributed to the later one "
     "from b;\n"
     "- a record with an empty value stays out of a grouping or pairing by that column "
-    "(column IS NOT NULL AND column <> '');\n"
+    "(column IS NOT NULL AND column <> ''), never out of a count or sum by another "
+    "column;\n"
+    "- every record is counted and summed once: a JOIN repeats a record once for each row "
+    "it matches, so over a join count COUNT(DISTINCT a._row) and sum over the distinct "
+    "records (a subquery), and decide with EXISTS or IN rather than joining another table "
+    "only to filter;\n"
+    "- a quantity no column holds (a downtime, a cost, a duration) is never made from a "
+    "count or a constant: leave it out;\n"
+    "- where the records of a result row share an identifier (a lot, a batch, a serial), "
+    "add it (group_concat(DISTINCT lot)), so a common one shows;\n"
     "- a unit the question names that no column is, but that the values of a column hold "
     "(a line in a machine code 'Line 2 / M04', a year in a date), is taken from those "
     "values (substr, instr, strftime), never replaced by the whole column: two machines of "
@@ -230,6 +248,165 @@ def _run_sql(store, sql):
         return None, str(error), sql
 
 
+_AGGREGATE = re.compile(r"(?is)\b(count|sum|total)\s*\(\s*(distinct\b)?([^()]*)\)")
+_ALIAS = re.compile(r'(?is)\s*(?:as\s+)?["`\[]?([^\W\d]\w*)["`\]]?\s*(?=,|\bfrom\b|$)')
+_TIMES_AFTER = re.compile(r"(?s)\s*\*\s*(\d+(?:\.\d+)?)")
+_TIMES_BEFORE = re.compile(r"(?s)(\d+(?:\.\d+)?)\s*\*\s*$")
+_JOINED = re.compile(r'(?is)\bjoin\b|\bfrom\s+["`\[]?\w+["`\]]?(?:\s+(?:as\s+)?\w+)?\s*,')
+_COLUMN_ARG = re.compile(r'(?s)^\s*(?:\w+\s*\.\s*)?["`\[]?(\w+)["`\]]?\s*$')
+_ITEM_START = re.compile(r"(?is)(?:,|\bselect|\bselect\s+distinct|\ball)\s*$")
+# a share (x 100) or a cast to a decimal (x 1.0) is no quantity of its own
+_NEUTRAL_FACTORS = {1.0, 100.0}
+_TOLERANCE = 0.005
+
+
+def _aggregates(sql, columns):
+    """[{column, kind, arg}] of the result columns the query makes with an aggregate as
+    a select item of its own: kind "count" (COUNT without DISTINCT), "sum" (SUM or TOTAL
+    of one column, `arg`) or "scaled" (a count multiplied by a constant: a quantity no
+    column holds). An aggregate inside a larger expression (a ratio, a HAVING) is none."""
+    sql = sql or ""
+    out, seen = [], set()
+    for match in _AGGREGATE.finditer(sql):
+        function, distinct, arg = match.group(1).lower(), match.group(2), match.group(3)
+        start, end, factor = match.start(), match.end(), None
+        times = _TIMES_AFTER.match(sql, end)
+        before = _TIMES_BEFORE.search(sql[:start])
+        if times:
+            factor, end = float(times.group(1)), times.end()
+        elif before:
+            factor, start = float(before.group(1)), before.start()
+        if not _ITEM_START.search(sql[:start]):
+            continue
+        alias = _ALIAS.match(sql, end)
+        if alias:
+            column = tablestore.clean_name(alias.group(1))
+        elif re.match(r"(?is)\s*(?:,|\bfrom\b|$)", sql[end:]):
+            # no alias: SQLite names the column by the expression as written
+            column = tablestore.clean_name(sql[start:end])
+        else:
+            continue
+        if column not in columns or column in seen or column == ROWS_COLUMN:
+            continue
+        if factor is not None:
+            if function == "count" and factor not in _NEUTRAL_FACTORS:
+                seen.add(column)
+                out.append({"column": column, "kind": "scaled", "factor": factor})
+            continue
+        if distinct:
+            continue
+        if function == "count":
+            seen.add(column)
+            out.append({"column": column, "kind": "count"})
+        else:
+            found = _COLUMN_ARG.match(arg or "")
+            if found:
+                seen.add(column)
+                out.append({"column": column, "kind": "sum", "arg": found.group(1)})
+    return out
+
+
+def _number(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(str(value).strip())
+    except ValueError:
+        return None
+
+
+def _column_total(loaded, arg, rows=None):
+    """The total of |arg| over the records of the table that holds the column (over the
+    `rows` numbers only, when given); None when no loaded table holds it."""
+    for table, _, _ in loaded.tables:
+        where = ""
+        if rows is not None:
+            where = " WHERE _row IN (%s)" % ",".join(str(n) for n in sorted(rows)) \
+                if rows else " WHERE 0"
+        try:
+            found = loaded.store.query('SELECT TOTAL(ABS("%s")) FROM "%s"%s' % (
+                arg.replace('"', ""), table, where))
+        except tablestore.TableError:
+            continue
+        return float(found["rows"][0][0] or 0)
+    return None
+
+
+def multiplied(loaded, sql, result):
+    """53/2 (AK7): [{column, kind, row, value, bound, why}] of the figures of a result no
+    computation that counts each record once gives: over a join, a count above the
+    records of the tables (in one row or all rows together) or above the records its row
+    rests on, a sum above its column's total over the same records; and any count
+    multiplied by a constant (a quantity no column holds)."""
+    columns = result["columns"]
+    joined = bool(_JOINED.search(sql or ""))
+    records = max((n for _, _, n in loaded.tables), default=0)
+    rows_at = columns.index(ROWS_COLUMN) if ROWS_COLUMN in columns else None
+    found = []
+    for spec in _aggregates(sql, columns):
+        at = columns.index(spec["column"])
+        label = lambda row: _shown(row[0]) if row else ""  # noqa: E731
+        if spec["kind"] == "scaled":
+            found.append(dict(spec, row="", value=None, bound=None,
+                              why="a count multiplied by %s" % _shown(spec["factor"])))
+            continue
+        if not joined:
+            continue
+        values = [(row, _number(row[at])) for row in result["rows"]]
+        values = [(row, v) for row, v in values if v is not None]
+        if spec["kind"] == "count":
+            whole = records
+        else:
+            whole = _column_total(loaded, spec["arg"])
+            if whole is None:
+                continue
+        bad = None
+        for row, value in values:
+            cited = set(_row_numbers(row[rows_at])) if rows_at is not None else set()
+            if spec["kind"] == "count":
+                own = len(cited) if cited else None
+            else:
+                own = _column_total(loaded, spec["arg"], cited) if cited else None
+            for bound, what in ((whole, "all the records"), (own, "the records of its row")):
+                if bound is not None and abs(value) > bound * (1 + _TOLERANCE) + _TOLERANCE:
+                    bad = (label(row), value, bound, what)
+                    break
+            if bad:
+                break
+        if bad is None and len(values) > 1:
+            total = sum(abs(v) for _, v in values)
+            if total > whole * (1 + _TOLERANCE) + _TOLERANCE:
+                bad = ("", total, whole, "all the records (the rows together)")
+        if bad:
+            found.append(dict(spec, row=bad[0], value=bad[1], bound=bad[2], why=bad[3]))
+    return found
+
+
+def _multiplied_hint(found, records):
+    parts = []
+    for item in found:
+        if item["kind"] == "scaled":
+            parts.append("%s is %s: a quantity no column holds" % (item["column"], item["why"]))
+        else:
+            parts.append("%s = %s%s, but %s give only %s" % (
+                item["column"], _shown(item["value"]),
+                " for %s" % item["row"] if item["row"] else "", item["why"],
+                _shown(item["bound"])))
+    return ("IT COUNTED RECORDS MORE THAN ONCE OR MADE UP A QUANTITY: %s (the tables hold %d "
+            "records). A JOIN repeats a record once for each row it matches: count "
+            "COUNT(DISTINCT a._row), sum over the distinct records (a subquery), decide with "
+            "EXISTS or IN instead of joining only to filter, and leave out a quantity no "
+            "column holds. Write a corrected query." % ("; ".join(parts), records))
+
+
+def _without(result, drop):
+    keep = [i for i, c in enumerate(result["columns"]) if c not in drop]
+    return dict(result, columns=[result["columns"][i] for i in keep],
+                rows=[[row[i] for i in keep] for row in result["rows"]])
+
+
 def compute(question, standalone, sources, visible, model, truncated=False):
     """The contexts and notes of one table question.
 
@@ -283,10 +460,41 @@ def compute(question, standalone, sources, visible, model, truncated=False):
             "The box could not compute this over the rows of the register (%s). Do not state "
             "a count, a ranking or that there is none as if every record had been checked."
             % (error or "no query")], "info": info, "labels": []}
-    return _contexts(loaded, result, computes, from_text, truncated, info)
+    result, sql, computes, left_out = _held_to_records(loaded, base, system, model, info,
+                                                       result, sql, computes)
+    return _contexts(loaded, result, computes, from_text, truncated, info, left_out)
 
 
-def _contexts(loaded, result, computes, from_text, truncated, info):
+def _held_to_records(loaded, base, system, model, info, result, sql, computes):
+    """53/2 (AK7): a result whose counts or sums no computation over each record once
+    gives (multiplied) is asked again once with what is wrong; the better of the two is
+    kept, and a figure still wrong is left out of it. Returns (result, sql, computes,
+    the columns left out with why)."""
+    bad = multiplied(loaded, sql, result) if result["row_count"] else []
+    if not bad:
+        return result, sql, computes, []
+    records = sum(n for _, _, n in loaded.tables)
+    info["multiplied"] = [{k: v for k, v in item.items() if k in ("column", "kind", "value",
+                                                                     "bound")}
+                          for item in bad]
+    info["tries"] += 1
+    reply = _ask(model, system, "%s\n\nYOUR PREVIOUS QUERY:\n%s\n%s" % (
+        base, sql, _multiplied_hint(bad, records)))
+    new_sql, new_computes = parse_reply(reply)
+    if new_sql and new_sql != sql:
+        again, error, new_sql = _run_sql(loaded.store, new_sql)
+        if error is None and again["row_count"]:
+            still = multiplied(loaded, new_sql, again)
+            if len(still) < len(bad):
+                result, sql, computes, bad = again, new_sql, new_computes or computes, still
+                info["sql"] = sql
+    info["multiplied_left"] = [item["column"] for item in bad]
+    if bad:
+        result = _without(result, {item["column"] for item in bad})
+    return result, sql, computes, bad
+
+
+def _contexts(loaded, result, computes, from_text, truncated, info, left_out=()):
     names = result["columns"]
     keep = [i for i, n in enumerate(names) if n != ROWS_COLUMN]
     rows_at = names.index(ROWS_COLUMN) if ROWS_COLUMN in names else (
@@ -334,6 +542,12 @@ def _contexts(loaded, result, computes, from_text, truncated, info):
     if dropped:
         notes.append("%d result row%s with an empty %s left out: an empty value is no group."
                      % (dropped, "" if dropped == 1 else "s", names[keep[0]]))
+    if left_out:
+        notes.append("The box left out %s: the query counted records more than once (a join "
+                     "repeats a record for each row it matches) or made up a quantity no "
+                     "column holds, and asked again did not set it right. Do not state, "
+                     "estimate or compute these figures; say that the box could not count "
+                     "them reliably." % ", ".join(sorted({item["column"] for item in left_out})))
     shown_rows = result["row_count"] - dropped
     if shown_rows:
         body = ["Result (%d rows): %s%s" % (shown_rows,

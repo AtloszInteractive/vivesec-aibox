@@ -35,6 +35,7 @@ import name_guard
 import net_gross
 import record_twice
 import register_claims
+import total_check
 import self_correction
 import secondary_source
 import spelling
@@ -1696,6 +1697,8 @@ def arith_rule(wrong):
 
 # 34/4 decision: a calculation still wrong after the second call gets its computed result
 ARITH_FIXED_LABEL = "(wrong calculation: set to its computed result)"
+# 53/2 (AK10): a total its listed items do not add up to, still so after the second call
+TOTAL_FIXED_LABEL = "(wrong total: set to the sum of its items)"
 ARITH_FIXED_NOTES = {
     "Hungarian": "A box kijavította a válasz számítását (%s); a lépéseket ellenőrizze a "
                  "forrásokban.",
@@ -2029,8 +2032,11 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
     mixed = net_gross.found(content, contexts or ()) if content else []
     # 44/4 (AF5, UC29): a contradiction or a count both tables' rows do not bear out
     claims = register_claims.found(content, contexts) if content and contexts else []
+    # 53/2 (AK10): "Total: USD 13,999" under four orders that add up to 14,001
+    total_sources = [question or ""] + documents
+    totals = total_check.found(content, total_sources) if content else []
     if foreign or english or bare or clash or wrong or verdict or corrected or lead or owned \
-            or any(asked_41) or mixed or claims:
+            or any(asked_41) or mixed or claims or totals:
         sys.stderr.write("[adapter] answer: %s, asked again\n" % " and ".join(
             what for what, found in (("foreign script", foreign),
                                      ("English words %s" % english, english),
@@ -2052,7 +2058,9 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                                      ("net and gross against each other %s"
                                       % [m[1] for m in mixed], mixed),
                                      ("claim the tables' rows do not bear out %s"
-                                      % [c[1] for c in claims], claims))
+                                      % [c[1] for c in claims], claims),
+                                     ("total against its items %s"
+                                      % [t[:2] for t in totals], totals))
             if found))
         rules = ([answer_guard.retry_rule(script_lang)] if foreign else []) + \
             ([answer_guard.english_rule(script_lang, english)] if english else []) + \
@@ -2071,7 +2079,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
             ([absence_check.rule(absent, absence_check.empty_cells(content))]
              if absent else []) + \
             ([net_gross.rule(mixed)] if mixed else []) + \
-            ([register_claims.rule(claims)] if claims else [])
+            ([register_claims.rule(claims)] if claims else []) + \
+            ([total_check.rule(totals)] if totals else [])
         _LAST_CALL.done_reason = None
         try:
             again, ec2, ed2 = call("\n".join(rules))
@@ -2095,11 +2104,12 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                     3 * len(figure_owner.clashes(again, documents)) + 3 * unmarked + \
                     _faults_41(again, question, contexts) + \
                     3 * len(net_gross.found(again, contexts or ())) + \
-                    3 * len(register_claims.found(again, contexts)) < \
+                    3 * len(register_claims.found(again, contexts)) + \
+                    3 * len(total_check.found(again, total_sources)) < \
                     len(english) + 5 * bool(bare) + 3 * bool(clash) + 3 * len(wrong) + \
                     3 * bool(verdict) + 3 * len(corrected) + 3 * len(lead) + 3 * len(owned) + \
                     3 * (len(unasked) + len(twice) + len(offset)) + _absent_weight(absent) + \
-                    3 * len(mixed) + 3 * len(claims):
+                    3 * len(mixed) + 3 * len(claims) + 3 * len(totals):
                 content, ec, ed = again, ec2, ed2
                 corrected = again_corrected
                 cut = last_done_reason() == "length"
@@ -2127,6 +2137,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                 labels.append(net_gross.LABEL)
             if claims:
                 labels.append(register_claims.LABEL)
+            if totals:
+                labels.append(total_check.LABEL)
     if hungarian and content:
         # Test 8 (X14): a connective the second call wrote again goes word by word; test 9
         # (X40): also one only the second call wrote.
@@ -2260,6 +2272,13 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
             if left:
                 labels.append(LEAD_NOTED_LABEL)
                 notes.append(lead_note(left, script_lang))
+        # 53/2 (AK10): a total still against its listed items (or one only the second
+        # call wrote) is set to their sum and said under the answer
+        content, set_total = total_check.fix(content, total_sources)
+        if set_total:
+            sys.stderr.write("[adapter] answer: total set %s\n" % set_total)
+            labels.append(TOTAL_FIXED_LABEL)
+            notes.append(arith_fixed_note(set_total, script_lang))
     if cut and content:
         content = answer_guard.trim_cut(content, script_lang)
         labels.append(CUT_LABEL)

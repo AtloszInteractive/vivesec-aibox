@@ -1931,6 +1931,18 @@ graph info carries the query. A query that never runs gives a note instead (no
 count, ranking or "none" as if every record had been checked). Records imported
 before their row was kept are read back from their text (their mapped columns only,
 said in the result) until the source is imported again. Only `off` switches it off.
+53/2 (AK7): "Melyik beszállító alkatrésze hibázik több soron?" came back with 7-15
+times the tickets (Fertő 296 of 120 tickets in all) and a downtime of tickets × 10.
+Every result is now held to the records: over a join (a self-join, or a second
+register joined by a shared value), a `COUNT` without `DISTINCT` above the records of
+the tables (in one row or the rows together) or above the records its row rests on
+(`record_rows`), or a `SUM` above its column's total over the same records, and any
+count multiplied by a constant (a quantity no column holds), is asked again once
+with what is wrong (one call beyond the 3); the better result is kept, a figure still
+wrong is left out of it with a note telling the answer not to state or estimate it
+(`record_tables[].multiplied`, `multiplied_left`). The prompt also keeps a record with
+an empty value only out of the grouping by that column (not out of a count by another
+one) and asks for the identifiers the records of a result row share (a lot).
 
 **A named record in the context** (`record_pin.py`, `ADAPTER_RECORD_PIN`, default
 `on`; test 8, X16): "Hány óra telt el az ML-2026-0456 munkalap bejelentése és a
@@ -4381,6 +4393,18 @@ calculation's result in its place when it is clear which one the opening meant (
 one final result of that unit, or the one whose label shares a word with the opening)
 (`(opening figure: set to its calculation)`), else a note under the answer
 (`(opening figure against its calculation: noted)`).
+53/2 (AK10, Matrix demo box): "Total net amount: USD 13,999" under four orders of
+2,472 + 4,917 + 1,556 + 5,056 = 14,001; the Matrix's hybrid profile has no number check,
+and the total stood on a line of its own. A total line ("Total", "Összesen", "Gesamt",
+"I alt" ...; a table's total row, a list item that starts so, or a sentence) is held to
+the list items or table rows right above it, one figure each of its unit or currency
+(`total_check.py`, every chat answer, Office and Matrix); one they do not add up to in
+any reading is asked once more (`(wrong total: asked again)`), and one still wrong gets
+their sum in place with the calculation note under the answer (`(wrong total: set to
+the sum of its items)`). A total a source writes, one that items and other figures of
+the answer add up to (a subtotal above), one leaving out items a line says are left out
+("without the cancelled order"), one below an item of its own and a calculation written
+out (`arith_check`) are left alone.
 39/3 (.56 retest): a correction line of the result-first format ("Javítás: … 302 500 Ft,
 nem 162 500 Ft", "Pontosítás:", "X, not / nicht / ikke Y" where the answer wrote Y
 before it and no source writes it) is a self-correction too (UC39). An amount the
