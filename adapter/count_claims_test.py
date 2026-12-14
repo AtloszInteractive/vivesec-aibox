@@ -44,6 +44,49 @@ class WrongTest(unittest.TestCase):
         self.assertEqual(said("Hat munkavállaló elszámolását ellenőriztem.",
                               request="Ellenőrizd a 6 munkavállaló elszámolását."), [])
 
+    def test_a_contract_comparison_counted_alike_in_every_language(self):
+        # AK22 (.68 DE 08): "vier auf Stufe Rot" was held to the two levels and taken out,
+        # "8 geänderte Ziffern" over nine points passed (a point number is no text)
+        levels = ["Rot", "Gelb", "Gelb", "Gelb", "Rot", "Gelb", "Gelb", "Rot", "Rot"]
+        points = ["1.4", "6.1", "6.2", "6.3", "7.1", "9.1", "9.2", "11.2", "14.2"]
+        mentioned = ["Nein", "Ja", "Ja", "Ja", "Nein", "Nein", "Nein", "Nein", "Nein"]
+        de = [{"name": "Abweichungsmatrix", "columns": ["Ziffer", "Stufe", "Erwähnt"],
+               "rows": [list(row) for row in zip(points, levels, mentioned)]}]
+        self.assertEqual(said("Neun geänderte Ziffern, davon vier auf Stufe Rot und fünf auf "
+                              "Stufe Gelb.", de), [])
+        self.assertEqual(said("Sechs geänderte Ziffern bleiben unerwähnt.", de), [])
+        self.assertEqual(said("Die Matrix enthält 8 geänderte Ziffern.", de),
+                         [("8", "Ziffern")])
+        self.assertEqual(said("Davon drei auf Stufe Rot.", de), [("drei", "Stufe")])
+        hu = [{"name": "Eltérésmátrix", "columns": ["Pont", "Szint"],
+               "rows": [[p, {"Rot": "Piros", "Gelb": "Sárga"}[lv]]
+                        for p, lv in zip(points, levels)]}]
+        self.assertEqual(said("Kilenc pont változott, ebből négy piros szintű.", hu), [])
+        # .68 HU letter: "sárga" names a column of the letter's own one-row table, "szintű"
+        # the level the count is of
+        letter = hu + [{"name": "Levél", "columns": ["Javasolt teendő – sárga szint"],
+                        "rows": [["Az ügyvezető jogász dönt."]]}]
+        self.assertEqual(said("Kilenc pont változott: négy piros, öt sárga szintű eltérés.",
+                              letter), [])
+        # a figure with its unit is no count (.68 HU letter: "rövidül" named "rövid leírása")
+        short = hu + [{"name": "Hiányok", "columns": ["Pont", "Eltérés rövid leírása"],
+                       "rows": [["6.2", "Fizetési határidő"], ["9.2", "Felmondás"]]}]
+        self.assertEqual(said("A határidő 30 napról 15 napra rövidül.", short), [])
+        self.assertEqual(said("A mátrix 8 pontot tartalmaz.", hu), [("8", "pontot")])
+        # a count of the points the sentence itself lists (.68 HU letter wording)
+        self.assertEqual(said("Nem említi az 1.4, 7.1, 9.1, 9.2, 11.2 és 14.2 pontot, noha mind "
+                              "a hat pont érdemi.", hu), [])
+        self.assertEqual(said("Die Matrix enthält 8 geänderte Ziffern: 1.4, 6.1, 6.2, 6.3, 7.1, "
+                              "9.1, 9.2, 11.2 und 14.2.", de), [("8", "Ziffern")])
+        en = [{"name": "Matrix", "columns": ["Point", "Level"],
+               "rows": [[p, {"Rot": "Red", "Gelb": "Yellow"}[lv]]
+                        for p, lv in zip(points, levels)]}]
+        self.assertEqual(said("Nine points changed, four at level Red.", en), [])
+        self.assertEqual(said("The matrix holds 8 changed points.", en), [("8", "points")])
+        # amounts are no points, even in a column named so
+        self.assertEqual(said("8 Punkte", [{"name": "T", "columns": ["Punkte"],
+                                             "rows": [["1.234"], ["12.450,00"]]}]), [])
+
     def test_the_editor_is_told_the_tables_count(self):
         found = count_claims.wrong("Hat munkavállaló elszámolása.", TABLES)
         self.assertEqual(count_claims.ask(found),

@@ -20,7 +20,12 @@ Mitarbeiter"), and holds each to the tables:
   ("hat munkavállaló tartotta be a határidőt"), may also be the count within the rows of
   one value of another column, or of the rows another column fills, or another table's
   row count (the parts);
-- a number the request writes is never questioned.
+- a number the request writes is never questioned;
+- (AK22) a column of point numbers ("1.4", "14.2") counts as a text column, and a word for
+  the points ("Ziffern", "Punkte", "pontok", "points") names it; a count of one value the
+  clause writes ("vier auf Stufe Rot", "négy piros szintű") may be the rows of that value,
+  and a count of points the number of them its sentence lists; either word after the number
+  may name the thing; a one-row table (a letter's own fields) counts nothing.
 
 `wrong(text, tables, request)` gives the counts the editor is asked again about (`ask`),
 with the tables' facts; the caller takes a sentence still wrong after that out. Stdlib
@@ -32,6 +37,18 @@ import unicodedata
 MIN_STEM = 4            # letters of a label word a noun is matched on
 MAX_PART_VALUES = 12    # values of another column a part may be counted by
 TEXT_SHARE = 0.8        # share of a column's filled cells that are text, for a thing it names
+VALUE_ENDING = 3        # letters an inflected value may add ("rote", "roten" for "Rot")
+# AK22: the words for a contract's or a policy's numbered points (folded stems)
+POINT_STEMS = ("pont", "point", "punkt", "ziffer", "klausel", "klausul", "clause", "abschnitt",
+               "paragra")
+_POINT_NO = re.compile(r"^\s*(?:§\s*)?\d{1,3}(?:\.\d{1,2}){1,3}\.?\s*$")
+_SENTENCE = re.compile(r"[.!?](?=\s|$)|\n")
+# AK22: a number followed by a unit is a figure ("15 napra rövidül", "30 Tage"), no count
+_UNIT = re.compile(
+    r"nap\w{0,3}|honap\w{0,4}|ev(?:es|re|ig|en|et|ben)?|ora\w{0,3}|perc\w{0,3}"
+    r"|het(?:re|ig|en|es|et)|tag(?:e|en)?|monat\w{0,3}|jahr\w{0,3}|stunden?|minuten?"
+    r"|wochen?|days?|months?|years?|hours?|weeks?|minutes?|dage?|maned\w{0,3}|uger?"
+    r"|eur|euro|huf|usd|ft|forint\w{0,3}|prozent|percent|szazalek\w{0,3}")
 WORD_NUMBERS = {
     # "egy"/"one"/"ein"/"en" are articles as often as counts: left out
     "ket": 2, "ketto": 2, "harom": 3, "negy": 4, "ot": 5, "hat": 6, "het": 7, "nyolc": 8,
@@ -86,10 +103,25 @@ def _stems(label):
     return [word for word in re.findall(r"[^\W\d_]+", fold(label)) if len(word) >= MIN_STEM]
 
 
+def _point_word(word):
+    word = fold(word)
+    return any(word.startswith(stem) for stem in POINT_STEMS)
+
+
 def _names(noun, label):
     noun = fold(noun)
-    return any(noun.startswith(stem) or (len(noun) >= 5 and stem.startswith(noun))
-               for stem in _stems(label))
+    if any(noun.startswith(stem) or (len(noun) >= 5 and stem.startswith(noun))
+           for stem in _stems(label)):
+        return True
+    # AK22: "Ziffern", "Punkte", "pontok", "clauses" all name a column of point numbers
+    return _point_word(noun) and any(_point_word(stem) for stem in _stems(label))
+
+
+def _point_column(rows, index):
+    """A column of a contract's point numbers ("1.4", "14.2"): numbers, but each one names a
+    thing, as an identifier does."""
+    cells = [row[index] for row in rows if index < len(row) and row[index] not in (None, "")]
+    return bool(cells) and all(isinstance(cell, str) and _POINT_NO.match(cell) for cell in cells)
 
 
 def _filled(value):
@@ -117,14 +149,21 @@ def _text_column(rows, index):
     return bool(cells) and len(texts) >= TEXT_SHARE * len(cells)
 
 
+def _counted(rows, index):
+    return _text_column(rows, index) or _point_column(rows, index)
+
+
 def counts(noun, tables):
     """(facts, totals, parts) the tables give for the thing `noun` names: facts
     [(table, column, different values, rows)]; see the module doc."""
     facts, totals, parts = [], set(), set()
     for table in tables or ():
         columns, rows = table.get("columns") or [], table.get("rows") or []
+        if len(rows) < 2:
+            # AK22: one row (a letter's own fields) counts nothing a text says two or more of
+            continue
         for index, label in enumerate(columns):
-            if not _names(noun, label) or not _text_column(rows, index):
+            if not _names(noun, label) or not _counted(rows, index):
                 continue
             found = _distinct(rows, index)
             facts.append((table.get("name") or "", label, len(found), len(rows)))
@@ -153,6 +192,59 @@ def _clause(text, start, end):
     return text[begin:stop]
 
 
+def _says(words, value):
+    """True when the clause's words write `value` (a cell, folded): each of its words,
+    also inflected ("rote" for "Rot", "piros" for "Piros")."""
+    tokens = re.findall(r"[^\W\d_]+", value)
+    return bool(tokens) and all(any(
+        word == token or (len(token) >= 3 and word.startswith(token)
+                          and len(word) - len(token) <= VALUE_ENDING)
+        for word in words) for token in tokens)
+
+
+def value_rows(noun, tables, clause):
+    """AK22: the row counts of the values of a column `noun` names that the clause writes
+    ("vier auf Stufe Rot": the rows whose "Stufe" is "Rot"; "négy piros szintű")."""
+    words = re.findall(r"[^\W\d_]+", fold(clause))
+    out = set()
+    for table in tables or ():
+        columns, rows = table.get("columns") or [], table.get("rows") or []
+        for index, label in enumerate(columns):
+            if not _names(noun, label) or not _text_column(rows, index):
+                continue
+            tally = {}
+            for row in rows:
+                if index < len(row) and isinstance(row[index], str) and _key(row[index]):
+                    tally[_key(row[index])] = tally.get(_key(row[index]), 0) + 1
+            if len(tally) <= MAX_PART_VALUES:
+                out |= {n for value, n in tally.items() if _says(words, value)}
+    return out
+
+
+def _sentence(text, start, end):
+    """The sentence around text[start:end] (a point number's "1.4" ends none)."""
+    begin = max([m.end() for m in _SENTENCE.finditer(text, 0, start)] or [0])
+    stop = next((m.start() for m in _SENTENCE.finditer(text, end)), len(text))
+    return text[begin:stop]
+
+
+def listed(noun, tables, sentence):
+    """AK22: the counts of the point numbers of a column `noun` names that the sentence
+    lists ("mind a hat pont ... 1.4, 7.1, 9.1, 9.2, 11.2, 14.2"): two or more."""
+    out = set()
+    for table in tables or ():
+        columns, rows = table.get("columns") or [], table.get("rows") or []
+        for index, label in enumerate(columns):
+            if not _names(noun, label) or not _point_column(rows, index):
+                continue
+            found = {value for value in _distinct(rows, index)
+                     if re.search(r"(?<![\d.])%s(?![\d]|\.\d)" % re.escape(value.strip()),
+                                  sentence)}
+            if len(found) >= 2:
+                out.add(len(found))
+    return out
+
+
 def wrong(text, tables, request=""):
     """[{start, end, said, noun, facts}] of the counts of `text` the tables do not give."""
     text = str(text or "")
@@ -162,26 +254,42 @@ def wrong(text, tables, request=""):
         said = _number(match.group("n"))
         if said is None or said < 2 or said in asked:
             continue
-        facts = []
-        for key in ("first", "second"):
-            noun = match.group(key)
-            if noun:
-                facts, totals, parts = counts(noun, tables)
-            if facts:
-                break
-        if not facts:
+        if _UNIT.fullmatch(fold(match.group("first"))):
             continue
-        end = match.end(key)
-        clause = fold(_clause(text, match.start(), end))
-        part = bool(_PART.search(clause) or _PART_ENDING.search(fold(noun)))
-        whole = not part and bool(_WHOLE.search(_ACCORDING.sub(" ", clause)))
-        # a count said of the whole is the tables' total; one said of a part, or with a
-        # predicate that may hold of some ("tartotta be a határidőt"), may be a part's count
-        if said in totals or (not whole and said in parts):
+        # AK22: either word may name the thing ("öt sárga szintű": "szintű"); a count one
+        # of them bears out is right
+        checked = [_verdict(text, match, key, said, tables) for key in ("first", "second")
+                   if match.group(key)]
+        checked = [item for item in checked if item is not None]
+        if not checked or any(item is True for item in checked):
             continue
-        out.append({"start": match.start("n"), "end": end, "said": match.group("n"),
-                    "noun": noun, "facts": facts})
+        out.append(checked[0])
     return out
+
+
+def _verdict(text, match, key, said, tables):
+    """None when the word names no column, True when the tables bear the count out, else
+    the finding."""
+    noun = match.group(key)
+    facts, totals, parts = counts(noun, tables)
+    if not facts:
+        return None
+    end = match.end(key)
+    raw = _clause(text, match.start(), end)
+    clause = fold(raw)
+    part = bool(_PART.search(clause) or _PART_ENDING.search(fold(noun)))
+    whole = not part and bool(_WHOLE.search(_ACCORDING.sub(" ", clause)))
+    # a count said of the whole is the tables' total; one said of a part, or with a
+    # predicate that may hold of some ("tartotta be a határidőt"), may be a part's count
+    if said in totals or (not whole and said in parts):
+        return True
+    # AK22: a count of the rows of one value the clause names ("vier auf Stufe Rot"), or of
+    # the points the sentence lists
+    if said in value_rows(noun, tables, raw) or \
+            said in listed(noun, tables, _sentence(text, match.start(), end)):
+        return True
+    return {"start": match.start("n"), "end": end, "said": match.group("n"),
+            "noun": noun, "facts": facts}
 
 
 def ask(found):
