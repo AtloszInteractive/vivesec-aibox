@@ -3659,6 +3659,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   asking for a list or a table whose result holds no row of data in any table (each is
   empty, or its rows only say that nothing was found, or a total of 0) fails
   (`control_empty_list`); an empty list of exceptions beside a table of data passes;
+  54/4 (AL5): the rows whose item has no counterpart ("nincs
+  szerződés") are set aside first, so "Nem" under "Adószám egyezik-e" in every compared
+  row fails too;
 - 54/7 (the .69 test, AL10; `overlap_checks.py`, no model; the reviewer sees it first,
   what remains is `incomplete`): an output listing what is left out (excluded, not
   billed, rejected, kizárt, nem elszámolható, nicht abrechenbar… in its title or step
@@ -3666,6 +3669,16 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   counting it (its row holds a figure other than 0) fails (`control_left_out_counted`:
   an extra work item both billed and listed as not billable); a status list without
   figures, or a table whose title says it holds both, is neither side;
+- 54/4 (the .69 test, AL5; `field_checks.py`, no model; the reviewer first, then
+  `incomplete`): an output column of values (no text, quote, note or reason column)
+  filled with whole sentences or points of the documents, or headed as an identifier (a
+  tax number) with none written in its cells, fails (`control_field_slipped`); what the
+  reviewer leaves is emptied by the engine (an empty field and the failed control rather
+  than another sentence in its place). A row saying its item has no counterpart ("nincs
+  szerződés", "Nem" under "Van-e aláírt szerződés?") while a document writes that
+  item's identifier (from its source row: a tax number) or its company name
+  (`company_key`) fails (`control_absent_written`); a document writing more than two
+  items' identifiers or names is a list, not an item's document;
 - `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
   correct, convert, replace ... in the four languages) and the column its message
   names holds no value it did not hold in the result it refines (rows dropped or
@@ -4856,6 +4869,31 @@ szöveg"`), and the workbook behind a letter (`data_tables`) gets the source hea
 the accents of the sources as the report's tables do. `xlsx.sheet_names` shortens a name
 over 31 characters where it reads well: a trailing note in brackets first, else at a word
 boundary with "…".
+
+54/4 (AL5, the .69 test): a record of processing activities against the signed data
+processing agreements took "A szerződés határozatlan időre jön létre, 60 napos felmondási
+idővel." as each agreement's tax number and purpose and the breach clause as its data
+categories (HU), or the categories from point 2 under a GROUP BY that kept another point
+(EN: NULL everywhere, the health data lost). The extracted rules hold what a calculation
+needs, not such fields, and a numbered point is no field. `document_fields.py` reads every
+"label: value" of the documents into the task table `document_fields` (document_name,
+party, label, value, heading, sentence): a PDF's broken lines (a blank line after each) are joined
+back into paragraphs, a label is the words before a colon back to the sentence,
+parenthesis or comma it starts at, its value runs to the end of its clause (a list and
+its parenthesis stay whole), the heading is the title of its point or section ("A kezelt
+adatok köre": the label alone often does not name the field), the party is the company
+the sentence names last before the
+label, else the document's own party (the one company of it the other documents do not
+all name). The same values one row per party of a document are the task table
+`document_records` (document_name, party, a column per label at least two documents
+write): a register pairs with its rows in one join. Every prompt shows a few rows and says that a field is read from `value` by
+its label or heading and document, never a sentence in its place, that a register's items
+pair with documents by an identifier both write, then by `company_key`, and that a paired
+item's other fields come from the same document. `document_points`
+runs a point cut inside a sentence on across a PDF's blank line to a line going on in
+lower case. Lists are compared with `same_list(a, b)` and `list_missing(a, b)` (items,
+whatever their separators, order and case). A rule extraction reply cut at its budget
+keeps its complete items (`office_extract.salvage`).
 
 51/5 (AI24, the rest of 50/3): the matrix's approved position was typed by the model
 (1.4 "no approved position", 6.1 the payment's), its negotiation question was "Igen" or

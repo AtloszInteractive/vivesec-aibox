@@ -666,6 +666,62 @@ def same_value(a, b):
     return 1 if norm_value(a) == norm_value(b) else 0
 
 
+# 54/4 (AL5): a list of items written two ways ("név; e-mail cím" and "név, e-mail cím")
+# compared as text was "different" for every processor; the items are compared instead.
+_LIST_WORDS = re.compile(r"\s+(?:és|valamint|illetve|and|und|sowie|og)\s+", re.IGNORECASE)
+
+
+def list_items(value):
+    """[(folded item, item as written)] of a list written with commas, semicolons, line
+    breaks or a last "és"/"and"; a comma inside a parenthesis splits nothing."""
+    if value is None:
+        return []
+    text, depth, parts, current = str(value), 0, [], []
+    for ch in text:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]" and depth:
+            depth -= 1
+        if ch in ",;\n\u2022" and not depth:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    parts.append("".join(current))
+    out = []
+    for part in parts:
+        pieces, start = [], 0
+        for word in _LIST_WORDS.finditer(part):
+            before = part[:word.start()]
+            if before.count("(") + before.count("[") == before.count(")") + before.count("]"):
+                pieces.append(part[start:word.start()])
+                start = word.end()
+        pieces.append(part[start:])
+        for item in pieces:
+            item = item.strip(" .\t-\u2013")
+            if item:
+                out.append((fold(item), item))
+    return out
+
+
+def list_missing(a, b):
+    """The items of list a that list b lacks, as a writes them, joined by "; "; NULL when
+    b holds every one (or a is NULL)."""
+    if a is None:
+        return None
+    have = {folded for folded, _ in list_items(b)}
+    missing = [item for folded, item in list_items(a) if folded not in have]
+    return "; ".join(dict.fromkeys(missing)) or None
+
+
+def same_list(a, b):
+    """1 when two lists hold the same items (list_items: order, separators, case and
+    accents aside), else 0; NULL when either is NULL."""
+    if a is None or b is None:
+        return None
+    return 1 if {f for f, _ in list_items(a)} == {f for f, _ in list_items(b)} else 0
+
+
 # 53/1 (AK3): the analyst reads "±0,05 mm" with CAST(REPLACE(x, ' mm', '') AS REAL),
 # which SQLite reads as 0 (its decimal comma), and every point is out of tolerance. A
 # query's CAST to a number runs as checked_cast(): the same value as SQLite's, but a text
@@ -827,6 +883,8 @@ FUNCTIONS = {
     "in_period": [(2, in_period)],
     "norm_value": [(1, norm_value)],
     "same_value": [(2, same_value)],
+    "same_list": [(2, same_list)],
+    "list_missing": [(2, list_missing)],
     "checked_cast": [(2, checked_cast), (3, checked_cast)],
 }
 
@@ -841,6 +899,10 @@ FUNCTION_HELP = (
     "same_value(a, b) is 1 when two values are the same once written in one form (time "
     "ranges '8–12' = '8:00-12:00' = '08.00–12.00 óra', '-' = 'closed', dates, numbers), "
     "norm_value(x) gives that form: compare values of two sources with them, never as text. "
+    "same_list(a, b) is 1 when two lists ('név; e-mail cím' and 'Név, e-mail cím és "
+    "telefonszám') hold the same items, whatever their separators, order and case; "
+    "list_missing(a, b) gives the items of list a that list b lacks ('telefonszám'), NULL "
+    "when none: compare lists with them, never as text. "
     "A figure written as text with a decimal comma, a sign, a currency or a unit ('±0,05 mm', "
     "'+0,04 mm', '18.000 Ft', 'USD 19') is read as a number with norm_value(x); never CAST it "
     "or strip it with replace(). "

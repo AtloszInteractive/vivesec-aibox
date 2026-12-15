@@ -42,6 +42,17 @@ class VerdictsTest(unittest.TestCase):
         self.assertEqual(uniform_checks.verdicts([self.output(["van szerződés"] * 5)],
                                                  [REGISTER]), [])
 
+    def test_every_compared_item_differs_beside_the_unmatched_ones(self):
+        """AL5 (.69, HU): "Nem" under "Adószám egyezik-e" in every row with an agreement,
+        "Nincs szerződés" in the others."""
+        output = {"name": "Adatfeldolgozók", "columns": ["Adatfeldolgozó", "Adószám egyezik-e"],
+                  "rows": [[row[1], verdict] for row, verdict in zip(
+                      REGISTER[2], ["Nem"] * 4 + ["Nincs szerződés"])]}
+        self.assertEqual(uniform_checks.verdicts([output], [REGISTER]),
+                         [("Adatfeldolgozók", "Adószám egyezik-e", "Nem", 4, "register")])
+        output["rows"][0][1] = "Igen"
+        self.assertEqual(uniform_checks.verdicts([output], [REGISTER]), [])
+
 
 class LookupsTest(unittest.TestCase):
     """AK1 (.68, EN): USD 19, the first unit price, for every extra work item."""

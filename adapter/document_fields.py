@@ -1,0 +1,387 @@
+"""The values the documents write after a label, as a task table (54/4, AL5).
+
+A record of processing activities compared with the signed data processing agreements
+(O7, .69) came back with "A szerződés határozatlan időre jön létre, 60 napos felmondási
+idővel." as the agreement's tax number and purpose, and the breach clause as its data
+categories: every processor "differs". The agreements state those fields in prose
+("... másrészről Példa Kft. (székhely: ..., adószám: 12345678-2-13) mint
+Adatfeldolgozó ...", "Az adatkezelés célja: bérszámfejtés."); the extracted rules
+(office_extract.py) hold what a calculation needs (a notice period, a deadline), not
+those fields, so the query took the sentences it had, or a numbered point by its
+position (document_points.py: point 3 of one agreement is not point 3 of another).
+In English the data categories came from point 2 under a GROUP BY that kept another
+point's row: NULL for every agreement, and the health data of one was lost.
+
+Here the code reads the fields themselves: every "label: value" a document writes.
+
+- The text is read in paragraphs. A PDF's text breaks every line (with a blank line
+  between them): a line ends its paragraph only when it ends a sentence or is clearly
+  shorter than the document's full lines; the other documents write a paragraph a line.
+- A label is the words before a colon followed by a space, back to the start of the
+  sentence, of a parenthesis, or a comma or semicolon (at most MAX_LABEL_WORDS words;
+  a time "10:30" or a link is no label).
+- Its value runs to the end of its clause: the end of the sentence, a semicolon, the
+  parenthesis the label stands in closing, or a comma that a next label follows. A
+  list ("név, születési dátum, egészségügyi adatok (...)") stays whole.
+- The party is the company the sentence names last before the label (a name ending in
+  a legal form, company_names.py), e.g. the processor of its own tax number; a sentence
+  that names none takes the document's own party (the one company of the document that
+  not every other document names: the processor, not the controller), else empty.
+
+One row per value: document_name, party, label, value (verbatim), the heading of its point
+and the whole sentence. The prompt lines tell the planner and the analyst that a field is
+read from `value` by its label or heading and document, never a sentence in its place, that
+a register's items pair with documents by an identifier both write before their names, and
+that a paired item's other fields come from the same document. Stdlib only.
+"""
+import re
+
+import company_names
+
+TABLE = "document_fields"
+COLUMNS = ["document_name", "party", "label", "value", "heading", "sentence"]
+RECORDS_TABLE = "document_records"
+MAX_RECORD_COLUMNS = 24
+MAX_LABEL_WORDS = 8
+MAX_HEADING_WORDS = 8
+MAX_VALUE_CHARS = 300
+MAX_VALUE_WORDS = 45
+MAX_SENTENCE_CHARS = 600
+MAX_ROWS = 2000
+MIN_FIELDS = 2              # a document gives fields only when it writes this many
+SAMPLE_ROWS = 6
+SHORT_LINE = 0.6            # a PDF line this much shorter than its full lines ends a paragraph
+MAX_NAME_WORDS = 10
+
+# Abbreviations a full stop does not end a sentence after (folded, without the stop).
+_ABBREVIATIONS = {
+    "kft", "zrt", "nyrt", "bt", "kkt", "rt", "ltd", "plc", "inc", "corp", "co", "llc", "gmbh",
+    "ag", "aps", "u", "utca", "krt", "sz", "szam", "kb", "pl", "stb", "ill", "dr", "id",
+    "no", "nr", "nos", "vs", "etc", "eg", "ie", "hrsz", "tel", "fax", "mr", "mrs", "ms",
+    "st", "str", "bzw", "ca", "evtl", "inkl", "ggf", "vgl", "zb", "dvs", "bl", "mv", "jf",
+    "ev", "ny", "cg", "art", "par", "pt", "ff",
+}
+_COLON = re.compile(r":(?=\s)")
+_LABEL_START = re.compile(r"[(,;\u2013\u2014]|\.\s|^")
+_TIME_OR_LINK = re.compile(r"(?:\d|https?|ftp|mailto)$", re.I)
+_NEXT_LABEL = re.compile(r",\s+((?:[^\s,;:()]+\s+){0,%d}[^\s,;:()]+):\s" % (MAX_LABEL_WORDS - 1))
+_SENTENCE_END = re.compile(r"[.!?](?=\s+[\"'\u201e\u201c(]?[A-ZÁÉÍÓÖŐÚÜŰÄÆØÅ0-9])|[.!?]\s*$")
+_CONNECTORS = {"és", "es", "and", "und", "og", "&", "-", "\u2013", "of", "für", "for"}
+_ROLE_MARKERS = {"mint", "as", "als", "som"}
+
+
+def _fold(text):
+    return company_names.fold(text)
+
+
+def paragraphs(text, pdf=False):
+    """The document's paragraphs, each on one line with its spaces collapsed."""
+    lines = [" ".join(line.split()) for line in str(text or "").replace("\r\n", "\n")
+             .split("\n")]
+    if not pdf:
+        return [line for line in lines if line]
+    filled = sorted(len(line) for line in lines if line)
+    if not filled:
+        return []
+    full = filled[min(len(filled) - 1, int(len(filled) * 0.75))]
+    out, current = [], ""
+    for line in lines:
+        if not line:
+            continue
+        current = (current + " " + line).strip()
+        ended = re.search(r"[.!?;]\s*$", line) and not _abbreviation_end(line)
+        if ended or len(line) < SHORT_LINE * full:
+            out.append(current)
+            current = ""
+    if current:
+        out.append(current)
+    return out
+
+
+def _abbreviation_end(text):
+    """Whether `text` ends in an abbreviation's full stop ("Kft.", "u. 1.")."""
+    found = re.search(r"(\S+)\.\s*$", text)
+    return bool(found) and _fold(found.group(1)).strip("(") in _ABBREVIATIONS
+
+
+def sentences(paragraph):
+    """[(start, end)] of the sentences of one paragraph."""
+    out, start = [], 0
+    for found in _SENTENCE_END.finditer(paragraph):
+        end = found.end()
+        word = re.search(r"(\S+)$", paragraph[start:found.start()])
+        if word and (_fold(word.group(1)).strip("(") in _ABBREVIATIONS or
+                     re.fullmatch(r"\d{1,4}|[A-Za-z]", word.group(1))) and \
+                end < len(paragraph.rstrip()):
+            # "Kft. Példa", "1. A szerződés", "2026. Március": an abbreviation, a number
+            # or an initial before the stop ends no sentence
+            continue
+        out.append((start, end))
+        start = end
+    if start < len(paragraph) and paragraph[start:].strip():
+        out.append((start, len(paragraph)))
+    return [(s + len(paragraph[s:e]) - len(paragraph[s:e].lstrip()), e) for s, e in out]
+
+
+def _label(sentence, colon):
+    """The label before the colon at `colon`, or None."""
+    head = sentence[:colon]
+    starts = [m.end() for m in _LABEL_START.finditer(head)]
+    label = head[max(starts) if starts else 0:].strip(" \"'\u201e\u201d")
+    words = label.split()
+    if not words or len(words) > MAX_LABEL_WORDS or _TIME_OR_LINK.search(label):
+        return None
+    if not re.search(r"[^\W\d_]", label):
+        return None
+    return label
+
+
+def _value(sentence, colon, in_parenthesis):
+    """The value after the colon at `colon`, to the end of its clause."""
+    rest = sentence[colon + 1:]
+    end = len(rest)
+    depth = 0
+    for index, ch in enumerate(rest):
+        if ch == "(":
+            # a parenthesis that holds a next label ("Kft. (székhely: ...") ends the value
+            close = rest.find(")", index)
+            inner = rest[index + 1:close if close > 0 else len(rest)]
+            if _COLON.search(inner) and _label(inner, _COLON.search(inner).start()):
+                end = index
+                break
+            depth += 1
+        elif ch == ")":
+            if depth:
+                depth -= 1
+            elif in_parenthesis:
+                end = index
+                break
+        elif ch == ";" and not depth:
+            end = index
+            break
+        elif ch == ":" and not depth:
+            # "a: b: c" -- the value runs only to the next label
+            back = rest[:index]
+            cut = back.rfind(",")
+            end = cut if cut >= 0 else index
+            break
+    found = _NEXT_LABEL.search(rest[:end])
+    if found:
+        end = found.start()
+    value = rest[:end].strip().rstrip(",;:").strip()
+    if value.endswith(".") and not _abbreviation_end(value):
+        value = value[:-1].rstrip()
+    if not value or len(value) > MAX_VALUE_CHARS or len(value.split()) > MAX_VALUE_WORDS:
+        return None
+    return value
+
+
+def _names(sentence):
+    """[(start, end, name)] of the company names a sentence writes (a legal form at their
+    end), in order."""
+    tokens = [(m.start(), m.end(), m.group(0)) for m in re.finditer(r"\S+", sentence)]
+    out = []
+    for i in range(len(tokens)):
+        for spelling, _ in company_names._SPELLINGS:
+            size = len(spelling)
+            if i + 1 < size:
+                continue
+            words = [re.sub(r"^\W+|\W+$", "", _fold(t[2])) for t in tokens[i - size + 1:i + 1]]
+            if tuple(words) != spelling:
+                continue
+            last = tokens[i][2]
+            if re.search(r"[,;:)]\S*$|\(", "".join(t[2] for t in tokens[i - size + 1:i])):
+                continue
+            first = i - size + 1
+            j = first - 1
+            core = []
+            while j >= 0 and len(core) < MAX_NAME_WORDS:
+                word = tokens[j][2]
+                if re.search(r"[,;:.()]$", word) and not _fold(word).rstrip(".") in \
+                        _ABBREVIATIONS:
+                    break
+                bare = word.strip("\"'\u201e\u201d")
+                if bare[:1].isupper() or bare[:1].isdigit() and core:
+                    core.insert(0, j)
+                elif _fold(bare) in _CONNECTORS and core:
+                    core.insert(0, j)
+                else:
+                    break
+                j -= 1
+            while core and _fold(tokens[core[0]][2]) in _CONNECTORS:
+                core.pop(0)
+            if j >= 0 and _fold(tokens[j][2]) in _ROLE_MARKERS:
+                # "mint Adatkezelő és Példa Kft.": the word after "mint" is a role
+                joined = [k for k in core if _fold(tokens[k][2]) in _CONNECTORS]
+                if joined:
+                    core = core[core.index(joined[0]) + 1:]
+            if not core:
+                continue
+            start = tokens[core[0]][0]
+            end = tokens[i][0] + len(re.sub(r"[,;:)]+$", "", last))
+            out.append((start, end, sentence[start:end].strip("\"'\u201e\u201d")))
+            break
+    return out
+
+
+def fields(text, pdf=False):
+    """[(party, label, value, sentence)] of one document's text."""
+    out = []
+    section = None
+    for paragraph in paragraphs(text, pdf):
+        spans = sentences(paragraph)
+        if len(spans) == 1 and not _COLON.search(paragraph) and _heading(paragraph):
+            # a heading line ("3. Időtartam", "DATA PROCESSING AGREEMENT"): the section's
+            section = _heading(paragraph)
+            continue
+        first = paragraph[spans[0][0]:spans[0][1]] if spans else ""
+        lead = _heading(first) if len(spans) > 1 and not _COLON.search(first) else None
+        for index, (start, end) in enumerate(spans):
+            sentence = paragraph[start:end].strip()
+            if not sentence:
+                continue
+            heading = lead if index and lead else section
+            names = _names(sentence)
+            for colon in _COLON.finditer(sentence):
+                label = _label(sentence, colon.start())
+                if label is None:
+                    continue
+                before = sentence[:colon.start()]
+                in_parenthesis = before.count("(") > before.count(")")
+                value = _value(sentence, colon.start(), in_parenthesis)
+                if value is None:
+                    continue
+                label_at = colon.start() - len(label)
+                party = next((name for s, e, name in reversed(names) if e <= label_at), "")
+                out.append((party, label, value, heading or "",
+                            sentence[:MAX_SENTENCE_CHARS]))
+    return out
+
+
+def _heading(text):
+    """The words of a heading ("2. A kezelt adatok köre." is "A kezelt adatok köre"), or
+    None when the text is no heading (too long, a colon, no word, or a sentence: a full
+    stop after more than four words with no point number before them)."""
+    text = str(text or "").strip()
+    number = re.match(r"(?:§\s*)?\d{1,3}(?:\.\d{1,3})*\.?\)?\s+", text)
+    body = text[number.end():] if number else text
+    ended = bool(re.search(r"[.!?]$", body))
+    body = body.rstrip(".").strip()
+    words = body.split()
+    if not body or ":" in body or len(words) > MAX_HEADING_WORDS or \
+            not re.search(r"[^\W\d_]", body) or (ended and not number and len(words) > 4):
+        return None
+    return body
+
+
+def rows(texts):
+    """The rows of TABLE over [(path, text)]: [document_name, party, label, value,
+    heading, sentence]; a document with fewer than MIN_FIELDS fields gives none. A field
+    whose sentence names no company takes the document's own party: the one company of the
+    document that not every other document names (the processor of an agreement, not the
+    controller every agreement names); none when that is not one company."""
+    found = []
+    for path, text in texts or ():
+        listed = fields(text, pdf=str(path or "").lower().endswith(".pdf"))
+        if len(listed) >= MIN_FIELDS:
+            found.append((path, listed))
+    keys = {}
+    for path, listed in found:
+        for key in {company_names.key(item[0]) for item in listed if item[0]}:
+            keys[key] = keys.get(key, 0) + 1
+    out = []
+    for path, listed in found:
+        own = {}
+        for item in listed:
+            key = company_names.key(item[0]) if item[0] else None
+            if key and len(found) > 1 and keys[key] < len(found):
+                own.setdefault(key, item[0])
+        default = next(iter(own.values())) if len(own) == 1 else None
+        out += [[path, party or default, label, value, heading or None, sentence]
+                for party, label, value, heading, sentence in listed]
+    return out[:MAX_ROWS]
+
+
+def records(rows):
+    """(headers, rows) of RECORDS_TABLE from the rows of TABLE: one row per party of a
+    document (document_name, party, then one column per label: the labels that at least
+    two documents write, or every label of a single document; at most MAX_RECORD_COLUMNS),
+    the value as written; a label written twice for one party with different values holds
+    them both, joined by " | ". ([], []) when no label repeats."""
+    documents = {row[0] for row in rows}
+    seen = {}
+    for document, _, label, _, _, _ in rows:
+        key = _fold(label).strip()
+        seen.setdefault(key, {"labels": {}, "documents": set()})
+        seen[key]["labels"][label] = seen[key]["labels"].get(label, 0) + 1
+        seen[key]["documents"].add(document)
+    least = 2 if len(documents) > 1 else 1
+    keys = [key for key in seen if len(seen[key]["documents"]) >= least]
+    keys = sorted(keys, key=lambda k: -len(seen[k]["documents"]))[:MAX_RECORD_COLUMNS]
+    order = {}
+    for document, _, label, _, _, _ in rows:
+        key = _fold(label).strip()
+        if key in keys:
+            order.setdefault(key, len(order))
+    keys = sorted(keys, key=order.get)
+    if not keys:
+        return [], []
+    headers = ["document_name", "party"] + [
+        max(seen[key]["labels"].items(), key=lambda item: item[1])[0] for key in keys]
+    out, at = [], {}
+    for document, party, label, value, _, _ in rows:
+        key = _fold(label).strip()
+        if key not in keys:
+            continue
+        if (document, party) not in at:
+            at[(document, party)] = len(out)
+            out.append([document, party] + [None] * len(keys))
+        row = out[at[(document, party)]]
+        column = 2 + keys.index(key)
+        if row[column] is None:
+            row[column] = value
+        elif value not in row[column].split(" | "):
+            row[column] += " | " + value
+    return headers, out
+
+
+def prompt_lines(table, records_table=None):
+    """The table for every prompt of the task: what it holds and how a field is read."""
+    lines = [
+        "", "DOCUMENT FIELDS (read by the code from the documents' text; data): the task "
+        "table %s lists every value a document writes after a label and a colon "
+        "(\"adószám: 12345678-2-13\", \"The purpose of the processing: payroll\"), one row "
+        "per value: document_name, party (the company the sentence names before the "
+        "label; for a sentence that names none, the document's own party: the one company "
+        "of the document the other documents do not all name; else empty), label (the "
+        "words before the colon, verbatim), value (the words after it to the end of their "
+        "clause, verbatim), heading (the title of the point or section the value stands "
+        "in, e.g. \"A kezelt adatok köre\", else empty) and sentence." % table,
+        "A field a document states (an identifier such as a tax number, a purpose, a list "
+        "of categories, a date) is read from value: the row of that document whose label "
+        "or heading names the field (label LIKE '%%adószám%%', '%%tax number%%', "
+        "'%%célja%%', '%%purpose%%'; heading LIKE '%%adatok köre%%', '%%personal data%%') "
+        "and, where a document writes it for several parties, the party's row. Never put a "
+        "sentence, a point's text, a rule's quote or another label's value in a field's "
+        "place, and never type a value from the texts; a field no row holds for a document "
+        "stays empty (NULL), and the result says it was not found.",
+        "Pair the items of a register with the documents by an identifier both write (a "
+        "tax number, a registration number, an agreement number; compare trimmed values) "
+        "and then every item no identifier paired by company_key() of its name: a document "
+        "may write the name longer or shorter than the register, or another identifier "
+        "(a difference to show, never a missing document). An item is without a document "
+        "only when neither pairs it. Once an item is paired with a document, every other "
+        "field of it is read from that same document (its document_name), never looked up "
+        "by the name again. Compare two lists (data categories, items) with "
+        "same_list() and show what one side lacks with list_missing(), never as text.",
+    ]
+    if records_table:
+        lines.append(
+            "The task table %s holds the same values one row per party of a document "
+            "(document_name, party, then one column per label the documents write; its "
+            "column labels are the labels as written): a register is paired with its rows "
+            "(by the identifier column, then company_key(party)), and each paired row "
+            "holds that document's fields, so no other lookup or join of the fields is "
+            "needed; join it once per register item (a LEFT JOIN on one row), never to "
+            "%s." % (records_table, table))
+    return lines

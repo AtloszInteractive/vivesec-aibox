@@ -131,6 +131,12 @@ class SupersededTest(StoreCase):
         self.assertEqual(self.check(valid) + self.check(history) + self.check(explained), [])
         due = {"name": "Lista", "columns": ["Eszköz", "Állapot"], "rows": [["MM-103", "due"]]}
         self.assertEqual(self.check(due, horizon=D(2027, 7, 1)), [])
+    def test_numbered_agreements_are_no_records_of_one_item(self):
+        # 54/4 (AL5): "DPA-2026/03" and "DPA-2026/07" are two agreements, not two records
+        # of an item "DPA-2026"
+        texts = [("/d/%d.docx" % n, "Agreement no.: DPA-2026/0%d\nDated: 2026-03-0%d"
+                  % (n, n)) for n in (3, 7)]
+        self.assertEqual(latest_records.histories(self.store, texts), {})
 
 
 class StaleTest(StoreCase):
