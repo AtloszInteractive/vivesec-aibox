@@ -181,6 +181,21 @@ class SqlFunctionsTest(unittest.TestCase):
         self.assertEqual(result["rows"], [[0.05, 45], [5.0, 45]])
         self.assertNotIn("unread_numbers", result)
 
+    def test_a_figure_stripped_into_another_by_replace_is_remembered(self):
+        # 54/5 (AL6, EN): "HUF 8,000.00" stripped of ',' and '.' cast to 800000
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("fees", ["Fee"], [["HUF 8,000.00"], ["HUF 3,000"]])
+        result = store.query(
+            "SELECT CAST(replace(replace(replace(\"Fee\", 'HUF', ''), ',', ''), '.', '') AS REAL)"
+            " FROM fees")
+        self.assertEqual(result["rows"], [[800000.0], [3000.0]])
+        self.assertEqual(result["unread_numbers"], ["HUF 8,000.00"])
+        result = store.query(
+            "SELECT CAST(trim(replace(replace(fee, 'HUF', ''), ',', '')) AS REAL) FROM fees")
+        self.assertEqual(result["rows"], [[8000.0], [3000.0]])
+        self.assertNotIn("unread_numbers", result)
+
 
 class AgentTest(unittest.TestCase):
     """AJ8 (.64): every consulting hour marked different, the forms compared as text."""

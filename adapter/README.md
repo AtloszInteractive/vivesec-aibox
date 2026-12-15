@@ -3562,7 +3562,10 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   "±0,05 mm", "12 000 Ft/fm"). A query's `CAST(x AS REAL|INTEGER|NUMERIC...)` runs as
   `checked_cast` (SQLite's value); a text whose figure it reads otherwise ("0,05" as 0,
   "18.000 Ft" as 18) is the step's `unread_numbers`, and the analyst is asked once to read
-  it with `norm_value` (`UNREAD_NUMBERS_AGAIN`; the same query back keeps it);
+  it with `norm_value` (`UNREAD_NUMBERS_AGAIN`; the same query back keeps it). So is the
+  value a `replace()`/`trim()` chain stripped before the CAST, read as `norm_value`
+  reads it (54/5, AL6: `CAST(replace(replace("Fee", ',', ''), '.', '') AS REAL)` made
+  "HUF 8,000.00" 800000, a figure the CAST alone cannot tell wrong);
   one of at least three rows that differs in every row while the code cannot compare
   its values (no list of exceptions) fails as suspicious
   (`control_compare_all_differ`); a cell holding its own column's header or a

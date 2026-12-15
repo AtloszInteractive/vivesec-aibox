@@ -679,8 +679,61 @@ def _closing(sql, start):
     return None
 
 
+_STRIP_OPEN = re.compile(r"^(?:replace|trim|ltrim|rtrim|upper|lower)\s*\(", re.IGNORECASE)
+
+
+def _first_argument(args):
+    """The first top-level argument of a function's argument list."""
+    depth, i = 0, 0
+    while i < len(args):
+        ch = args[i]
+        if ch in "'\"`":
+            end = args.find(ch, i + 1)
+            while end != -1 and args[end + 1:end + 2] == ch:
+                end = args.find(ch, end + 2)
+            if end == -1:
+                return None
+            i = end + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            return args[:i]
+        i += 1
+    return args
+
+
+def _unwrapped(expression):
+    text = expression.strip()
+    while text.startswith("(") and _closing(text, 1) == len(text) - 1:
+        text = text[1:-1].strip()
+    return text
+
+
+def _stripped_source(expression):
+    """54/5 (AL6): the value a chain of replace()/trim() strips before a CAST
+    (CAST(replace(replace("Fee", ',', ''), '.', '') AS REAL) read "HUF 8,000.00" as
+    800000, a figure the CAST alone cannot tell wrong); None without such a chain."""
+    source, stripped = _unwrapped(expression), False
+    while True:
+        opening = _STRIP_OPEN.match(source)
+        if not opening:
+            break
+        end = _closing(source, opening.end())
+        if end is None or source[end + 1:].strip():
+            break
+        first = _first_argument(source[opening.end():end])
+        if first is None or not first.strip():
+            break
+        source, stripped = _unwrapped(first), True
+    return source if stripped else None
+
+
 def checked_casts(sql):
-    """The query with its CAST(x AS <number type>) run as checked_cast(x, '<type>')."""
+    """The query with its CAST(x AS <number type>) run as checked_cast(x, '<type>'), and
+    as checked_cast(x, '<type>', source) when x strips a value with replace()."""
     out, i = [], 0
     while True:
         match = _CAST_OPEN.search(sql, i)
@@ -703,28 +756,38 @@ def checked_casts(sql):
             i = match.end()
             continue
         expression = checked_casts(inner[:kind.start()])
+        source = _stripped_source(expression)
         out.append(sql[i:match.start()])
-        out.append("checked_cast((%s), '%s')" % (expression, kind.group(1).lower()))
+        if source:
+            out.append("checked_cast((%s), '%s', (%s))" % (expression, kind.group(1).lower(),
+                                                          source))
+        else:
+            out.append("checked_cast((%s), '%s')" % (expression, kind.group(1).lower()))
         i = end + 1
 
 
-def checked_cast(value, kind):
+def checked_cast(value, kind, source=None):
     """SQLite's CAST(value AS kind); a text whose figure norm_value reads otherwise is
-    remembered for the running query (unread_numbers)."""
+    remembered for the running query (unread_numbers). `source` is the text a replace()
+    chain stripped into `value`: it is read the same way."""
     kind = str(kind or "").lower()
     if kind not in _NUMERIC_TYPES:
         return None
     result = _aux().execute("SELECT CAST(? AS %s)" % kind, (value,)).fetchone()[0]
     found = getattr(_UNREAD_NUMBERS, "found", None)
-    if found is None or not isinstance(value, str) or len(found) >= MAX_UNREAD:
+    if found is None or len(found) >= MAX_UNREAD:
         return result
     import value_compare  # noqa: PLC0415 -- it reads tablestore's helpers in turn
-    read = value_compare.normalized(value)
-    if not read or read[0] != "number":
-        return result
-    figure = float(int(read[1])) if kind in ("integer", "int") else read[1]
-    if result is None or abs(float(result) - figure) > 1e-9 * max(1.0, abs(figure)):
-        found.add(value.strip())
+    for text in (value, source):
+        if not isinstance(text, str):
+            continue
+        read = value_compare.normalized(text)
+        if not read or read[0] != "number":
+            continue
+        figure = float(int(read[1])) if kind in ("integer", "int") else read[1]
+        if result is None or abs(float(result) - figure) > 1e-9 * max(1.0, abs(figure)):
+            found.add(text.strip())
+            break
     return result
 
 
@@ -742,7 +805,7 @@ FUNCTIONS = {
     "in_period": [(2, in_period)],
     "norm_value": [(1, norm_value)],
     "same_value": [(2, same_value)],
-    "checked_cast": [(2, checked_cast)],
+    "checked_cast": [(2, checked_cast), (3, checked_cast)],
 }
 
 FUNCTION_HELP = (
