@@ -78,7 +78,8 @@ class ClearRowsTest(unittest.TestCase):
         for title in ("Fehlende Belege", "Hiányzó bizonylatok", "Missing receipts",
                       "Fehlerhafte Abrechnungen"):
             output = {"name": title, "columns": self.COLUMNS, "rows": rows}
-            self.assertEqual(uniform_checks.clear_rows([output]), [(title, "Status", 5, 6)])
+            self.assertEqual(uniform_checks.clear_rows([output]),
+                             [(title, "Status", [0, 1, 2, 3, 4], 6)])
 
     def test_a_list_of_the_missing_naming_every_item_of_a_source_is_found(self):
         # AL13 (.69 DE): the status of all 38 positions under "Fehlende Belege"
@@ -140,16 +141,17 @@ class AgentTest(unittest.TestCase):
             key: value for key, value in control["wording"].items() if key != "key"})
         self.assertIn("nem minden tétel ítélete \u201enincs szerződés\u201d", rule)
 
-    def test_a_list_of_the_missing_that_holds_the_fine_ones_is_partial(self):
+    def test_a_list_of_the_missing_that_holds_the_fine_ones_loses_them(self):
         receipts = ("belege", ["Belegnr.", "Status"],
                     [["B-1", "OK"], ["B-2", "OK"], ["B-3", "Beleg fehlt"], ["B-4", "OK"]])
         query = "SELECT belegnr AS \"Belegnr.\", status AS \"Status\" FROM belege"
         result = self.run_task([receipts], query, "Welche Belege fehlen?",
-                               json.dumps({"cause": "-", "fixes": []}), title="Fehlende Belege")
-        self.assertEqual(result["status"], office_agent.PARTIAL)
+                               title="Fehlende Belege")
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [["B-3", "Beleg fehlt"]])
         control = next(control for control in result["controls"]
-                       if (control.get("wording") or {}).get("key") == "control_clear_rows")
-        self.assertEqual(control["wording"]["n"], 3)
+                       if (control.get("wording") or {}).get("key") == "control_clear_trimmed")
+        self.assertEqual((control["status"], control["wording"]["n"]), ("passed", 3))
 
     def test_one_unit_price_for_all_is_partial(self):
         log = ("log", ["Item code", "Quantity"], [["PM-01", 45], ["PM-02", 20], ["PM-03", 30],

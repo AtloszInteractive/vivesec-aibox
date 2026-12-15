@@ -16,10 +16,11 @@ that something is off; these checks see it without a model:
                                 an output column whose every row holds one value taken from
                                 a source table, though that table gives the rows' own keys
                                 different values there (the unit price of each item code)
-    clear_rows(outputs)         [(title, column, clear rows, rows)]: (54/10, AL13) an output
+    clear_rows(outputs)         [(title, column, row indexes, rows)]: (54/10, AL13) an output
                                 whose title says it lists only the missing or faulty items
                                 ("Fehlende Belege") but holds rows of items with nothing wrong
-                                (a cell says "OK", none says a finding): the filter is missing
+                                (a cell says "OK", none says a finding): the engine takes
+                                them out (office_agent._trim_clear_rows)
     full_lists(outputs, sources)  [(title, rows, source)]: (54/10, AL13) such an output that
                                 names every item of a source table: the status of all 38
                                 positions under the title "Fehlende Belege"
@@ -157,8 +158,8 @@ def _clear(value):
 
 
 def clear_rows(outputs):
-    """(title, column, clear rows, rows) of the outputs that list only the exceptions
-    (their title says so) but hold rows of an item with nothing wrong: a cell that
+    """(title, column, indexes of the rows, rows) of the outputs that list only the
+    exceptions (their title says so) but hold rows of an item with nothing wrong: a cell that
     says "OK" and no cell that says a finding."""
     out = []
     for output in outputs or ():
@@ -168,16 +169,17 @@ def clear_rows(outputs):
         headers = list(output.get("columns") or output.get("keys") or [])
         rows = [list(row) for row in output.get("rows") or []]
         found = {}
-        for row in rows:
+        for number, row in enumerate(rows):
             if any(isinstance(cell, str) and (_finding(cell, "") or _PROBLEM.search(_fold(cell)))
                    for cell in row):
                 continue
             index = next((i for i, cell in enumerate(row) if _clear(cell)), None)
             if index is not None:
-                found[index] = found.get(index, 0) + 1
+                found.setdefault(index, []).append(number)
         if found:
-            index = max(found, key=found.get)
-            out.append((title, headers[index] if index < len(headers) else "", found[index],
+            index = max(found, key=lambda column: len(found[column]))
+            out.append((title, headers[index] if index < len(headers) else "",
+                        sorted(number for numbers in found.values() for number in numbers),
                         len(rows)))
     return out
 

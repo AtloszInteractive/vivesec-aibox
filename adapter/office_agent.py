@@ -3692,8 +3692,40 @@ class Task:
         self._file_totals()
         self._restore_checklist(steps)
         self._item_checks(steps)
+        self._trim_clear_rows(steps)
         self._content_checks(steps)
         return self.result(steps)
+
+    def _trim_clear_rows(self, steps):
+        """54/10 (AL13, O4 DE: a list titled "Fehlende Belege" held all 38 items, the fine ones
+        "OK"): the rows of items with nothing wrong are taken out of a list that, by its
+        title, holds only the exceptions (uniform_checks.clear_rows), by the engine: asked
+        of the model, the filter came back inverted. A passed control says it."""
+        if self.plan is None or self._waiting():
+            return
+        outputs, stored = [], {}
+        for step in steps:
+            if step["output"] and step["status"] == STEP_DONE and step["table"]:
+                table = self.store.table(step["table"])
+                title = step["title"] or step["name"]
+                stored[title] = step
+                outputs.append({"name": title, "keys": table["columns"], "rows": table["rows"]})
+        for title, column, indexes, total in uniform_checks.clear_rows(outputs):
+            step = stored[title]
+            try:
+                self.store.delete_rows(step["table"], indexes)
+            except TableError:
+                continue
+            step["rows"] = total - len(indexes)
+            self.controls.append({
+                "name": clean_name("item_trimmed_" + title),
+                "rule": "%s: the %d rows of items with nothing wrong (%s) are left out of the "
+                        "list" % (title, len(indexes), column),
+                "uses": [], "engine": True,
+                "wording": {"key": "control_clear_trimmed", "table": title,
+                            "n": len(indexes)},
+                "sql": None, "table": None, "rows": len(indexes), "sample": None,
+                "status": CHECK_PASSED, "error": None, "unchecked": None})
 
     def _restore_checklist(self, steps):
         """46/3 (AG5, UC20 .62 run 2: "Beadási ellenőrzőlista: nem készült el"): a checklist
@@ -4337,19 +4369,11 @@ class Task:
             findings[-1]["hint"] = "The lookup gave every row the same value: join the " \
                 "source on each row's own key (its item code), never take the first row or " \
                 "a MIN/MAX over all of them, and compute the row's figures from its own value."
-        # 54/10 (AL13): a list of the exceptions that holds the items with nothing wrong
-        for title, column, clear, rows in uniform_checks.clear_rows(outputs):
-            add("item_clear_" + title, "control_clear_rows",
-                "%s: %d of its %d rows say OK in the column %s, though the list is to hold "
-                "only the items with a problem" % (title, clear, rows, column), clear,
-                table=title, column=column, n=clear, total=rows)
-            findings[-1]["hint"] = "The list holds only the exceptions: filter the rows of the " \
-                "items that are fine out (WHERE the status is not OK, and no difference or " \
-                "gap is found); the items without a problem have no row here."
-        listed_clear = {finding["wording"]["table"] for finding in findings
-                        if finding["wording"]["key"] == "control_clear_rows"}
+        # 54/10 (AL13): a list of the exceptions that names every item of a source (the rows
+        # of the items with nothing wrong that say OK are taken out by _trim_clear_rows)
+        trimmed = {title for title, *_ in uniform_checks.clear_rows(outputs)}
         for title, rows, source in uniform_checks.full_lists(outputs, sources):
-            if title in listed_clear:
+            if title in trimmed:
                 continue
             add("item_full_list_" + title, "control_full_list",
                 "%s: its %d rows name every item of %s, though the list is to hold only the "

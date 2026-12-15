@@ -3579,10 +3579,11 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   a total row pairs with none), while that table gives those keys different values in
   a column holding that value, fails (`control_uniform_lookup`: USD 19 for all four
   extra work items); (54/10, AL13) an output whose title says it lists only the missing
-  or faulty items ("Fehlende Belege", "Hiányzó bizonylatok", "Missing receipts") but
-  holds a row with an "OK" cell and no cell that says a finding fails
-  (`control_clear_rows`: the list is to hold only the items with a problem, filtered), as
-  does one that names every item of a source table (`control_full_list`);
+  or faulty items ("Fehlende Belege", "Hiányzó bizonylatok", "Missing receipts") loses
+  the rows with an "OK" cell and no cell that says a finding, taken out by the engine
+  (`_trim_clear_rows`, a passed `control_clear_trimmed` says so: asked of the model, the
+  filter came back inverted), and one that names every item of a source table fails
+  (`control_full_list`);
   a count in a text of the rows of one value ("davon sind fünf Rot", "fünf der neun
   Ziffern ... Rot") is held to the table like any count, and a wrong one with one count
   the tables give is written by the code (54/10, AL14, `count_claims.repair`);

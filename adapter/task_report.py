@@ -942,15 +942,12 @@ TEXT = {
         "\u00bb{value}\u00ab i alle (kilden angiver: {items})",
         "{table}: jede Zeile hat in der Spalte \u201e{column}\u201c ihren eigenen Wert, nicht "
         "\u201e{value}\u201c in allen (laut Quelle: {items})"),
-    "control_clear_rows": (
-        "{table}: lists only the items with a problem ({n} of {total} rows say OK in the "
-        "column \u201c{column}\u201d)",
-        "{table}: csak a problémás tételeket listázza ({n} sor a(z) \u201e{column}\u201d "
-        "oszlopban OK, a {total} sorból)",
-        "{table}: viser kun elementer med et problem ({n} af {total} rækker siger OK i "
-        "kolonnen \u00bb{column}\u00ab)",
-        "{table}: listet nur die Elemente mit einem Problem ({n} von {total} Zeilen sagen OK in "
-        "der Spalte \u201e{column}\u201c)"),
+    "control_clear_trimmed": (
+        "{table}: the {n} rows of items with nothing wrong were left out of the list",
+        "{table}: a probléma nélküli tételek {n} sora kimaradt a listából",
+        "{table}: de {n} rækker for elementer uden problem er udeladt fra listen",
+        "{table}: die {n} Zeilen von Elementen ohne Problem wurden aus der Liste "
+        "herausgenommen"),
     "control_full_list": (
         "{table}: lists only the items with a problem, not all {n} items of {source}",
         "{table}: csak a problémás tételeket listázza, nem a(z) {source} mind a {n} tételét",
