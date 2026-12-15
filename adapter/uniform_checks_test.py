@@ -67,6 +67,29 @@ class LookupsTest(unittest.TestCase):
         self.assertEqual(uniform_checks.lookups([self.output(rows)], [PRICES]), [])
 
 
+class EmptyListsTest(unittest.TestCase):
+    """AL7 (.69, patient leaflets): "done" with no item and "all fine"."""
+
+    REQUEST = "Melyik betegtájékoztatóban szerepel elavult ár? Készíts listát."
+
+    def test_a_list_asked_and_nothing_found(self):
+        empty = {"name": "Elavult árak", "keys": ["fajl", "ar"], "rows": []}
+        fine = {"name": "Összegzés", "keys": ["ellenorzes", "db"],
+                "rows": [["mind rendben", 0], ["Összesen", 0]]}
+        self.assertEqual(uniform_checks.empty_lists(self.REQUEST, [fine, empty]),
+                         ["Elavult árak"])
+        self.assertEqual(uniform_checks.empty_lists(
+            "Which devices are due? Make a list.", [{"name": "Due", "rows": [["None"]]}]),
+            ["Due"])
+
+    def test_a_row_of_data_or_no_list_asked_passes(self):
+        empty = {"name": "Elavult árak", "rows": []}
+        compared = {"name": "Összevetés", "rows": [["tajekoztato_1.pdf", "egyezik"]]}
+        self.assertEqual(uniform_checks.empty_lists(self.REQUEST, [compared, empty]), [])
+        self.assertEqual(uniform_checks.empty_lists(
+            "Van-e elavult ár? Válaszolj röviden.", [empty]), [])
+
+
 class AgentTest(unittest.TestCase):
     """AK5: an empty match or one looked-up value for all is not "done"."""
 
@@ -111,6 +134,18 @@ class AgentTest(unittest.TestCase):
                        if (control.get("wording") or {}).get("key") ==
                        "control_uniform_lookup")
         self.assertIn("PM-03: 25", control["wording"]["items"])
+
+    def test_an_empty_list_is_partial(self):
+        query = ("SELECT r.adatfeldolgozo AS \"Adatfeldolgozó\" FROM register r "
+                 "WHERE r.adatfeldolgozo = 'nincs ilyen'")
+        result = self.run_task([REGISTER], query, "Sorold fel a szerződés nélküli "
+                               "adatfeldolgozókat.", json.dumps({"cause": "-", "fixes": []}))
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        control = next(control for control in result["controls"]
+                       if (control.get("wording") or {}).get("key") == "control_empty_list")
+        rule = task_report.phrase("control_empty_list", "hu", **{
+            key: value for key, value in control["wording"].items() if key != "key"})
+        self.assertIn("listát kér", rule)
 
 
 if __name__ == "__main__":

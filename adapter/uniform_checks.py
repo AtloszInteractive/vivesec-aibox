@@ -16,6 +16,13 @@ that something is off; these checks see it without a model:
                                 an output column whose every row holds one value taken from
                                 a source table, though that table gives the rows' own keys
                                 different values there (the unit price of each item code)
+    empty_lists(request, outputs)
+                                [title]: AL7 (the .69 test: patient leaflets "done" with no
+                                item and "all fine"): the request asks for a list or a
+                                table, and no output holds a row of data (every table is
+                                empty, or its rows only say that nothing was found, or a
+                                total of 0); a list of exceptions may be empty, but a
+                                result made of nothing is not done until someone looks
 
 `outputs`: [{"name", "columns", "rows"}]; `sources`: [(name, headers, rows)] of the source
 tables (item_checks._source_tables). A list of the exceptions only ("missing agreements")
@@ -44,6 +51,23 @@ _FINDING = re.compile(
     r"\bungultig|\bnicht\b|"
     r"\bingen\b|\bmangler|\bikke\b|\buden\b|\bafvig|\bforaeldet|\bforældet|\budlobet|"
     r"\budløbet|\bugyldig")
+
+# A request for a list or a table of items (folded, four languages).
+_LIST_REQUEST = re.compile(
+    r"\blist|\bsorold|\bsorolja|\bsorolj|\bmely(?:ek|ik|eket|ikre)?\b|\bgyujtsd|\bgyujtse|"
+    r"\bkeresd meg|\bkeresse meg|\bvalogasd|\btablazat|\btablat\b|\bjegyzek|\bnyilvantartas|"
+    r"\bwhich\b|\bwhat are\b|\btable\b|\bfind all\b|\bidentify\b|\bregister\b|"
+    r"\bliste|\bwelche|\bauflist|\btabelle|\bverzeichnis|"
+    r"\bhvilke|\boversigt|\bopstil|\bfortegnelse")
+# A row that only says nothing was found, or a total row.
+_NOTHING = re.compile(
+    r"^(?:-|\u2013|\u2014|0|0[.,]0+|"
+    r"mind(?:en)? rendben|minden megfelel\w*|nincs(?: \w+)?|nem talalhato|nem talalt\w*|"
+    r"(?:osszesen|osszes|vegosszeg)|"
+    r"all (?:ok|fine|in order|good)|none|nothing(?: found)?|no \w+(?: found)?|n/?a|"
+    r"total|sum|"
+    r"alles in ordnung|keine?(?: \w+)?|nichts(?: gefunden)?|gesamt|summe|"
+    r"alt i orden|ingen(?: \w+)?|intet(?: fundet)?|i alt)[.!]?$")
 
 
 def _fold(value):
@@ -109,6 +133,35 @@ def _covered(rows, sources):
         if best:
             return best
     return None
+
+
+def _data_row(row, keys):
+    """Whether a row of an output holds data: a cell that is not empty, not 0 and does
+    not only say that nothing was found (or name a total row)."""
+    for index, value in enumerate(row):
+        if value is None or (index < len(keys) and keys[index] == "_row"):
+            continue
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if value:
+                return True
+            continue
+        text = _fold(value).strip()
+        if text and not _NOTHING.match(text):
+            return True
+    return False
+
+
+def empty_lists(request, outputs):
+    """See the module docstring; the title named is the last output's (the result's
+    main table)."""
+    outputs = list(outputs or ())
+    if not outputs or not _LIST_REQUEST.search(_fold(request)):
+        return []
+    for output in outputs:
+        keys = list(output.get("keys") or [])
+        if any(_data_row(row, keys) for row in output.get("rows") or []):
+            return []
+    return [outputs[-1]["name"]]
 
 
 def verdicts(outputs, sources):

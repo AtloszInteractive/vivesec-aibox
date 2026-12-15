@@ -735,6 +735,19 @@ TEXT = {
         "filtreret fra)",
         "{table}: die Tabelle hat Zeilen (die Quelltabellen enthalten Daten, dennoch wurde "
         "jede Zeile herausgefiltert)"),
+    # AL7 (.69): a list asked for, and no table of the result holds a row of data
+    "control_empty_list": (
+        "{table}: the request asks for a list, and the result holds items (every table of "
+        "it is empty or only says that nothing was found: check whether none really applies)",
+        "{table}: a kérés listát kér, és az eredményben vannak tételek (minden táblája üres, "
+        "vagy csak azt mondja, hogy nincs találat: ellenőrizendő, valóban egy sem felel-e "
+        "meg)",
+        "{table}: anmodningen beder om en liste, og resultatet indeholder elementer (alle "
+        "dets tabeller er tomme eller siger kun, at intet blev fundet: kontrollér, om "
+        "ingen virkelig er relevante)",
+        "{table}: die Anfrage verlangt eine Liste, und das Ergebnis enthält Elemente (jede "
+        "seiner Tabellen ist leer oder sagt nur, dass nichts gefunden wurde: prüfen, ob "
+        "wirklich keines zutrifft)"),
     "control_rank_total": (
         "{table}: the total row gets no rank in the column \u201c{column}\u201d",
         "{table}: az összesítő sor nem kap rangot a(z) \u201e{column}\u201d oszlopban",
@@ -880,6 +893,25 @@ TEXT = {
         "(taget fra et tidligere: {items})",
         "{table}: ein Element mit mehreren datierten Unterlagen wird nach der neuesten "
         "beurteilt (aus einer früheren übernommen: {items})"),
+    # AL4 (.69): a renewed item still called expired or due
+    "control_item_superseded": (
+        "{table}: an item whose latest record is still valid is not called expired or due "
+        "({items})",
+        "{table}: a legutolsó irata szerint még érvényes tétel nem szerepel lejártként vagy "
+        "esedékesként ({items})",
+        "{table}: et element, hvis seneste dokument stadig er gyldigt, kaldes ikke udløbet "
+        "eller forfaldent ({items})",
+        "{table}: ein Element, dessen neueste Unterlage noch gültig ist, wird nicht als "
+        "abgelaufen oder fällig bezeichnet ({items})"),
+    "control_tolerance_missing": (
+        "{table}: every item whose document writes a deviation beyond its tolerance is named "
+        "(left out: {items})",
+        "{table}: minden tétel szerepel, amelynek dokumentuma tűrésen kívüli eltérést ír "
+        "(kimaradt: {items})",
+        "{table}: alle elementer, hvis dokument angiver en afvigelse uden for tolerancen, er "
+        "nævnt (udeladt: {items})",
+        "{table}: jedes Element, dessen Unterlage eine Abweichung außerhalb der Toleranz "
+        "angibt, ist genannt (ausgelassen: {items})"),
     "control_compare_verdict": (
         "{table}: the column \u201c{column}\u201d agrees with the compared values written "
         "in one form (contradicting rows: {items})",
