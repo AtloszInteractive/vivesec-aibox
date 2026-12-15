@@ -57,19 +57,24 @@ _IDENTIFIER = re.compile(r"(?<![\w.,])(?:[A-Z]{2,3}[ -]?)?\d[\d\-/ ]*\d(?![\w.,]
 _DATE = re.compile(r"^\d{4}[-./]\d{1,2}[-./]\d{1,2}$|^\d{1,2}[-./]\d{1,2}[-./]\d{4}$")
 # What an item's counterpart is called: an absence verdict counts only about it.
 _COUNTERPART = re.compile(
-    r"szerzodes|megallapodas|dokumentum|okirat|parja|parosit|talalat|"
-    r"agreement|contract|\bdpa\b|document|record|counterpart|match|pair|"
-    r"vertrag|vereinbarung|dokument|zuordnung|aftale|kontrakt")
+    r"szerzodes|megallapodas|dokumentum|okirat|"
+    r"agreement|contract|\bdpa\b|document|counterpart|"
+    r"vertrag|vereinbarung|dokument|aftale|kontrakt")
+SHORT_VERDICT_WORDS = 3
 
 
 def counterpart_absent(value, header):
     """Whether a cell says its item has no counterpart (an agreement, a document): an
-    absence about it in the value or the header ("nincs szerződés"; "Nem" under "Van-e
-    aláírt szerződés?"; "missing" under "Agreement")."""
+    absence about it in the value, or a short verdict under a header naming it
+    ("nincs szerződés"; "Nem" under "Van-e aláírt szerződés?"; "missing" under
+    "Agreement"). "No – missing in register: bank account number" under "Data categories
+    match" is about a category, not the agreement."""
     if not uniform_checks.absent(value, header):
         return False
-    return bool(_COUNTERPART.search(value_compare.fold(value)) or
-                _COUNTERPART.search(value_compare.fold(header)))
+    if _COUNTERPART.search(value_compare.fold(value)):
+        return True
+    return len(str(value).split()) <= SHORT_VERDICT_WORDS and \
+        bool(_COUNTERPART.search(value_compare.fold(header)))
 
 
 def normalize(text):

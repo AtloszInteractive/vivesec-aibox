@@ -72,6 +72,11 @@ class WrittenTest(unittest.TestCase):
     def test_a_really_missing_item_and_other_absences_pass(self):
         self.assertEqual(field_checks.written([self.output(["Igen", "Igen", "Igen", "Nem"])],
                                               [REGISTER], TEXTS), [])
+        # EN z3: a category missing from the register is no missing agreement
+        output = {"name": "Comparison", "columns": ["Processor", "Data categories match"],
+                  "rows": [[REGISTER[2][1][0], "No – missing in register: bank account "
+                                               "number"]]}
+        self.assertEqual(field_checks.written([output], [REGISTER], TEXTS), [])
 
     def test_a_list_writing_every_identifier_is_no_items_document(self):
         listing = ("partners.docx", "Partnerek: " + ", ".join(row[1] for row in REGISTER[2]))

@@ -76,10 +76,16 @@ def _key_values(store, skip):
 
 def _named(text, keys):
     """The ids `text` names: item ids (MM-103, ISO 9001 left out: a standard is no item
-    of its own) and the key values of the source tables."""
+    of its own) and the key values of the source tables. 54/4: an id going on after a
+    slash ("DPA-2026/03", an agreement's number) is one id, not the item "DPA-2026"."""
     text = _plain(text)
-    found = {item_checks._norm(token) for token in item_checks._ITEM.findall(text)
-             if not re.match(r"(ISO|IEC|EN|MSZ|DIN)\b", token)}
+    found = set()
+    for match in item_checks._ITEM.finditer(text):
+        token = match.group(0)
+        if re.match(r"(ISO|IEC|EN|MSZ|DIN)\b", token):
+            continue
+        tail = re.match(r"/\d+(?![\w-])", text[match.end():])
+        found.add(item_checks._norm(token + (tail.group(0) if tail else "")))
     for key in keys:
         if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(_plain(key)), text):
             found.add(key)
