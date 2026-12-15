@@ -16,7 +16,12 @@
 
 import { appTunnelPrefix } from "@/lib/app-switch";
 import { channelFetch, FrameCallError, isChannelDown } from "@/lib/rag/frame-channel";
-import { frameRejection, FrameRefusedError } from "@/lib/rag/frame-rejection";
+import {
+  errorFromBody,
+  frameRejection,
+  FrameRefusedError,
+  withErrorsInBody,
+} from "@/lib/rag/frame-rejection";
 import { isEmbedded, isMatrixEmbed, tunnelPath } from "@/lib/rag/adapter-client";
 import { followAuthSignal, gatePath, withCsrf } from "./client";
 
@@ -37,7 +42,10 @@ const TIMEOUT_MS = 30_000;
 
 function send(url: string, init: RequestInit): Promise<Response> {
   const tunnel = globalThis.frameSocketFetcher;
-  if (tunnel) return channelFetch(tunnel, tunnelPath(url), init).catch(frameRejection);
+  if (tunnel)
+    return channelFetch(tunnel, tunnelPath(url), withErrorsInBody(init))
+      .then(errorFromBody)
+      .catch(frameRejection);
   return fetch(url, withCsrf({ ...init, credentials: "same-origin", cache: "no-store" }));
 }
 

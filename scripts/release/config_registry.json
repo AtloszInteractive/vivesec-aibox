@@ -3958,6 +3958,19 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_ANALYST_BUDGET",
+      "component": "adapter",
+      "category": "chat",
+      "type": "int",
+      "default": "180",
+      "allowed": "30..1800",
+      "fail_safe": "A value that is not a number or outside the range gives 180 (logged). When the budget is spent no further planning round or register query starts; the answer is made from what was worked out, with a note under it.",
+      "impact": "Seconds the analyst planning rounds and tools (register queries included) of one chat question may take together; the answer's own calls keep ADAPTER_ANSWER_TIMEOUT and ADAPTER_ANSWER_CHECK_BUDGET.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_RECORD_PIN",
       "component": "adapter",
       "category": "chat",

@@ -19,7 +19,7 @@ import { followAuthSignal, withCsrf } from "../auth/client";
 import { AUTH_SIGNAL_HEADER } from "../auth/protocol";
 import { readBoxVersion, type BoxVersion } from "../build-info";
 import { channelFetch, isChannelDown } from "./frame-channel";
-import { frameRejection } from "./frame-rejection";
+import { errorFromBody, frameRejection, withErrorsInBody } from "./frame-rejection";
 import { readBoxShutdown, type BoxShutdown } from "./box-shutdown";
 
 export type ChatProfile = "grounded" | "hybrid";
@@ -507,7 +507,12 @@ function apiFetch(input: string, init?: RequestInit): Promise<Response> {
 
 function sendFetch(input: string, init?: RequestInit): Promise<Response> {
   const tunnel = (globalThis as { frameSocketFetcher?: typeof fetch }).frameSocketFetcher;
-  if (tunnel) return channelFetch(tunnel, ...tunnelRequest(input, init)).catch(frameRejection);
+  if (tunnel) {
+    const [path, request] = tunnelRequest(input, init);
+    return channelFetch(tunnel, path, withErrorsInBody(request))
+      .then(errorFromBody)
+      .catch(frameRejection);
+  }
   if (!IS_BROWSER) return fetch(input, init);
   return fetch(input, withCsrf(init)).then((res) => {
     followAuthSignal(res);

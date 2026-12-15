@@ -142,6 +142,32 @@ class SchedulerHttpTest(unittest.TestCase):
         self.assertEqual((code, running["status"], running.get("cancel_requested")),
                  (202, "running", True))
 
+    def test_a_failed_answer_says_why_through_the_frame_socket(self):
+        # 54/1 (AL1): the tile's frame socket drops an error answer's body; the page asks
+        # for it as a 200, and an unexpected error is a code, its text only in the log
+        def broken(*_args, **_kwargs):
+            raise RuntimeError("secret internal detail")
+
+        service._job_worker = self.original_job_worker
+        original_answer = service._answer
+        service._answer = broken
+        try:
+            code, asked = self.request("/api/v1/ui/ask", {"query": "will fail"})
+            self.assertEqual(code, 202)
+            code, polled = self.request("/api/v1/ui/poll", {"job_id": asked["job_id"],
+                                                            "timeout": 2})
+            self.assertEqual((code, polled["error"]), (500, "internal_error"))
+            self.assertNotIn("secret", json.dumps(polled))
+            self.headers["Accept"] = "application/json, application/json;vivesec-errors=body"
+            code, polled = self.request("/api/v1/ui/poll", {"job_id": asked["job_id"],
+                                                            "timeout": 0})
+            self.assertEqual((code, polled["vivesec_http_status"], polled["error"]),
+                             (200, 500, "internal_error"))
+            code, missing = self.request("/api/v1/ui/poll", {"job_id": "nope", "timeout": 0})
+            self.assertEqual((code, missing["vivesec_http_status"]), (200, 404))
+        finally:
+            service._answer = original_answer
+
     def test_the_poll_says_where_a_question_waits_for_the_gpu(self):
         # 35/5 (M1-4): the job worker hears the machine gate's place of its model call
         told = threading.Event()
