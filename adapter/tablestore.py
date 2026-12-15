@@ -108,6 +108,18 @@ _NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$")
 _GROUPED = re.compile(r"^[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d+)?$")
 _EN_GROUPED = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+\.\d+$")
 _DECIMAL_COMMA = re.compile(r"^[+-]?\d+,\d+$")
+# 54/5 (AL6): grouping that can only be thousands: "1.234.567", "1.234,5", "1,234,567"
+_DOT_GROUPED = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3})+,\d+$")
+_DOT_GROUPS = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3}){2,}$")
+_EN_GROUPS = re.compile(r"^[+-]?\d{1,3}(?:,\d{3}){2,}$")
+# "30.000", "1,500": one group of three after one separator, thousands or a decimal;
+# the column decides (_grouping)
+_ONE_GROUP = re.compile(r"^[+-]?[1-9]\d{0,2}([.,])\d{3}$")
+# a header naming a currency or a price: a sum of money writes no thousandths
+_MONEY_HEADER = re.compile(
+    r"(?<![^\W\d_])(?:ft|huf|forint|eur|euro|usd|dkk|kr|gbp|chf|sek|nok|pln|czk|ar|arak|"
+    r"dij|dija|dijak|osszeg|egysegar|price|prices|fee|fees|cost|amount|preis|betrag|"
+    r"gebuhr|kosten|pris|belob|gebyr)(?![^\W\d_])|[\u20ac$\u00a3]")
 
 
 def clean_name(text, fallback="col"):
@@ -177,8 +189,10 @@ def _parse_number(text):
         plain = s
     elif _GROUPED.match(s):
         plain = re.sub(r"[ \u00a0\u202f]", "", s).replace(",", ".")
-    elif _EN_GROUPED.match(s):
+    elif _EN_GROUPED.match(s) or _EN_GROUPS.match(s):
         plain = s.replace(",", "")
+    elif _DOT_GROUPED.match(s) or _DOT_GROUPS.match(s):
+        plain = s.replace(".", "").replace(",", ".")
     elif _DECIMAL_COMMA.match(s) and not re.match(r"^[+-]?\d{1,3},\d{3}$", s):
         plain = s.replace(",", ".")
     else:
@@ -339,16 +353,64 @@ def _classify(value):
     return "text", text
 
 
-def _type_column(cells):
+def _grouping(texts, header):
+    """{separator: "thousands" | "decimal" | None} for the column's text figures written
+    with one group of three after one separator ("30.000", "1,500"): thousands when the
+    column's other figures group so (a space grouping, a decimal comma, "1.234.567"; for
+    a comma "2.5", "1,234,567"), or when nothing contradicts and the header names a
+    currency or a price (a sum of money writes no thousandths). Otherwise as before: a
+    dot is a decimal, a comma no number (None: the column stays text)."""
+    found = {}
+    for sep in (".", ","):
+        if not any((m := _ONE_GROUP.match(t)) and m.group(1) == sep for t in texts):
+            continue
+        rest = [t for t in texts if not _ONE_GROUP.match(t)]
+        dot_decimal = any(re.match(r"^[+-]?\d*\.\d+$", t) for t in rest)
+        comma_decimal = any(_DECIMAL_COMMA.match(t) for t in rest)
+        hungarian = comma_decimal or any(_GROUPED.match(t) or _DOT_GROUPED.match(t) or
+                                         _DOT_GROUPS.match(t) for t in rest)
+        english = dot_decimal or any(_EN_GROUPED.match(t) or _EN_GROUPS.match(t)
+                                     for t in rest)
+        thousands, decimal = (hungarian, english) if sep == "." else (english, hungarian)
+        if thousands and not decimal:
+            found[sep] = "thousands"
+        elif not thousands and not decimal and header and \
+                _MONEY_HEADER.search(fold(header) or ""):
+            found[sep] = "thousands"
+        else:
+            # as before: "30.000" a decimal, "1,234" no number (the column stays text)
+            found[sep] = "decimal" if sep == "." else None
+    return found
+
+
+def _figure(text, grouping):
+    """A text cell's number, the column's grouping applied (_grouping)."""
+    found = _ONE_GROUP.match(text.strip())
+    if not found:
+        return _parse_number(text)
+    sep = found.group(1)
+    way = grouping.get(sep)
+    if way == "thousands":
+        return _int(int(text.strip().replace(sep, "")))
+    if way == "decimal":
+        return float(text.strip().replace(",", "."))
+    return None
+
+
+def _type_column(cells, header=None):
     """Types one column: (type, values). A column whose every non-empty cell
     reads as a number (or a date) gets those; otherwise numbers stay numbers
-    and text stays the original text (type `mixed` or `text`)."""
+    and text stays the original text (type `mixed` or `text`). 54/5 (AL6): a
+    figure with one group of three ("30.000") is read as the column writes its
+    figures (_grouping): "Kontrollvizsgálat 30.000" was 30 beside "1 500"."""
     classified = [_classify(cell) for cell in cells]
     kinds = {kind for kind, _ in classified if kind}
     if not kinds:
         return "empty", [None] * len(cells)
     if kinds <= {"number", "text"}:
-        numbers = [value if kind != "text" else _parse_number(value)
+        texts = [value for kind, value in classified if kind == "text"]
+        grouping = _grouping(texts, header)
+        numbers = [value if kind != "text" else _figure(value, grouping)
                    for kind, value in classified]
         if all(number is not None or kind is None
                for number, (kind, _) in zip(numbers, classified)):
@@ -818,7 +880,7 @@ class TableStore:
             for index, original in enumerate(header):
                 column = _unique(clean_name(original, "col_%d" % (index + 1)), taken)
                 taken.add(column)
-                kind, values = _type_column([row[index] for _, row in kept])
+                kind, values = _type_column([row[index] for _, row in kept], original)
                 if original in as_text and kind != "empty":
                     kind = "text"
                     values = [_classify(row[index])[1] if row[index] is None or
@@ -856,7 +918,8 @@ class TableStore:
         # registered yet, so a long name would otherwise come back unchanged.
         base = table[:MAX_NAME_LENGTH - len(SUMMARY_SUFFIX)].rstrip("_") + SUMMARY_SUFFIX
         name = _unique(_table_name(base, "totals"), set(self._tables) | {table})
-        typed = [_type_column([row[index] for _, row, _, _ in moved])
+        typed = [_type_column([row[index] for _, row, _, _ in moved],
+                              columns[index].get("original"))
                  for index in range(len(columns))]
         data = [[number, kind] + [typed[index][1][i] for index in range(len(columns))]
                 for i, (number, _, kind, _) in enumerate(moved)]

@@ -43,6 +43,21 @@ class TableStoreTest(unittest.TestCase):
         self.assertEqual(self.store.table("t")["rows"][0][1:4], ["007", "1,234", 5])
         self.assertAlmostEqual(self.store.table("t")["rows"][1][6], 0.075)
 
+    def test_a_figure_with_one_group_of_three_reads_as_its_column_groups(self):
+        # 54/5 (AL6): "30.000" beside "1 500" was 30 ("Kontrollvizsgálat 30")
+        entry = self.store.load("arlista", ["Szolgáltatás", "Díj", "Díj (Ft)", "Ár", "Mérték"],
+                                [["Kontrollvizsgálat", "30.000", "30.000", "30,000", "1.250"],
+                                 ["Leletmásolat", "1 500", "1.500", "1,500", "2.5"],
+                                 ["EKG", "1.234.567", "8.000", "2.5", "1.500"]])
+        self.assertEqual([c["type"] for c in entry["columns"]],
+                         ["text", "number", "number", "number", "number"])
+        self.assertEqual([row[2:] for row in self.store.table("arlista")["rows"]], [
+            [30000, 30000, 30000, 1.25], [1500, 1500, 1500, 2.5], [1234567, 8000, 2.5, 1.5]])
+        # nothing tells the grouping: as before
+        entry = self.store.load("m", ["meres", "kod"], [["1.250", "1,234"], ["2.500", "2,345"]])
+        self.assertEqual([c["type"] for c in entry["columns"]], ["number", "text"])
+        self.assertEqual(self.store.table("m")["rows"][0][1:], [1.25, "1,234"])
+
     def test_a_column_loaded_as_text_keeps_clause_numbers_as_written(self):
         entry = self.store.load("p", ["point_no", "n"], [["6.1", "6.1"], ["6.10", 2]],
                                 as_text=["point_no"])

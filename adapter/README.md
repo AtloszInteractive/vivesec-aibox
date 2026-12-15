@@ -3075,7 +3075,13 @@ that a query filters on what the data holds, not on what the sample rows show. A
 table shown by its first rows says so ("the first 3 of its 12 rows shown; the table
 holds all 12"), and the planner is told a step's query reads every row: it never
 asks whether the rest of a table can be had (X21, test 8: UC14's planner saw 3 of
-12 requirements and asked back). The
+12 requirements and asked back). A text column is typed as numbers when every cell
+reads as one; a figure with a single group of three ("30.000", "1,500") is read as
+the column writes its other figures (54/5, AL6: "30.000" beside "1 500" was 30, so the
+price list said "Kontrollvizsgálat 30" and every leaflet looked outdated): thousands
+when the column groups so elsewhere (a space grouping, a decimal comma, "1.234.567";
+for a comma "2.5") or, with nothing against it, when the header names a currency or a
+price ("Díj (Ft)", "Fee"); otherwise as before ("30.000" a decimal, "1,234" text). The
 adapter runs it as a background job (`office_task.py`, `service._task_worker`).
 It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
 `ADAPTER_OFFICE_AGENT=on` only; otherwise every call below is 403
