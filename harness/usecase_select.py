@@ -315,6 +315,8 @@ def propose(suggest, query, paths, search, mirror, headers=None):
             extra["content_scores"] = chat_focus.scores_of(contexts)
             extra["content_foreign"] = chat_focus.foreign(query, contexts,
                                                           _adapter_llm().detect_lang)
+        if "content_texts" in inspect.signature(suggest.propose).parameters:
+            extra["content_texts"] = [c.get("text") or "" for c in contexts]
     else:
         content = search(query)
     return suggest.propose(query, [DRIVE], paths, content, [], max_files=MAX_FILES,

@@ -6422,7 +6422,8 @@ def _suggest_passages(query, req_scope, access, within=None):
     score and whether it is written in another language than the request), its
     passages kept to the files of `within` when given. A search that fails gives
     none (the proposal goes by the file names)."""
-    out = {"content_paths": [], "content_scores": None, "content_foreign": None}
+    out = {"content_paths": [], "content_scores": None, "content_foreign": None,
+           "content_texts": None}
     try:
         res = rag_post_json("/rag/search_context",
                             {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
@@ -6439,6 +6440,7 @@ def _suggest_passages(query, req_scope, access, within=None):
     out["content_paths"] = [c["source_path"] for c in contexts]
     out["content_scores"] = chat_focus.scores_of(contexts)
     out["content_foreign"] = chat_focus.foreign(query, contexts, llm.detect_lang)
+    out["content_texts"] = [c.get("text") or "" for c in contexts]
     return out
 
 

@@ -220,6 +220,29 @@ markiere pruefe prufe vergleiche berechne erstelle zeige gruppiere liste
 marker kontroller sammenlign beregn udarbejd grupper
 """.split())
 
+# AL9 (test 22): the words of a request's frame, not of its subject: the form of the
+# result ("a listát Excelben"), its order ("lejárat szerint rendezve"), a period counted
+# from now ("a következő 90 napban") and the question word ("Kinek", "valamelyik"). Their
+# match in a file's name weighs FRAME_SHARE of a word: "Kinek jár le valamelyik okmánya
+# a következő 90 napban? Kérem a listát Excelben, lejárat szerint rendezve." went to a
+# folder of an item list ("tetelazonosito_lista.csv") and of a "rendezve" note over the
+# drivers' folder, whose files write "okmány" in their text only. Folded word starts.
+_FRAME = ("lista", "listat", "listab", "listak", "excel", "tablazat", "rendez", "sorrend",
+          "sorba", "kovetkezo", "elkovetkezo", "valamelyik", "kinek", "kiknek", "valaki",
+          "prezentaci", "diasor", "miert", "hogyan", "milyen", "melyik", "mennyi", "mennyit",
+          "list", "lists", "spreadsheet", "sorted", "sorting", "order", "ordered", "next",
+          "coming", "following", "whose", "someone", "anyone", "presentation", "slides",
+          "liste", "listen", "tabelle", "sortiert", "sortier", "reihenfolge", "nachsten",
+          "kommenden", "folgenden", "wessen", "jemand", "praesentation", "prasentation",
+          "warum", "wieso", "wann", "hvorfor", "hvordan", "hvornar",
+          "sorteret", "sorter", "raekkefolge", "naeste", "kommende", "regneark", "nogen")
+FRAME_SHARE = 0.25
+
+
+def frame_word(word):
+    """Whether a folded keyword belongs to the request's frame (_FRAME)."""
+    return any(word == stem or (len(stem) >= 5 and word.startswith(stem)) for stem in _FRAME)
+
 _TEXT = {
     "proposal": {
         "en": "I would run this as a task on these files:",
@@ -1092,11 +1115,44 @@ def nearness(content_paths, scores=None, foreign=None, known=None):
     return [v is not None and v >= best - NEAR_SCORE for v in adjusted]
 
 
+TEXT_WORD_WEIGHT = 1.0
+TEXT_CHARS = 4000
+
+
+def _text_words(words, family, content_paths, content_texts, near, known, add):
+    """AL9 (test 22): a subject word of the request (no frame word) that a near passage
+    writes in its text is a word of its unit, weighed by how few units of the content
+    search write it: the drivers' sheets write "okmány" in their text, never in their
+    names ("Kinek jár le valamelyik okmánya…?"), and the units the passages of a general
+    word ("lejárat", a contract list's column) brought write it too. Without the texts
+    (an older caller) nothing changes."""
+    if not content_texts or len(content_texts) != len(content_paths):
+        return
+    subject = [w for w in words if not frame_word(w)]
+    if not subject:
+        return
+    hits, said = {}, {}
+    for index, path in enumerate(content_paths):
+        if path not in known or not _readable(path):
+            continue
+        found = _matched(subject, set(_tokens(str(content_texts[index] or "")[:TEXT_CHARS])))
+        hits.setdefault(unit(path), set()).update(found)
+        if near is None or near[index]:
+            for word in found:
+                said.setdefault((unit(path), family[word]), (path, word))
+    rare = _rarity(hits, set(hits))
+    for (_, key), (path, word) in sorted(said.items(), key=lambda item: (
+            item[0][0][0], item[0][0][1] or "", item[0][1])):
+        if rare.get(word, 0) > 0:
+            add(path, TEXT_WORD_WEIGHT * rare[word], "word:" + key)
+
+
 def _weights(query, words, roots, files, content_paths, anchors, headers, ided=(),
-             evidence=None, near=None):
+             evidence=None, near=None, content_texts=None):
     """{path: weight} of the evidence for each file of `files`; `evidence`
     ({path: set}), when given, gets what each file's weight stands on. `near`
-    (nearness()) says which content passages are near the request."""
+    (nearness()) says which content passages are near the request; `content_texts`
+    are their texts (_text_words)."""
     known = set(files)
     weight = {}
     proof = evidence if evidence is not None else {}
@@ -1145,14 +1201,19 @@ def _weights(query, words, roots, files, content_paths, anchors, headers, ided=(
         for word, factor in ([(w, NAME_WEIGHT) for w in sorted(names[path])]
                              + [(w, HEADER_WEIGHT) for w in sorted(heads[path])]):
             key = (unit(path), family[word])
-            value += factor * rare_name[word] * (REPEAT_SHARE if key in counted else 1.0)
+            value += factor * rare_name[word] * (REPEAT_SHARE if key in counted else 1.0) * \
+                (FRAME_SHARE if frame_word(word) else 1.0)
             counted.add(key)
-        value += FOLDER_WEIGHT * sum(rare[w] for w in under[parent(path)])
+        value += FOLDER_WEIGHT * sum(rare[w] * (FRAME_SHARE if frame_word(w) else 1.0)
+                                     for w in under[parent(path)])
         add(path, value)
         if path in weight:
             proof.setdefault(path, set()).update(
-                ["word:" + family[w] for w in names[path] | heads[path] if rare_name[w] > 0]
-                + ["word:" + family[w] for w in under[parent(path)] if rare[w] > 0])
+                ["word:" + family[w] for w in names[path] | heads[path]
+                 if rare_name[w] > 0 and not frame_word(w)]
+                + ["word:" + family[w] for w in under[parent(path)]
+                   if rare[w] > 0 and not frame_word(w)])
+    _text_words(words, family, content_paths, content_texts, near, known, add)
     for item in anchors:
         base = item.rstrip("/")
         for path in files:
@@ -1227,7 +1288,7 @@ def _group_of(folder, inside, weight):
 
 def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, within=(),
             max_total=None, headers=None, identified=None, content_scores=None,
-            content_foreign=None):
+            content_foreign=None, content_texts=None):
     """The proposal from the search results, all of them already inside the
     caller's scope and visible to them: `files` every file of the scope,
     `content_paths` the content search's passages (one source path each, best
@@ -1239,7 +1300,9 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, wi
     identified()) are the files whose text writes a record identifier of the
     request. `content_scores` (the vector score of each passage of `content_paths`)
     and `content_foreign` (True for a passage written in another language than the
-    request) weigh the passages by how near they are to the request (AK13).
+    request) weigh the passages by how near they are to the request (AK13);
+    `content_texts` (each passage's text) let a near passage that writes a subject word
+    of the request count it for its unit (AL9, _text_words).
     A folder the weight points to is proposed whole up to `max_total` files (what
     the batches can read, R-K3); the files picked one by one stay within
     `max_files`.
@@ -1268,10 +1331,12 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, wi
             if content_scores and len(content_scores) == count else None
         content_foreign = [content_foreign[i] for i in kept] \
             if content_foreign and len(content_foreign) == count else None
+        content_texts = [content_texts[i] for i in kept] \
+            if content_texts and len(content_texts) == count else None
     near = nearness(content_paths, content_scores, content_foreign, set(files))
     ided = _id_files(query, roots, files, identified)
     out = _choose(query, roots, files, content_paths, anchors, max_files, bases,
-                  max_total, headers, ided, near)
+                  max_total, headers, ided, near, content_texts)
     return _complete_kinds(_force(out, ided, max_files), query, roots, files, content_paths,
                            max_files)
 
@@ -1353,13 +1418,28 @@ def _units(weight, evidence, files, ided, passages=None, scored=False):
              if len(found.get(u, ())) >= len(found.get(heaviest, ())) + BEST_MARGIN]
     best = max(broad, key=lambda u: (len(found.get(u, ())), by_unit[u], -order.index(u))) \
         if broad else heaviest
-    lead = None if pointed else _content_lead(best, pool, found, by_unit, passages or {},
-                                              scored)
+    covering = None if pointed else _word_lead(pool, found)
+    if covering is not None:
+        best = covering
+    lead = None if pointed or covering is not None else _content_lead(
+        best, pool, found, by_unit, passages or {}, scored)
     if lead is not None:
         best = lead
     order.remove(best)
-    return (by_unit, found, named, top, [best] + order, bool(pointed or broad or lead),
-            lead is not None)
+    return (by_unit, found, named, top, [best] + order,
+            bool(pointed or broad or lead or covering is not None), lead is not None)
+
+
+def _word_lead(pool, found):
+    """AL9 (test 22): the unit of `pool` whose request words (in its names, folder,
+    headers or near passages' text) hold every other unit's words and more: it fits the
+    request in all the words the others do, and in one they do not ("okmány" beside
+    "lejárat"), so a smaller unit of fewer of the words does not outweigh it. None when
+    no unit does."""
+    words = {u: {e for e in found.get(u, ()) if e.startswith("word:")} for u in pool}
+    covering = [u for u in pool if words[u]
+                and all(v == u or words[v] < words[u] for v in pool)]
+    return covering[0] if len(covering) == 1 else None
 
 
 def _named_by(found):
@@ -1392,11 +1472,11 @@ def _content_lead(best, pool, found, by_unit, passages, scored=False):
 
 
 def _choose(query, roots, files, content_paths, anchors, max_files, bases, max_total,
-            headers, ided, near=None):
+            headers, ided, near=None, content_texts=None):
     words = [w for w in keywords(query) if w not in _TASK_VERBS]
     evidence = {}
     weight = _weights(query, words, roots, files, content_paths, anchors, headers, ided,
-                      evidence, near)
+                      evidence, near, content_texts)
     out = _empty(words, max_files, anchors, FROM_FOLDER if bases else FROM_SEARCH)
     if not weight:
         if bases:

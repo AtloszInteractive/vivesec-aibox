@@ -880,6 +880,52 @@ TEXT = {
         "(taget fra et tidligere: {items})",
         "{table}: ein Element mit mehreren datierten Unterlagen wird nach der neuesten "
         "beurteilt (aus einer früheren übernommen: {items})"),
+    "control_item_renewed": (
+        "{table}: an item renewed later is judged by its latest record (taken from an "
+        "earlier one: {items})",
+        "{table}: a később megújított tételt a legutolsó irata alapján ítéli meg (korábbi "
+        "iratból vett dátum: {items})",
+        "{table}: et senere fornyet element vurderes efter det seneste dokument (taget fra "
+        "et tidligere: {items})",
+        "{table}: ein später erneuertes Element wird nach der neuesten Unterlage beurteilt "
+        "(aus einer früheren übernommen: {items})"),
+    "control_item_renewed_dropped": (
+        "{table}: no row is an item renewed beyond the request's period (the box left out: "
+        "{items})",
+        "{table}: egyik sor sem a kérés időszakán túl megújított tétel (a box kivette: "
+        "{items})",
+        "{table}: ingen række er et element fornyet ud over anmodningens periode (boksen "
+        "udelod: {items})",
+        "{table}: keine Zeile ist ein über den Zeitraum der Anfrage hinaus erneuertes "
+        "Element (die Box hat entfernt: {items})"),
+    "control_window_missing": (
+        "{table}: every item of the sources whose validity ends within the request's period "
+        "is listed ({window}, until {end}; left out: {items})",
+        "{table}: a forrásokban szereplő minden, a kérés időszakán belül lejáró tétel "
+        "szerepel ({window}, {end}-ig; kimaradt: {items})",
+        "{table}: alle elementer i kilderne, hvis gyldighed udløber i anmodningens periode, "
+        "er med ({window}, til {end}; udeladt: {items})",
+        "{table}: alle Elemente der Quellen, deren Gültigkeit im Zeitraum der Anfrage endet, "
+        "sind aufgeführt ({window}, bis {end}; ausgelassen: {items})"),
+    "control_window_beyond": (
+        "{table}: every row falls within the request's period ({window}, until {end}; rows "
+        "after it: {items})",
+        "{table}: minden sor a kérés időszakán belül van ({window}, {end}-ig; utána "
+        "következő sorok: {items})",
+        "{table}: alle rækker ligger inden for anmodningens periode ({window}, til {end}; "
+        "rækker efter den: {items})",
+        "{table}: alle Zeilen liegen im Zeitraum der Anfrage ({window}, bis {end}; Zeilen "
+        "danach: {items})"),
+    "control_window_order": (
+        "{table}: the rows are in the order of the column \u201c{column}\u201d",
+        "{table}: a sorok a(z) \u201e{column}\u201d oszlop szerint rendezettek",
+        "{table}: rækkerne er sorteret efter kolonnen \u00bb{column}\u00ab",
+        "{table}: die Zeilen sind nach der Spalte \u201e{column}\u201c sortiert"),
+    "control_window_sorted": (
+        "{table}: the box put the rows in the order of the column \u201c{column}\u201d",
+        "{table}: a box a sorokat a(z) \u201e{column}\u201d oszlop szerint rendezte",
+        "{table}: boksen sorterede rækkerne efter kolonnen \u00bb{column}\u00ab",
+        "{table}: die Box hat die Zeilen nach der Spalte \u201e{column}\u201c sortiert"),
     "control_compare_verdict": (
         "{table}: the column \u201c{column}\u201d agrees with the compared values written "
         "in one form (contradicting rows: {items})",

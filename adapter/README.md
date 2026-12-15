@@ -3538,7 +3538,27 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   (`latest_records.py`): an output with one row per item whose row gives a date of an
   earlier record, not the latest record's date of the same label, fails
   (`control_item_latest`); a document naming more items of one kind (a list) is no
-  record of any of them. `item_checks.validity` keeps an item's latest validity too (a
+  record of any of them. AL8 (test 22, O1: a renewed licence under a new number;
+  `renewed_items.py`): a row's date tied to its source record (a validity column's
+  row dated that day, holding one of the row's words or ids, or the only record of
+  that day of a document whose text names the row's holder) has a later record of
+  the same item when another source row holds the record's kind (its cells without a
+  digit) and the holder (in its cells or its document's text): the row fails
+  (`control_item_renewed`); a row tied to nothing, or naming the item by its kind
+  only, is not judged. With a window in the request (below), the sources' validity
+  dates within it that no row of a list of them carries fail
+  (`control_window_missing`; a record a later one of the same kind and holder, or of
+  the same id, replaces is not asked for). AL8 (`window_checks.py`): the window the
+  request names ("a következő 90 napban", "60 napon belül", "in the next 3 months",
+  "within 30 days", "in den nächsten 90 Tagen", "de næste 90 dage", or "…-ig",
+  "until", "bis", "indtil" before or after a date) is counted from the box's date,
+  given to every prompt (`WINDOW:`), and a row of an output dated after its end in
+  its expiry column (the one date column whose header names an expiry, a due date
+  or a deadline, else the only date column) fails (`control_window_beyond`); a
+  request asking its rows in date order ("lejárat szerint rendezve", "sorted by
+  expiry date", "nach Ablaufdatum sortiert") gets them in that order from the engine
+  (earliest first, `control_window_sorted`, passed), and an output whose order it
+  cannot set fails (`control_window_order`). `item_checks.validity` keeps an item's latest validity too (a
   renewed certificate is not expired). A comparison table (`value_compare.py`: a
   verdict column, "eltér" / "egyezik" or yes/no under a header asking it, and two
   value columns the code reads in one form: time ranges, "8–12" = "8:00-12:00" =
@@ -5512,7 +5532,19 @@ needs a common start of `MIN_STEM` letters). A unit that only the content search
 unselected when another unit fits by name, headers or an identifier. A keyword several
 files of one unit write counts whole once there, a quarter on the others (a folder of
 "ft_teszt.*" files does not win on repetition); a short file name word does not match a
-long compound of the request ("teszt" is not "tesztjegyzőkönyveket"). A record
+long compound of the request ("teszt" is not "tesztjegyzőkönyveket"). AL9 (test 22:
+"Kinek jár le valamelyik okmánya a következő 90 napban? Kérem a listát Excelben,
+lejárat szerint rendezve." went to an item list named "…_lista.csv" and a contract
+list, never to the drivers' folder, whose files write "okmány" only in their text):
+the words of the request's frame (`_FRAME`: the result's form "lista", "Excel",
+"presentation"; its order "rendezve", "sorted"; "következő", "next", "nächsten"; the
+question word "kinek", "miért", "whose", "warum") weigh `FRAME_SHARE` (0.25) of a word
+in a name, folder or header and are no evidence of a unit's breadth; and the callers
+give `propose` the passages' texts (`content_texts`): a subject word of the request a
+near passage writes in its text counts for its unit, weighed by how few units of the
+content search write it (`_text_words`). A unit whose words hold every other
+candidate's words and more ("lejárat" and "okmány" against "lejárat") is the best one
+(`_word_lead`), before the content search decides. A record
 identifier the request writes ("TVK-2026-118", `record_pin`) proposes the files that
 write it, in their path or, through `/rag/match_chunks` within the caller's scope and
 ACL, in their text, always, unless more than three units write it. A keyword of a file's name or headers weighs by

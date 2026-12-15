@@ -173,6 +173,7 @@ import period_checks
 import point_matrix
 import reasoning_regen
 import repeated_rows
+import renewed_items
 import requirement_register
 import source_instruction
 import secondary_source
@@ -184,6 +185,7 @@ import task_report
 import uniform_checks
 import value_compare
 import verdict_checks
+import window_checks
 from tablestore import FUNCTION_HELP, ROW_COLUMN, TableError, clean_name
 from tablestore import to_date as tablestore_date
 
@@ -301,6 +303,11 @@ TODAY_LINE = (
     "request names another date. A date the documents write (when a form was filled in, "
     "printed or signed) is not today. A step that needs today reads it from the "
     "parameters: list it there as today, with source \"box\" and the date as its value.")
+# AL8 (.69, O1 EN: two documents expiring in July and September in a list of the next 90
+# days): the window the request names, computed by the engine, and checked on the rows
+WINDOW_LINE = (
+    "WINDOW: the request's period \"%s\" runs from %s to %s (computed by the engine from "
+    "TODAY). A row whose date lies after %s is outside it and is left out of the result.")
 # AJ2: a query that repeats rows of its sources (a UNION ALL over tables that hold the
 # same rows, a join matching two rules of one item); identical repeats the engine takes
 # out itself (repeated_rows.py), these differ in a column and are asked about once
@@ -1649,6 +1656,11 @@ class Task:
         # AJ7: the box's date (service: today in the box's zone), the day the request's
         # relative periods count from
         self.today = today if isinstance(today, datetime.date) else datetime.date.today()
+        # AL8: the window the request names (window_checks.window), and the outputs the
+        # engine put in the order of their date column ({title: column})
+        self.window = window_checks.window(self.request, self.today)
+        self._date_sorted = {}
+        self._renewed_dropped = []
         # 44/7: the box's own pre-calculation of the request's figures over the task's
         # files ([(key, result)] of service._task_figures, task_figures.py): a task table,
         # every prompt's data, and the figures the result must state
@@ -1867,6 +1879,10 @@ class Task:
         """What every prompt starts with; the planner's with its own, larger
         document text budget."""
         lines = ["REQUEST: %s" % self.request, TODAY_LINE % self.today.isoformat()]
+        span = window_checks.window(self.request, self.today)
+        if span:
+            lines.append(WINDOW_LINE % (span[2], span[0].isoformat(), span[1].isoformat(),
+                                        span[1].isoformat()))
         if self.params:
             lines.append("PARAMETERS: %s" % json.dumps(self.params, ensure_ascii=False))
         unset = sorted(({clean_name(str(name), "") for name, value in self.params.items()
@@ -3770,6 +3786,11 @@ class Task:
         findings = self._item_findings(steps)
         if findings and not self.stop:
             findings = self._item_fix(steps, findings)
+        # AL8: a renewed item the reviewer left whose later record lies after the window
+        # is taken out by the engine (both are dates the code compared)
+        if any(finding["name"].startswith("item_renewed_") for finding in findings) and \
+                self._drop_renewed(steps):
+            findings = self._item_findings(steps)
         self._mend_groups(steps, findings)
         # what remains of the content checks the reviewer got, _content_checks reports
         findings = [finding for finding in findings
@@ -3780,6 +3801,25 @@ class Task:
                 "wording": finding["wording"], "sql": None, "table": None,
                 "rows": finding["rows"], "sample": None, "status": CHECK_FAILED, "error": None,
                 "unchecked": None})
+        for title, items in self._renewed_dropped:
+            self.controls.append({
+                "name": clean_name("item_renewed_dropped_" + title),
+                "rule": "%s: no row is an item renewed beyond the request's period (the box "
+                        "left out: %s)" % (title, items),
+                "uses": [], "engine": True,
+                "wording": {"key": "control_item_renewed_dropped", "table": title,
+                            "items": items},
+                "sql": None, "table": None, "rows": None, "sample": None,
+                "status": CHECK_PASSED, "error": None, "unchecked": None})
+        for title, column in sorted(self._date_sorted.items()):
+            self.controls.append({
+                "name": clean_name("item_date_order_" + title),
+                "rule": "%s: the rows are in the order of the column %s (the box ordered "
+                        "them)" % (title, column),
+                "uses": [], "engine": True,
+                "wording": {"key": "control_window_sorted", "table": title, "column": column},
+                "sql": None, "table": None, "rows": None, "sample": None,
+                "status": CHECK_PASSED, "error": None, "unchecked": None})
         if findings and not self.stop:
             self.stop = {"code": "incomplete", "message": "the result does not hold what the "
                          "request asks for: %s" % "; ".join(finding["rule"]
@@ -3965,7 +4005,70 @@ class Task:
             out.append(dict(output, rows=rows))
         return out
 
+    def _drop_renewed(self, steps):
+        """AL8: the rows of an output dated from an earlier record of an item renewed
+        beyond the request's window (renewed_items.later: its later record's date lies
+        after the window's end) are deleted from the stored table; True when one was.
+        Without a window nothing is deleted (the later date may still be the answer)."""
+        if not self.window:
+            return False
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            outputs.append({"name": step["title"] or step["name"], "keys": table["columns"],
+                            "columns": labels if len(labels) == len(table["columns"])
+                            else table["columns"], "rows": table["rows"],
+                            "table": step["table"]})
+        dropped = False
+        for title, _, found in renewed_items.later(self.store, self.sources, outputs,
+                                                   skip=self._own_tables()):
+            gone = [item for item in found if item[2] > self.window[1]]
+            output = next((o for o in outputs if o["name"] == title), None)
+            if not gone or output is None:
+                continue
+            try:
+                self.store.delete_rows(output["table"], [item[4] for item in gone])
+            except TableError:
+                continue
+            self._renewed_dropped.append((title, renewed_items.shown(gone)))
+            dropped = True
+        return dropped
+
+    def _date_order(self, steps):
+        """AL8: the outputs of a request asking for its rows in date order ("lejárat
+        szerint rendezve") whose single date column the engine can tell
+        (window_checks.date_column) are put in that order in the stored table, the earliest
+        first, rows without a readable date last: an order is the engine's to keep, no
+        value changes. The outputs it reordered are kept for the result's control."""
+        if not window_checks.wants_order(self.request):
+            return
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            headers = labels if len(labels) == len(table["columns"]) else table["columns"]
+            rows = table["rows"]
+            index = window_checks.date_column([str(h) for h in headers], rows,
+                                              table["columns"])
+            if index is None or len(rows) < 2:
+                continue
+            order = window_checks.order(rows, index)
+            if order == list(range(len(rows))):
+                continue
+            try:
+                for position, column in enumerate(table["columns"]):
+                    self.store.set_cells(step["table"], column, {
+                        new: rows[old][position] for new, old in enumerate(order)})
+            except TableError:
+                continue
+            self._date_sorted[step["title"] or step["name"]] = str(headers[index])
+
     def _item_findings(self, steps):
+        self._date_order(steps)
         omitted, contradicted, misaligned = self._cross_check(steps)
         outputs = []
         for step in steps:
@@ -4150,6 +4253,56 @@ class Task:
                 "again, a renewed certificate) is judged by its latest record only: take its " \
                 "dates from the record with the latest dates (MAX of the date per item id), " \
                 "never from an earlier one, and judge the row again from them."
+        # AL8 (AK14, O1: Gulyás Ferenc's licence from his sheet, though a renewal document
+        # with a new number is valid until 2036): an item renewed under a new id
+        for title, column, found in renewed_items.later(self.store, self.sources, outputs,
+                                                        skip=self._own_tables()):
+            items = renewed_items.shown(found)
+            add("item_renewed_" + title, "control_item_renewed",
+                "%s: rows take an item's date (%s) from an earlier record, though a later "
+                "record of the same item (a renewal, a new document) exists: %s" % (
+                    title, column, items), len(found), table=title, column=column,
+                items=items)
+            findings[-1]["hint"] = "An item renewed later (the same holder's document of " \
+                "the same kind, in another file or row, often under a new number) is judged " \
+                "by its latest validity only: take its date from the latest record and judge " \
+                "the row again; a row the later date takes out of the request's period is " \
+                "left out."
+        # AL8 (.69, O1 EN: Csonka's and Farkas's GKI cards left out): the sources' validity
+        # dates within the window that no row of the list carries (renewed ones aside)
+        for title, gone in renewed_items.missed(self.store, self.sources, outputs,
+                                                self.window, skip=self._own_tables()):
+            items = renewed_items.missed_shown(gone)
+            add("item_window_missing_" + title, "control_window_missing",
+                "%s: the sources hold items whose validity ends within the request's period "
+                "(%s, until %s), but no row lists them: %s" % (
+                    title, self.window[2], self.window[1].isoformat(), items), len(gone),
+                table=title, window=self.window[2], end=self.window[1].isoformat(),
+                items=items)
+            findings[-1]["hint"] = "Read every dated item of every file (a data sheet holds " \
+                "several documents, each a row of its own) and keep each whose date is within " \
+                "the period; an item renewed later (a later record of the same holder's " \
+                "document) is judged by its latest date."
+        # AL8 (.69, O1 EN): rows dated after the window the request names, and a list asked
+        # in date order that is not in it (the engine orders an output whose date column
+        # it can tell, _date_order; this is what is left)
+        for title, column, late in window_checks.beyond(outputs, self.window):
+            items = window_checks.shown(late)
+            add("item_window_" + title, "control_window_beyond",
+                "%s: %d rows are dated after the end of the request's period %s (%s), in the "
+                "column %s: %s" % (title, len(late), self.window[2], self.window[1].isoformat(),
+                                   column, items), len(late), table=title, column=column,
+                window=self.window[2], end=self.window[1].isoformat(), items=items)
+            findings[-1]["hint"] = "Keep only the rows whose date (%s) is on or before %s " \
+                "(WHERE to_date(column) <= '%s'), counted from TODAY; a row with a later " \
+                "date is not within the period." % (column, self.window[1].isoformat(),
+                                                     self.window[1].isoformat())
+        for title, column in window_checks.unsorted(outputs, self.request):
+            add("item_order_" + title, "control_window_order",
+                "%s: the request asks for the rows in date order, but they are not in the "
+                "order of the column %s" % (title, column), None, table=title, column=column)
+            findings[-1]["hint"] = "Order the rows by the date (ORDER BY to_date(%s)), the " \
+                "earliest first." % column
         # AJ8 (.64, patient leaflets): "8–12" against "8:00-12:00" marked as different
         for title, column, wrong in value_compare.verdicts(outputs):
             items = "; ".join("%s: %s / %s -> %s" % (label, _shown(left), _shown(right),

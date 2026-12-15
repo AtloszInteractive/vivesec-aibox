@@ -236,7 +236,8 @@ def proposed(question, pool, files, roots, headers=None, lang_of=None):
                                   max_files=BATCH * MAX_BATCHES,
                                   max_total=BATCH * MAX_BATCHES, headers=headers,
                                   content_scores=scores_of(pool),
-                                  content_foreign=foreign(question, pool, lang_of)
+                                  content_foreign=foreign(question, pool, lang_of),
+                                  content_texts=[c.get("text") or "" for c in pool]
                                   ).get("files") or []
 
 
