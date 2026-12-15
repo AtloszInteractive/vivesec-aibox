@@ -942,6 +942,21 @@ TEXT = {
         "\u00bb{value}\u00ab i alle (kilden angiver: {items})",
         "{table}: jede Zeile hat in der Spalte \u201e{column}\u201c ihren eigenen Wert, nicht "
         "\u201e{value}\u201c in allen (laut Quelle: {items})"),
+    "control_clear_rows": (
+        "{table}: lists only the items with a problem ({n} of {total} rows say OK in the "
+        "column \u201c{column}\u201d)",
+        "{table}: csak a problémás tételeket listázza ({n} sor a(z) \u201e{column}\u201d "
+        "oszlopban OK, a {total} sorból)",
+        "{table}: viser kun elementer med et problem ({n} af {total} rækker siger OK i "
+        "kolonnen \u00bb{column}\u00ab)",
+        "{table}: listet nur die Elemente mit einem Problem ({n} von {total} Zeilen sagen OK in "
+        "der Spalte \u201e{column}\u201c)"),
+    "control_full_list": (
+        "{table}: lists only the items with a problem, not all {n} items of {source}",
+        "{table}: csak a problémás tételeket listázza, nem a(z) {source} mind a {n} tételét",
+        "{table}: viser kun elementer med et problem, ikke alle {n} elementer i {source}",
+        "{table}: listet nur die Elemente mit einem Problem, nicht alle {n} Elemente aus "
+        "{source}"),
     "control_header_cells": (
         "{table}: the cells hold values, not a header or a heading ({items})",
         "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",
@@ -2684,6 +2699,36 @@ def _counts(found, report):
     return out
 
 
+def _rewrite(found, where, change):
+    kind, _, index = where.partition(":")
+    if kind in ("title", "summary"):
+        found[kind] = change(found[kind])
+    else:
+        section = found["sections"][int(index)]
+        field = "heading" if kind == "heading" else "text"
+        section[field] = change(section[field])
+
+
+def _fix_counts(found, report, counted, editor):
+    """54/10 (AL14): a wrong count that has one count the tables give ("fünf Ziffern ... Rot"
+    over four, the four listed) is written by the code, not asked for again (the model
+    leaves the number out: "mehrere"); returns the counts still wrong."""
+    if not counted:
+        return counted
+    fixed = 0
+    for where, wrong in counted.items():
+        def change(text, wrong=wrong):
+            nonlocal fixed
+            text, count = count_claims.repair(text, wrong)
+            fixed += count
+            return text
+        _rewrite(found, where, change)
+    if not fixed:
+        return counted
+    editor["counts_fixed"] = editor.get("counts_fixed", 0) + fixed
+    return _counts(found, report)
+
+
 def _remove_from(found, where, spans):
     kind, _, index = where.partition(":")
     if kind in ("title", "summary"):
@@ -2724,6 +2769,7 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
         editor["error"] = None
         translations.update(candidate["translations"])
         found = candidate
+        _fix_counts(found, report, _counts(found, report), editor)
         total, bad = _check(found, grounding)
         if report["number_check"]["first"] is None:
             report["number_check"]["first"] = {
@@ -3242,6 +3288,7 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             continue
         editor["error"] = None
         found = candidate
+        _fix_counts(found, counting, _counts(found, counting), editor)
         total, bad = _check(found, grounding)
         if report["number_check"]["first"] is None:
             report["number_check"]["first"] = {

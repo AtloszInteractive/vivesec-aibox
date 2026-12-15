@@ -16,6 +16,13 @@ that something is off; these checks see it without a model:
                                 an output column whose every row holds one value taken from
                                 a source table, though that table gives the rows' own keys
                                 different values there (the unit price of each item code)
+    clear_rows(outputs)         [(title, column, clear rows, rows)]: (54/10, AL13) an output
+                                whose title says it lists only the missing or faulty items
+                                ("Fehlende Belege") but holds rows of items with nothing wrong
+                                (a cell says "OK", none says a finding): the filter is missing
+    full_lists(outputs, sources)  [(title, rows, source)]: (54/10, AL13) such an output that
+                                names every item of a source table: the status of all 38
+                                positions under the title "Fehlende Belege"
 
 `outputs`: [{"name", "columns", "rows"}]; `sources`: [(name, headers, rows)] of the source
 tables (item_checks._source_tables). A list of the exceptions only ("missing agreements")
@@ -26,6 +33,7 @@ Stdlib only.
 import re
 
 import company_names
+import item_checks
 import tablestore
 import value_compare
 
@@ -44,6 +52,17 @@ _FINDING = re.compile(
     r"\bungultig|\bnicht\b|"
     r"\bingen\b|\bmangler|\bikke\b|\buden\b|\bafvig|\bforaeldet|\bforældet|\budlobet|"
     r"\budløbet|\bugyldig")
+# A cell that says "nothing wrong" (folded), in four languages.
+_CLEAR = {"ok", "okay", "in ordnung", "i.o", "i. o", "passt", "korrekt", "richtig", "vollstandig",
+          "rendben", "megfelel", "megfelelo", "helyes", "pass", "passed", "fine", "correct",
+          "in order", "complete", "i orden"}
+# A problem word anywhere in a cell: "Betragsabweichung", "hibás", "mismatch".
+_PROBLEM = re.compile(r"abweich|fehl|falsch|unrichtig|hiany|hibas|elter|differ|mismatch|missing|"
+                      r"wrong|incorrect|error|mangl|afvig|fejl")
+# An output whose title says it lists only the exceptions: the missing and the faulty.
+_LISTS_EXCEPTIONS = re.compile(
+    item_checks._EXCEPTIONS.pattern + r"|(?<![a-z])(?:faulty|incorrect|erroneous|wrong|feil)"
+    r"|hibas|fehlerhaft|falsch|unrichtig")
 
 
 def _fold(value):
@@ -130,6 +149,52 @@ def verdicts(outputs, sources):
             if covered:
                 out.append((output["name"], headers[index], value, len(rows), covered[0]))
                 break
+    return out
+
+
+def _clear(value):
+    return isinstance(value, str) and _fold(value).strip(" .!") in _CLEAR
+
+
+def clear_rows(outputs):
+    """(title, column, clear rows, rows) of the outputs that list only the exceptions
+    (their title says so) but hold rows of an item with nothing wrong: a cell that
+    says "OK" and no cell that says a finding."""
+    out = []
+    for output in outputs or ():
+        title = str(output.get("name") or "")
+        if not _LISTS_EXCEPTIONS.search(_fold(title)):
+            continue
+        headers = list(output.get("columns") or output.get("keys") or [])
+        rows = [list(row) for row in output.get("rows") or []]
+        found = {}
+        for row in rows:
+            if any(isinstance(cell, str) and (_finding(cell, "") or _PROBLEM.search(_fold(cell)))
+                   for cell in row):
+                continue
+            index = next((i for i, cell in enumerate(row) if _clear(cell)), None)
+            if index is not None:
+                found[index] = found.get(index, 0) + 1
+        if found:
+            index = max(found, key=found.get)
+            out.append((title, headers[index] if index < len(headers) else "", found[index],
+                        len(rows)))
+    return out
+
+
+def full_lists(outputs, sources):
+    """(title, rows, source) of the outputs that list only the exceptions (their title says
+    so) but name every item of a source table: a list of the missing receipts with a row
+    for each of the 38 (54/10, AL13: the status of every position under that title)."""
+    out = []
+    for output in outputs or ():
+        title = str(output.get("name") or "")
+        rows = [list(row) for row in output.get("rows") or []]
+        if len(rows) < MIN_ROWS or not _LISTS_EXCEPTIONS.search(_fold(title)):
+            continue
+        covered = _covered(rows, sources)
+        if covered:
+            out.append((title, len(rows), covered[0]))
     return out
 
 

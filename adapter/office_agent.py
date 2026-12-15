@@ -4337,6 +4337,29 @@ class Task:
             findings[-1]["hint"] = "The lookup gave every row the same value: join the " \
                 "source on each row's own key (its item code), never take the first row or " \
                 "a MIN/MAX over all of them, and compute the row's figures from its own value."
+        # 54/10 (AL13): a list of the exceptions that holds the items with nothing wrong
+        for title, column, clear, rows in uniform_checks.clear_rows(outputs):
+            add("item_clear_" + title, "control_clear_rows",
+                "%s: %d of its %d rows say OK in the column %s, though the list is to hold "
+                "only the items with a problem" % (title, clear, rows, column), clear,
+                table=title, column=column, n=clear, total=rows)
+            findings[-1]["hint"] = "The list holds only the exceptions: filter the rows of the " \
+                "items that are fine out (WHERE the status is not OK, and no difference or " \
+                "gap is found); the items without a problem have no row here."
+        listed_clear = {finding["wording"]["table"] for finding in findings
+                        if finding["wording"]["key"] == "control_clear_rows"}
+        for title, rows, source in uniform_checks.full_lists(outputs, sources):
+            if title in listed_clear:
+                continue
+            add("item_full_list_" + title, "control_full_list",
+                "%s: its %d rows name every item of %s, though the list is to hold only the "
+                "items with a problem" % (title, rows, source), rows,
+                table=title, n=rows, source=source)
+            findings[-1]["hint"] = "The list holds only the exceptions: filter the rows of the " \
+                "items that are fine out (WHERE no gap or difference is found), or, when the " \
+                "request asks for the status of every item, give that table a title that says " \
+                "so (not \"missing\" or \"faulty\"); the items without a problem have no row " \
+                "in a list of the exceptions."
         return findings
 
     def _name_variants(self, steps):
