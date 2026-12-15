@@ -25,6 +25,7 @@ import unicodedata
 
 import gpu_gate
 import llm
+import name_anchor
 import record_table
 from dossier import TEXT as DOSSIER_TEXT
 
@@ -1093,7 +1094,46 @@ def plan(question, history, lang=None, vocab="", results="", deep=False, investi
         _PLAN.timed_out = isinstance(e, TimeoutError) or \
             isinstance(getattr(e, "reason", None), TimeoutError)
         return None
-    return parse_plan(content)
+    parsed = parse_plan(content)
+    if parsed is None:
+        return None
+    # "Sava György" for the "Száva György" the user wrote finds nobody (name_anchor)
+    return anchor_plan(parsed, name_anchor.Reference(
+        name_anchor.user_texts(question, history) + [results or ""]))
+
+
+_NAME_ARGS = ("entity", "a", "b", "name", "start")
+
+
+def anchor_plan(parsed, reference):
+    """The plan with the names its calls and its search misspell set to the spelling of
+    `reference` (name_anchor)."""
+    def name(value):
+        return name_anchor.anchor(value, reference, capitalized_only=False)[0] \
+            if isinstance(value, str) else value
+
+    def side(value):
+        return dict(value, name=name(value["name"])) \
+            if isinstance(value, dict) and "name" in value else value
+
+    calls = []
+    for call in parsed["calls"]:
+        args = dict(call["args"])
+        for key in _NAME_ARGS:
+            if key in args:
+                args[key] = side(args[key]) if isinstance(args[key], dict) else name(args[key])
+        if "steps" in args:
+            args["steps"] = [side(step) for step in args["steps"]]
+        if "terms" in args:
+            args["terms"] = [name(term) for term in args["terms"]]
+        if "question" in args:
+            args["question"] = name_anchor.anchor(args["question"], reference)[0]
+        calls.append(dict(call, args=args))
+    out = dict(parsed, calls=calls)
+    for key in ("search", "question"):
+        if out.get(key):
+            out[key] = name_anchor.anchor(out[key], reference)[0]
+    return out
 
 
 _PLAN = threading.local()

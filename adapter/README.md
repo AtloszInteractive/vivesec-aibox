@@ -4321,6 +4321,22 @@ total, a list, all of something) and its files are read whole instead
   official name from general knowledge next to the passages (it gets the note); the
   Office hybrid, a hybrid answer without passages and the conversational answers are
   not checked (NAV, MNB from general knowledge).
+- **Names the model misspells** (`name_anchor`, Matrix AI: "Sava György" for the
+  "Száva György" the user asked about, so the graph found nobody and the answer said
+  there was nothing about "Sava György"): the model drops or adds a letter of a
+  Hungarian digraph (sz, cs, zs, gy, ny, ty, ly, dz) or of a doubled consonant. A word
+  the model writes that no reference text writes (accents and Hungarian endings
+  aside), but that is exactly one reference word with such a letter left out or added
+  (same last letter, 4 letters or more, a single candidate), takes the reference's
+  spelling with its own ending ("Saváról" -> "Száváról"). Applied to the analyst
+  planner's names, terms and search (`orchestrator.anchor_plan`; reference: the
+  message, the earlier user turns and the results so far), to the condensed
+  follow-up question (the message and the user turns), and to the answer's
+  capitalised words (the question, the user turns and the sources; only capitalised
+  source words never written in lowercase; backend label `(names: set to the
+  sources' spelling)`). The earlier answers are no reference: one may hold the slip
+  itself. All-capital abbreviations, file names and other one-letter differences
+  ("Kert" / "Kelt", "Igen" / "Igény") stay. The log gives a count, never the names.
 - **Timings** (V6): every chat reply carries `timings` (seconds: `condense`,
   `retrieval` with a full review and its heavy-slot wait, `generate` with the
   language and script retries, `total`; `review_queue`, `review`, `review_calls`

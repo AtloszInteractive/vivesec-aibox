@@ -33,6 +33,7 @@ import asked_figures
 import billed_offset
 import figure_owner
 import name_guard
+import name_anchor
 import net_gross
 import prompt_echo
 import record_twice
@@ -1514,6 +1515,9 @@ def condense(question, history, lang=None):
         return question, False
     if _CHAT_ONLY_MARKER in line.upper():
         return question, True
+    # the rewrite's "Sava György" for the user's "Száva György" (name_anchor)
+    line, _ = name_anchor.anchor(line, name_anchor.Reference(
+        name_anchor.user_texts(question, history)))
     return line, False
 
 
@@ -1877,6 +1881,7 @@ def lead_note(left, lang):
 
 GROUPING_FIXED_LABEL = "(number grouping: fixed)"
 GROUPING_NOTED_LABEL = "(number grouping: noted)"
+NAME_ANCHORED_LABEL = "(names: set to the sources' spelling)"
 # 35/4: a broken grouping no reading restores does not go out unmarked.
 GROUPING_NOTES = {
     "Hungarian": "A válaszban hibásan tagolt szám szerepel (%s): egy számjegy hiányozhat "
@@ -2449,6 +2454,13 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
         content, collapsed = answer_guard.collapse_degenerate(content)
         if collapsed:
             sys.stderr.write("[adapter] answer: %d degenerate runs collapsed\n" % collapsed)
+        # a name the question and the sources write, misspelt by the model ("Sava" for
+        # "Száva"); the earlier answers are no reference (one may hold the slip itself)
+        content, renamed = name_anchor.anchor(content, name_anchor.Reference(
+            name_anchor.user_texts(question, history) + _source_texts(contexts),
+            names_only=True))
+        if renamed:
+            labels.append(NAME_ANCHORED_LABEL)
     if content and spelling.mode() != "off":
         spelled = lang or detect_lang(answer_guard.prose(content)) or script_lang
         content, stats = spelling.check(content, spelled, allowed, ask=_spell_ask)
