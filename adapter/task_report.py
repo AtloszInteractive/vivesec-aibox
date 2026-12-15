@@ -1034,6 +1034,15 @@ TEXT = {
         "{table}: viser kun elementer med et problem, ikke alle {n} elementer i {source}",
         "{table}: listet nur die Elemente mit einem Problem, nicht alle {n} Elemente aus "
         "{source}"),
+    # 54/7 (AL10): an item both left out and counted
+    "control_left_out_counted": (
+        "{table}: no item listed here is counted in \u201c{other}\u201d as well ({items})",
+        "{table}: az itt felsorolt tételek egyike sem szerepel elszámolva a(z) "
+        "\u201e{other}\u201d táblában is ({items})",
+        "{table}: intet element, der er anført her, medregnes også i \u00bb{other}\u00ab "
+        "({items})",
+        "{table}: kein hier aufgeführtes Element wird zugleich in \u201e{other}\u201c "
+        "berücksichtigt ({items})"),
     "control_header_cells": (
         "{table}: the cells hold values, not a header or a heading ({items})",
         "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",
@@ -1858,6 +1867,9 @@ def _tables(result, lang="en"):
     for index, table in enumerate(result.get("tables") or [], 1):
         rows = [list(row) for row in table.get("rows") or []]
         columns = [str(label) for label in table.get("columns") or []]
+        table = _without_sort_helpers(table, columns, rows, result.get("request"))
+        columns = [str(label) for label in table.get("columns") or []]
+        rows = [list(row) for row in table.get("rows") or []]
         # 47/2 (AG7, UC39): the box's figure codes in the task language, also in a plan's
         # table taken from it (a "figure" column of nothing but those codes)
         if "figure" in columns:
@@ -1889,6 +1901,63 @@ def _tables(result, lang="en"):
 
 
 _ALIAS = re.compile(r"^[^\W\d_]\w*$")
+# 54/7 (AL10): a column the query added only to order the rows by ("Sortierung" 0,0,0,0,1,
+# 2,3 in a customer table); a rank (rank, Rang, Sorrend, rangsor) is a figure, never one
+_SORT_HELPER = re.compile(
+    r"^_?(?:sort|sorting|sort ?order|sort ?key|sort ?index|sort ?no|order ?key|ordering|"
+    r"sortierung|sortier ?schlussel|sortierschluessel|sortier ?reihenfolge|sortier ?index|"
+    r"sortierfeld|rendezes|rendezesi ?(?:kulcs|sorrend|szempont)|rendezo|"
+    r"sortering|sorterings ?(?:nogle|noegle|raekkefolge|rækkefølge)|sorteringsnøgle)$")
+
+
+def _folded_label(label):
+    flat = unicodedata.normalize("NFKD", str(label or ""))
+    flat = "".join(ch for ch in flat if not unicodedata.combining(ch)).casefold()
+    return " ".join(flat.replace("_", " ").split())
+
+
+def _sort_helper(label, key, values, request):
+    """Whether a result column only orders the rows: a sorting word as its header or
+    alias, whole numbers only, in the rows' order (up or down), and the request does not
+    name it."""
+    names = {_folded_label(label), _folded_label(key)}
+    if not any(_SORT_HELPER.match(name) for name in names if name):
+        return False
+    numbers = [value for value in values if value is not None and value != ""]
+    if not numbers or not all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                              and float(value).is_integer() for value in numbers):
+        return False
+    if numbers != sorted(numbers) and numbers != sorted(numbers, reverse=True):
+        return False
+    asked = _folded_label(request)
+    return not any(name and re.search(r"\b%s\b" % re.escape(name), asked) for name in names)
+
+
+def _without_sort_helpers(table, columns, rows, request):
+    """The table without the columns a plan query added only to order its rows (see
+    _sort_helper); a method's table, and a table left with no column, stays whole."""
+    if (table.get("origin") or "plan") == "recipe" or not columns:
+        return table
+    keys = list(table.get("keys") or columns)
+    drop = [index for index, label in enumerate(columns)
+            if _sort_helper(label, keys[index] if index < len(keys) else label,
+                            [row[index] if index < len(row) else None for row in rows],
+                            request)]
+    if not drop or len(drop) == len(columns):
+        return table
+    keep = [index for index in range(len(columns)) if index not in drop]
+
+    def pick(values):
+        if values is None:
+            return None
+        values = list(values)
+        return [values[index] for index in keep if index < len(values)]
+    table = dict(table)
+    for field in ("columns", "keys", "formats", "sourced"):
+        if table.get(field) is not None:
+            table[field] = pick(table[field])
+    table["rows"] = [pick(row) for row in rows]
+    return table
 # 52/5 (AJ5): words of a query joined by slashes ("subject/name/value/unit")
 _SLASHED = re.compile(r"^[a-z][a-z0-9]*(?:[_/][a-z0-9]+)*/[a-z0-9]+(?:[_/][a-z0-9]+)*$")
 
@@ -2183,7 +2252,9 @@ def _base(result, lang):
     }
 
 
-def _translatables(report):
+def _translatables(report, values=()):
+    """The texts the editor translates; `values`: the result cells written as identifiers
+    (_technical_values), translated as the codes are."""
     items = _Items()
     lang = report["lang"]
     refs = {"tables": [], "codes": {}, "controls": [], "assumptions": [], "not_covered": [],
@@ -2197,7 +2268,8 @@ def _translatables(report):
             [None if (index < len(own) and own[index].get(lang)) or
              (_kept_header(sourced, index, label)) else items.add(label)
              for index, label in enumerate(table["columns"])]))
-    for value in _code_values(report["tables"]):
+    for value in _code_values(report["tables"]) + sorted(set(values or ()) - set(
+            _code_values(report["tables"]))):
         key = items.add(value.replace("_", " "))
         if key:
             refs["codes"][value] = key
@@ -2239,12 +2311,22 @@ def _source_headers(store):
     return {name: header for name, header in found.items() if name not in clash}
 
 
+def _engine_table(entry):
+    """Whether a "source" table of the store is the engine's own (the rules extracted from
+    the documents, the task's parameters): its names are the engine's, not a file's."""
+    origin = entry.get("source") or {}
+    return (origin.get("file"), origin.get("sheet")) in (("documents", "extracted rules"),
+                                                         ("task", "parameters"))
+
+
 def _source_values(store, limit=200000):
     """The text cells of the task's source tables, as the files write them (at most
-    `limit` cells read)."""
+    `limit` cells read). 54/7 (AL10): not the engine's own tables (_engine_table): the
+    extracted rules' snake_case names ("defect_repair_at_contractor_cost") are no file's
+    words."""
     found = set()
     for entry in (store.catalog() if store is not None else ()):
-        if entry.get("kind") != "source" or len(found) >= limit:
+        if entry.get("kind") != "source" or _engine_table(entry) or len(found) >= limit:
             continue
         try:
             rows = store.table(entry["name"])["rows"]
@@ -2255,25 +2337,41 @@ def _source_values(store, limit=200000):
     return found
 
 
-def _readable_values(report, store, texts=(), tables=None):
-    """AK15 (test 21): a text cell of a result table written as an identifier
-    ("minőségi_hiba", "szállítás_késés": a category the query made up) that neither a
-    source table nor a document writes is shown as words ("Minőségi hiba"); a value
-    the sources write stays as written. `tables`: the tables to see to, the report's
-    result tables by default. The number of cells so shown goes to
-    report["editor"]["labelled_values"]."""
+def _technical_values(report, store, texts=(), tables=None):
+    """AK15, 54/7 (AL10): the text cells of the result tables written as an identifier
+    ("minőségi_hiba", "email_request_not_written_order": a category or reason the query
+    made up) that neither a source table nor a document writes."""
     tables = report["tables"] if tables is None else tables
-    candidates = {cell for table in tables if table.get("origin") != "recipe"
+    candidates = {cell.strip() for table in tables if table.get("origin") != "recipe"
                   for row in table.get("rows") or () for cell in row
                   if isinstance(cell, str) and technical_label(cell.strip())}
     if not candidates:
-        return
+        return set()
     known = _source_values(store)
     documents = [str(text or "") for _, text in texts or ()]
-    shown = {value: pretty_label(value.strip()) for value in candidates
-             if value.strip() not in known and not any(value.strip() in d for d in documents)}
-    if not shown:
+    return {value for value in candidates
+            if value not in known and not any(value in d for d in documents)}
+
+
+def _readable_values(report, store, texts=(), tables=None):
+    """AK15 (test 21): a text cell of a result table written as an identifier
+    (_technical_values) is shown as words: the editor's translation into the report's
+    language when it gave one (54/7, AL10: a Hungarian table never shows
+    "acoustic_partition_suggestion_only"), else the identifier's words ("Minőségi hiba");
+    a value the sources write stays as written. `tables`: the tables to see to, the
+    report's result tables by default. The number of cells so shown goes to
+    report["editor"]["labelled_values"]."""
+    tables = report["tables"] if tables is None else tables
+    values = _technical_values(report, store, texts, tables)
+    if not values:
         return
+    codes = report.get("codes") or {}
+    shown = {}
+    for value in values:
+        said = codes.get(value)
+        shown[value] = said if isinstance(said, str) and said.strip() and \
+            said.strip() != value.replace("_", " ") and not technical_label(said.strip()) \
+            else pretty_label(value)
     count = 0
     for table in tables:
         if table.get("origin") == "recipe":
@@ -2282,8 +2380,8 @@ def _readable_values(report, store, texts=(), tables=None):
         for row in table.get("rows") or ():
             for index, cell in enumerate(row):
                 fmt = formats[index] if index < len(formats) else "auto"
-                if cell in shown and fmt in ("auto", "text"):
-                    row[index] = shown[cell]
+                if isinstance(cell, str) and cell.strip() in shown and fmt in ("auto", "text"):
+                    row[index] = shown[cell.strip()]
                     count += 1
     if count:
         report.setdefault("editor", {})["labelled_values"] = count
@@ -3112,7 +3210,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     after the editor's rules."""
     lang = report_lang(lang or result.get("lang"))
     report = _base(result, lang)
-    items, refs = _translatables(report)
+    items, refs = _translatables(report, _technical_values(report, store, texts))
     found, translations = None, {}
     originals = [list(table["columns"]) for table in report["tables"]]
     if model is not None and result.get("status") != QUESTION:

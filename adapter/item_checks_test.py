@@ -734,6 +734,25 @@ class SourceQuestionTest(StoreCase):
         self.assertEqual(result["questions"][0]["options"],
                          self.R04["options"] + ["Egyik sem"])
 
+    def test_a_question_naming_an_item_by_its_description_is_shown_back(self):
+        # 54/7 (AL10, O2 HU): "hangszigetelő előtétfal: elrendelték-e?" names an item of
+        # the price list by its words, no code
+        named = dict(self.R04, name="tanfolyam", basis="", default="Nem",
+                     question="Elvégezte-e a jelölt az elsősegély-tanfolyamot?",
+                     options=["Igen", "Nem"])
+        matrix = step("matrix", "role matrix", uses=["kompetencia", "tanusitvanyok"],
+                      output=True, title="Mátrix")
+        model = ScriptedModel(plan(matrix, questions=[named]), plan(matrix),
+                              sql(self.MATRIX))
+        result = self.run_task(model)
+        self.assertIn("Elvégezte-e a jelölt", model.calls[1]["user"])
+        self.assertEqual(result["questions"], [])
+        self.assertFalse(office_agent.names_source_item(
+            "Melyik árfolyamot alkalmazzuk?", [("t", ["x"], [["Elsősegély-tanfolyam"]])]))
+        self.assertFalse(office_agent.names_source_item(
+            "Hiányzik az elsősegély-tanfolyam igazolása; melyik fájl tartalmazza?",
+            [("t", ["x"], [["Elsősegély-tanfolyam"]])]))
+
     def test_a_question_naming_nothing_the_sources_hold_is_asked_at_once(self):
         rule = dict(self.R04, name="arfolyam", basis="",
                     question="Melyik árfolyamot alkalmazzuk az R09 szerepkörnél?",
