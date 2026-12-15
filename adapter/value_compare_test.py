@@ -181,6 +181,22 @@ class SqlFunctionsTest(unittest.TestCase):
         self.assertEqual(result["rows"], [[0.05, 45], [5.0, 45]])
         self.assertNotIn("unread_numbers", result)
 
+    def test_a_figure_stripped_into_another_by_replace_is_remembered(self):
+        # 54/5 (AL6, EN): "HUF 8,000.00" stripped of ',' and '.' cast to 800000
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("fees", ["Fee"], [["HUF 8,000.00"], ["HUF 3,000"]])
+        result = store.query(
+            "SELECT CAST(replace(replace(replace(\"Fee\", 'HUF', ''), ',', ''), '.', '') AS REAL)"
+            " FROM fees")
+        self.assertEqual(result["rows"], [[800000.0], [3000.0]])
+        self.assertEqual(result["unread_numbers"], ["HUF 8,000.00"])
+        self.assertEqual(result["unread_number_reads"], {"HUF 8,000.00": [800000.0, 8000.0]})
+        result = store.query(
+            "SELECT CAST(trim(replace(replace(fee, 'HUF', ''), ',', '')) AS REAL) FROM fees")
+        self.assertEqual(result["rows"], [[8000.0], [3000.0]])
+        self.assertNotIn("unread_numbers", result)
+
 
 class AgentTest(unittest.TestCase):
     """AJ8 (.64): every consulting hour marked different, the forms compared as text."""
@@ -203,7 +219,8 @@ class AgentTest(unittest.TestCase):
             json.dumps({"cause": "-", "fixes": []}))
         result = office_agent.run("Melyik pont van tűrésen kívül?", store, "WORK PACK", (),
                                   model=model, lang="Hungarian", methods=False, rules=False)
-        self.assertIn("'0,04', '0,05'", model.calls[2]["user"])
+        self.assertIn("'0,04' (the CAST gives 0, it writes 0.04), '0,05' (the CAST gives 0, "
+                      "it writes 0.05)", model.calls[2]["user"])
         self.assertIn("norm_value(column)", model.calls[2]["user"])
         self.assertEqual(result["tables"][0]["rows"], [["ME-10"]])
 

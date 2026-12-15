@@ -3112,7 +3112,13 @@ that a query filters on what the data holds, not on what the sample rows show. A
 table shown by its first rows says so ("the first 3 of its 12 rows shown; the table
 holds all 12"), and the planner is told a step's query reads every row: it never
 asks whether the rest of a table can be had (X21, test 8: UC14's planner saw 3 of
-12 requirements and asked back). The
+12 requirements and asked back). A text column is typed as numbers when every cell
+reads as one; a figure with a single group of three ("30.000", "1,500") is read as
+the column writes its other figures (54/5, AL6: "30.000" beside "1 500" was 30, so the
+price list said "Kontrollvizsgálat 30" and every leaflet looked outdated): thousands
+when the column groups so elsewhere (a space grouping, a decimal comma, "1.234.567";
+for a comma "2.5") or, with nothing against it, when the header names a currency or a
+price ("Díj (Ft)", "Fee"); otherwise as before ("30.000" a decimal, "1,234" text). The
 adapter runs it as a background job (`office_task.py`, `service._task_worker`).
 It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
 `ADAPTER_OFFICE_AGENT=on` only; otherwise every call below is 403
@@ -3612,7 +3618,13 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   "±0,05 mm", "12 000 Ft/fm"). A query's `CAST(x AS REAL|INTEGER|NUMERIC...)` runs as
   `checked_cast` (SQLite's value); a text whose figure it reads otherwise ("0,05" as 0,
   "18.000 Ft" as 18) is the step's `unread_numbers`, and the analyst is asked once to read
-  it with `norm_value` (`UNREAD_NUMBERS_AGAIN`; the same query back keeps it);
+  it with `norm_value` (`UNREAD_NUMBERS_AGAIN`; the same query back keeps it). So is the
+  value a `replace()`/`trim()` chain stripped before the CAST, read as `norm_value`
+  reads it (54/5, AL6: `CAST(replace(replace("Fee", ',', ''), '.', '') AS REAL)` made
+  "HUF 8,000.00" 800000, a figure the CAST alone cannot tell wrong). The question names
+  what the CAST gave beside what the value writes ("'HUF 8,000.00' (the CAST gives
+  800000, it writes 8000)"): named alone, the model judged its query right and sent it
+  back unchanged;
   one of at least three rows that differs in every row while the code cannot compare
   its values (no list of exceptions) fails as suspicious
   (`control_compare_all_differ`); a cell holding its own column's header or a
