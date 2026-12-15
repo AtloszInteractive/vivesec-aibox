@@ -25,7 +25,12 @@ Mitarbeiter"), and holds each to the tables:
   the points ("Ziffern", "Punkte", "pontok", "points") names it; a count of one value the
   clause writes ("vier auf Stufe Rot", "négy piros szintű") may be the rows of that value,
   and a count of points the number of them its sentence lists; either word after the number
-  may name the thing; a one-row table (a letter's own fields) counts nothing.
+  may name the thing; a one-row table (a letter's own fields) counts nothing;
+- (54/10, AL14) a word between the count and the thing ("fünf der neun Ziffern") is passed;
+  a count followed by a value of a small text column ("davon sind fünf Rot"), or of
+  findings with the value in the clause ("fünf Änderungen sind kritisch (Rot)"), is held
+  to the rows of that value; a wrong count that has one count the tables give (the rows of
+  the value, the points the sentence lists) is written by the code (`repair`).
 
 `wrong(text, tables, request)` gives the counts the editor is asked again about (`ask`),
 with the tables' facts; the caller takes a sentence still wrong after that out. Stdlib
@@ -42,6 +47,15 @@ VALUE_ENDING = 3        # letters an inflected value may add ("rote", "roten" fo
 POINT_STEMS = ("pont", "point", "punkt", "ziffer", "klausel", "klausul", "clause", "abschnitt",
                "paragra")
 _POINT_NO = re.compile(r"^\s*(?:§\s*)?\d{1,3}(?:\.\d{1,2}){1,3}\.?\s*$")
+# 54/10 (AL14): the findings a count may be of ("fünf Änderungen sind kritisch (Rot)"), folded
+FINDING_STEMS = ("anderung", "aenderung", "abweich", "change", "deviation", "elteres", "valtozas",
+                 "befund", "finding", "issue", "risik", "risk", "problem", "hiba", "fehler",
+                 "verst", "kritisch", "critical")
+MAX_VALUE_KINDS = 6     # values a small column (a traffic-light level) may have
+# "five of the nine points": the words between the count and the thing counted
+_PARTITIVE = {"der", "den", "dem", "von", "vom", "dieser", "diesen", "of", "the", "these",
+              "those", "af", "de", "disse"}
+_TOKEN = re.compile(r"\s+(\d{1,4}|[^\W\d_]{2,40})", re.UNICODE)
 _SENTENCE = re.compile(r"[.!?](?=\s|$)|\n")
 # AK22: a number followed by a unit is a figure ("15 napra rövidül", "30 Tage"), no count
 _UNIT = re.compile(
@@ -245,8 +259,34 @@ def listed(noun, tables, sentence):
     return out
 
 
+def _following(text, match, limit=6):
+    """[(word, end)] of the words (or numbers) after the count, up to the first mark."""
+    out, at = [], match.end("n")
+    while len(out) < limit:
+        token = _TOKEN.match(text, at)
+        if not token:
+            break
+        out.append((token.group(1), token.end(1)))
+        at = token.end()
+    return out
+
+
+def _nouns(words):
+    """54/10 (AL14): the two words that may name the thing counted: the first two after the
+    count, or, after "of the nine" ("fünf der neun Ziffern"), the two after those."""
+    shift = 0
+    if words and fold(words[0][0]) in _PARTITIVE:
+        while shift < len(words) and (fold(words[shift][0]) in _PARTITIVE
+                                      or _number(words[shift][0]) is not None):
+            shift += 1
+    return [(word, end) for word, end in words[shift:shift + 2] if not word.isdigit()]
+
+
 def wrong(text, tables, request=""):
-    """[{start, end, said, noun, facts}] of the counts of `text` the tables do not give."""
+    """[{start, stop, end, said, noun, facts, value, fix}] of the counts of `text` the tables
+    do not give: `stop` the end of the number, `fix` the one count the tables give for it
+    (None when there are several), `value` (table, column, value, rows) of a count said of
+    the rows of one value."""
     text = str(text or "")
     asked = {int(token) for token in re.findall(r"\d+", str(request or ""))}
     out = []
@@ -256,10 +296,13 @@ def wrong(text, tables, request=""):
             continue
         if _UNIT.fullmatch(fold(match.group("first"))):
             continue
+        words = _following(text, match)
+        nouns = _nouns(words)
         # AK22: either word may name the thing ("öt sárga szintű": "szintű"); a count one
         # of them bears out is right
-        checked = [_verdict(text, match, key, said, tables) for key in ("first", "second")
-                   if match.group(key)]
+        checked = [_verdict(text, match, noun, end, said, tables) for noun, end in nouns]
+        if all(item is None for item in checked):
+            checked = [_value_verdict(text, match, words, nouns, said, tables)]
         checked = [item for item in checked if item is not None]
         if not checked or any(item is True for item in checked):
             continue
@@ -267,14 +310,62 @@ def wrong(text, tables, request=""):
     return out
 
 
-def _verdict(text, match, key, said, tables):
+def _small_values(tables):
+    """[(table, column, value as written, folded, rows, table rows)] of the values of the
+    small text columns (a traffic-light level): what a count may say the rows of."""
+    out = []
+    for table in tables or ():
+        columns, rows = table.get("columns") or [], table.get("rows") or []
+        for index, label in enumerate(columns):
+            if len(rows) < 2 or not _text_column(rows, index):
+                continue
+            tally = {}
+            for row in rows:
+                if index < len(row) and isinstance(row[index], str) and _key(row[index]):
+                    tally.setdefault(_key(row[index]), [row[index].strip(), 0])[1] += 1
+            if 2 <= len(tally) <= MAX_VALUE_KINDS:
+                out += [(table.get("name") or "", label, shown, key, n, len(rows))
+                        for key, (shown, n) in tally.items() if len(key) >= 3]
+    return out
+
+
+def _clause_values(tables, tokens):
+    """The row counts of the values of the small text columns that the words write."""
+    return {value[4] for value in _small_values(tables) if _says(tokens, value[3])}
+
+
+def _value_verdict(text, match, words, nouns, said, tables):
+    """54/10 (AL14): a count that no word names a column for but that is said of the rows
+    of one value: "davon sind fünf Rot" (the value follows the count), "fünf Änderungen
+    sind kritisch (Rot)" (the thing counted is a finding, and the clause names the value).
+    None when it is no such count or the clause names several values; True when the
+    rows of the value, or the table's rows, number it; else the finding."""
+    tokens = [fold(word) for word, end in words[:2] if text[end:end + 1] != "-"]
+    values = _small_values(tables)
+    # the value written as it stands after the count; an inflected word is a noun ("két
+    # napidíjjal") unless the thing counted is a finding
+    if not any(token == value[3] for token in tokens for value in values):
+        if not any(fold(noun).startswith(POINT_STEMS + FINDING_STEMS) for noun, _ in nouns):
+            return None
+        tokens = re.findall(r"[^\W\d_]+", fold(_clause(text, match.start(), match.end("n"))))
+    values = [value for value in values if _says(tokens, value[3])]
+    if len({(value[0], value[1], value[3]) for value in values}) != 1:
+        return None
+    table, column, shown, _, rows, total = values[0]
+    if said in (rows, total):
+        return True
+    noun, end = (nouns or [("", match.end("n"))])[0]
+    return {"start": match.start("n"), "stop": match.end("n"), "end": end,
+            "said": match.group("n"), "noun": noun, "facts": [],
+            "value": (table, column, shown, rows), "fix": rows}
+
+
+def _verdict(text, match, noun, end, said, tables):
     """None when the word names no column, True when the tables bear the count out, else
     the finding."""
-    noun = match.group(key)
     facts, totals, parts = counts(noun, tables)
     if not facts:
         return None
-    end = match.end(key)
     raw = _clause(text, match.start(), end)
     clause = fold(raw)
     part = bool(_PART.search(clause) or _PART_ENDING.search(fold(noun)))
@@ -285,19 +376,43 @@ def _verdict(text, match, key, said, tables):
         return True
     # AK22: a count of the rows of one value the clause names ("vier auf Stufe Rot"), or of
     # the points the sentence lists
-    if said in value_rows(noun, tables, raw) or \
-            said in listed(noun, tables, _sentence(text, match.start(), end)):
+    # a count of the rows of the values the clause writes ("fünf der neun Ziffern tragen Rot"
+    # over four red ones: the one count the tables give)
+    given = value_rows(noun, tables, raw) | listed(noun, tables, _sentence(text, match.start(),
+                                                                          end)) \
+        | _clause_values(tables, re.findall(r"[^\W\d_]+", clause))
+    if said in given:
         return True
-    return {"start": match.start("n"), "end": end, "said": match.group("n"),
-            "noun": noun, "facts": facts}
+    return {"start": match.start("n"), "stop": match.end("n"), "end": end,
+            "said": match.group("n"), "noun": noun, "facts": facts, "value": None,
+            "fix": next(iter(given)) if len(given) == 1 else None}
+
+
+def repair(text, found):
+    """(text, n): `text` with the counts of `found` (`wrong`) that have one count the tables
+    give written as that number (54/10: the code writes the count, the model need not
+    be asked again, and does not leave it out)."""
+    fixed = 0
+    for item in sorted(found, key=lambda item: -item["start"]):
+        if item.get("fix") is not None and text[item["start"]:item["stop"]] == item["said"]:
+            text = text[:item["start"]] + str(item["fix"]) + text[item["stop"]:]
+            fixed += 1
+    return text, fixed
 
 
 def ask(found):
     """The editor's instruction for the counts `wrong` found."""
     parts = []
     for item in found:
-        facts = "; ".join("the table \"%s\" holds %d different values of \"%s\" in %d rows" % (
-            table, distinct, column, rows) for table, column, distinct, rows in item["facts"])
+        if item.get("value"):
+            table, column, value, rows = item["value"]
+            facts = "the table \"%s\" has %d rows with \"%s\" in \"%s\"" % (
+                table, rows, value, column)
+        else:
+            facts = "; ".join(
+                "the table \"%s\" holds %d different values of \"%s\" in %d rows" % (
+                    table, distinct, column, rows)
+                for table, column, distinct, rows in item["facts"])
         parts.append("\"%s %s\" (%s)" % (item["said"], item["noun"], facts))
     return ("Your text gives counts the tables do not: %s. Never count rows yourself: write "
             "the count the table gives, or leave the count out." % ", ".join(parts))
