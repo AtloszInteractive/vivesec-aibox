@@ -3770,7 +3770,7 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_SOURCE_EXCLUDE` | `_kizart,_exclude,_udeluk,_ausgeschlossen` | Name prefixes of folders and files left out of the sources (AC9); `off` turns it off. |
 | `ADAPTER_TASK_MAX_FILES` | `100` | Files of one work pack (1..1000): one run of a task; a larger selection runs in batches or on its first files, by the user's choice (R-K3). |
 | `ADAPTER_TASK_MAX_BYTES` | `104857600` | Total bytes of one work pack (up to 1 GiB). |
-| `ADAPTER_TASK_MAX_ROWS` | `100000` | Table rows of one work pack (up to 200000); more refuses the pack, never cuts it. |
+| `ADAPTER_TASK_MAX_ROWS` | `200000` | Table rows of one work pack (up to 300000, the task's SQL store limit, which also holds the result tables); more refuses the pack, never cuts it. |
 | `ADAPTER_TASK_MAX_MODEL_CALLS` | `40` | Model calls of one task (2..200); the report description adds at most two. |
 | `ADAPTER_TASK_MAX_SECONDS` | `1800` | Run time of one task (60..14400), the waits for the heavy slot and the GPU included (AK16). |
 | `ADAPTER_TASK_STEP_SECONDS` | `900` | Run time of one step of a task (60..14400), waits included, within the task's; past it the task stops as `time_limit` with what it has (AK16). |
