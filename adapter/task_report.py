@@ -735,6 +735,20 @@ TEXT = {
         "filtreret fra)",
         "{table}: die Tabelle hat Zeilen (die Quelltabellen enthalten Daten, dennoch wurde "
         "jede Zeile herausgefiltert)"),
+    "control_rank_total": (
+        "{table}: the total row gets no rank in the column \u201c{column}\u201d",
+        "{table}: az összesítő sor nem kap rangot a(z) \u201e{column}\u201d oszlopban",
+        "{table}: totalrækken får ingen rang i kolonnen \u00bb{column}\u00ab",
+        "{table}: die Summenzeile erhält in der Spalte \u201e{column}\u201c keinen Rang"),
+    "control_rank_order": (
+        "{table}: the ranks in the column \u201c{column}\u201d follow the values (higher "
+        "first, a tie shares its rank)",
+        "{table}: a(z) \u201e{column}\u201d oszlop rangjai követik az értékeket (a nagyobb "
+        "az első, holtversenynél azonos rang)",
+        "{table}: rangene i kolonnen \u00bb{column}\u00ab følger værdierne (højest først, "
+        "ved lighed samme rang)",
+        "{table}: die Ränge in der Spalte \u201e{column}\u201c folgen den Werten (höchster "
+        "zuerst, bei Gleichstand derselbe Rang)"),
     "control_fan_out": (
         "{table}: no source row is counted more than once ({n} rows, the source tables "
         "{source} together)",
@@ -893,6 +907,41 @@ TEXT = {
         "({n} rækker) understøttes af sammenlignelige værdier",
         "{table}: eine in jeder Zeile der Spalte \u201e{column}\u201c ({n} Zeilen) markierte "
         "Abweichung ist durch vergleichbare Werte belegt"),
+    "control_identifier_cut": (
+        "{table}: identifiers are written whole, letters included (cut: {items})",
+        "{table}: az azonosítók betűkkel együtt, egészben szerepelnek (megcsonkítva: {items})",
+        "{table}: identifikatorer er skrevet hele, med bogstaver (afkortet: {items})",
+        "{table}: Kennungen sind vollständig geschrieben, samt Buchstaben (abgeschnitten: "
+        "{items})"),
+    "control_identifier_forms": (
+        "{table}: the sources write their identifiers in the same form, or the difference is "
+        "said and makes no gap ({items})",
+        "{table}: a források azonos formában írják az azonosítókat, vagy a különbség ki van "
+        "mondva, és nem csinál hiányt ({items})",
+        "{table}: kilderne skriver deres identifikatorer i samme form, eller forskellen er "
+        "nævnt og skaber ingen mangler ({items})",
+        "{table}: die Quellen schreiben ihre Kennungen in derselben Form, oder der "
+        "Unterschied ist genannt und macht keine Lücke ({items})"),
+    # 53/1 (AK2, AK5): every item judged alike, one looked-up value in every row
+    "control_uniform_verdict": (
+        "{table}: not every item is judged \u201c{value}\u201d in the column "
+        "\u201c{column}\u201d ({n} rows alike: the comparison matched none of them)",
+        "{table}: nem minden tétel ítélete \u201e{value}\u201d a(z) \u201e{column}\u201d "
+        "oszlopban ({n} azonos sor: az összevetés egyik tételt sem párosította)",
+        "{table}: ikke alle elementer vurderes \u00bb{value}\u00ab i kolonnen "
+        "\u00bb{column}\u00ab ({n} ens rækker: sammenligningen matchede ingen af dem)",
+        "{table}: nicht jedes Element wird in der Spalte \u201e{column}\u201c mit "
+        "\u201e{value}\u201c beurteilt ({n} gleiche Zeilen: der Abgleich hat keines "
+        "zugeordnet)"),
+    "control_uniform_lookup": (
+        "{table}: each row holds its own value in the column \u201c{column}\u201d, not "
+        "\u201c{value}\u201d in every row (the source gives: {items})",
+        "{table}: a(z) \u201e{column}\u201d oszlopban minden sor a saját értékét kapja, nem "
+        "mindegyik ezt: \u201e{value}\u201d (a forrás szerint: {items})",
+        "{table}: hver række har sin egen værdi i kolonnen \u00bb{column}\u00ab, ikke "
+        "\u00bb{value}\u00ab i alle (kilden angiver: {items})",
+        "{table}: jede Zeile hat in der Spalte \u201e{column}\u201c ihren eigenen Wert, nicht "
+        "\u201e{value}\u201c in allen (laut Quelle: {items})"),
     "control_header_cells": (
         "{table}: the cells hold values, not a header or a heading ({items})",
         "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",
@@ -2098,6 +2147,56 @@ def _source_headers(store):
     return {name: header for name, header in found.items() if name not in clash}
 
 
+def _source_values(store, limit=200000):
+    """The text cells of the task's source tables, as the files write them (at most
+    `limit` cells read)."""
+    found = set()
+    for entry in (store.catalog() if store is not None else ()):
+        if entry.get("kind") != "source" or len(found) >= limit:
+            continue
+        try:
+            rows = store.table(entry["name"])["rows"]
+        except Exception:  # noqa: BLE001 -- a table that cannot be read gives none
+            continue
+        for row in rows:
+            found.update(cell.strip() for cell in row if isinstance(cell, str))
+    return found
+
+
+def _readable_values(report, store, texts=(), tables=None):
+    """AK15 (test 21): a text cell of a result table written as an identifier
+    ("minőségi_hiba", "szállítás_késés": a category the query made up) that neither a
+    source table nor a document writes is shown as words ("Minőségi hiba"); a value
+    the sources write stays as written. `tables`: the tables to see to, the report's
+    result tables by default. The number of cells so shown goes to
+    report["editor"]["labelled_values"]."""
+    tables = report["tables"] if tables is None else tables
+    candidates = {cell for table in tables if table.get("origin") != "recipe"
+                  for row in table.get("rows") or () for cell in row
+                  if isinstance(cell, str) and technical_label(cell.strip())}
+    if not candidates:
+        return
+    known = _source_values(store)
+    documents = [str(text or "") for _, text in texts or ()]
+    shown = {value: pretty_label(value.strip()) for value in candidates
+             if value.strip() not in known and not any(value.strip() in d for d in documents)}
+    if not shown:
+        return
+    count = 0
+    for table in tables:
+        if table.get("origin") == "recipe":
+            continue
+        formats = table.get("formats") or []
+        for row in table.get("rows") or ():
+            for index, cell in enumerate(row):
+                fmt = formats[index] if index < len(formats) else "auto"
+                if cell in shown and fmt in ("auto", "text"):
+                    row[index] = shown[cell]
+                    count += 1
+    if count:
+        report.setdefault("editor", {})["labelled_values"] = count
+
+
 def _readable_headers(report, heads, lang, tables=None):
     """The engine's own column (`_row`) as words, and a result column that only shows
     its query alias ("ervenyes_ig") as the header of the source column it keeps.
@@ -2949,6 +3048,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
         ("failed" if model is not None and result.get("status") != QUESTION else "none")
     edited = _apply_translations(report, items, refs, translations)
     _readable_headers(report, _source_headers(store), lang)
+    _readable_values(report, store, texts)
     _accented_headers(report, store, texts, result.get("request"), lang)
     edited += _relabel(report, originals, model)
     names = plain_names(report, result)
@@ -3089,7 +3189,9 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
     not computed. `findings` (36/3, Z4): a letter's findings (letter_findings_of): the
     writer gets them, a finding its letter leaves out is asked for in the correction,
     then added by the code or flagged (_settle_findings); `findings_error`: why the list
-    could not be made."""
+    could not be made. AK22: the text's counts are held to the computed tables
+    (count_claims, asked in the correction, a sentence still wrong taken out), as a
+    calculated report's are."""
     checking = bool(letter) and findings is not None
     findings = list(findings or []) if checking else []
     lang = report_lang(lang or result.get("lang"))
@@ -3106,6 +3208,7 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
                              for table in _tables(result, lang) if table["rows"]]
     # 50/3 (AI3): their headers read as the result tables' do (source headers, accents)
     _readable_headers(report, _source_headers(store), lang, tables=report["data_tables"])
+    _readable_values(report, store, texts, tables=report["data_tables"])
     _accented_headers(report, store, texts, result.get("request"), lang,
                       tables=report["data_tables"])
     report["status_line"] = phrase("status_prose", lang)
@@ -3119,6 +3222,7 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
         ("\n\n" + background if background else "")
     user = prose_prompt(result, texts, context, findings)
     editor = report["editor"]
+    counting = {"tables": report["data_tables"], "request": result.get("request")}
     found, prompt, history = None, user, None
     for attempt in range(1, EDITOR_ATTEMPTS + 1):
         editor["attempts"] = attempt
@@ -3144,9 +3248,16 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
                 "numbers": total, "grounded": total - sum(len(v) for v in bad.values())}
         english = _english_words(report, found, user)
         left = letter_findings.missing(findings, found["sections"])
-        if not bad and not english and not left:
+        # AK22: a count the computed tables do not give ("8 geänderte Ziffern" over nine)
+        counted = _counts(found, counting)
+        if not bad and not english and not left and not counted:
             break
         asks = []
+        if counted:
+            asked = [item for items in counted.values() for item in items][:4]
+            editor.setdefault("counts_asked", []).extend(
+                "%s %s" % (item["said"], item["noun"]) for item in asked)
+            asks.append(count_claims.ask(asked))
         if bad:
             written = []
             for spans in bad.values():
@@ -3177,6 +3288,10 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             field = "heading" if kind == "heading" else "text"
             section[field], removed = remove_sentences(section[field], spans)
         check["removed"] += removed
+    # AK22: as a calculated report's (AJ2), a count still wrong after the correction goes
+    for where, wrong in _counts(found, counting).items():
+        spans = [(item["start"], item["start"] + 1, "") for item in wrong]
+        editor.setdefault("count_claims", []).extend(_remove_from(found, where, spans))
     report["editor"]["status"] = "written"
     report["title"] = found["title"] or phrase("task_result", lang)
     report["summary"] = found["summary"]

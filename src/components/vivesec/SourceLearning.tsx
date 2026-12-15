@@ -607,7 +607,22 @@ export function LearnSource({
           </label>
         </div>
       )}
-      {error && <div className="text-[11px] text-amber-700 dark:text-amber-300">{error}</div>}
+      {!draft.columns.some((c) => c.role === "record_id") && (
+        <div role="alert" className="text-[11px] text-amber-700 dark:text-amber-300">
+          {tm(
+            "No column identifies the rows on its own, so no record id was suggested. Choose the column (or up to 5 together) whose values are different in every row. A file without one cannot be saved: add an id column to the export. Row numbers are not used, they change when rows are reordered or removed.",
+          )}
+        </div>
+      )}
+      {error && (
+        <div
+          ref={(el) => el?.scrollIntoView({ block: "nearest" })}
+          role="alert"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-200"
+        >
+          {error}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <button
           onClick={() => void save()}

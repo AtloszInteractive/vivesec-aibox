@@ -523,6 +523,14 @@ class TaskRunTest(TaskHttpCase):
         job = restarted.get("u", "/d", "j1")
         self.assertEqual((job["status"], job["error"]), ("interrupted", "box_shutdown"))
 
+    def test_ak16_a_job_the_adapter_s_own_restart_cut_says_so_by_its_code(self):
+        # test 21: a task cut by the time zone's restart showed a bare "Interrupted"
+        store = jobstore.JobStore(self.jobs_dir.name)
+        store.create("j1", "u", "/d", {"origin": "background"})
+        store.start("u", "/d", "j1")
+        job = jobstore.JobStore(self.jobs_dir.name).get("u", "/d", "j1")
+        self.assertEqual((job["status"], job["error"]), ("interrupted", "adapter_restart"))
+
     def test_the_status_names_the_shutdown_under_way_without_who_asked(self):
         import box_power
         boot = "a1cae9ab-cefd-428a-8947-163eb5088a23"

@@ -198,7 +198,7 @@ _STOP = frozenset("""
 about after again also among because before being between both could does done each
 from have here into just like make many more most much must only other over same should
 some such than that their them then there these they this those through very want what
-when where which while with within without would your please
+when where which while with within without would your please were been will shall
 alapjan alatt amely amelyek amelyik amikor amit annak arra azok azon azonban csak egyes
 egyik ehhez eleg ennek erre ezek ezen hogy illetve kerem kerlek kozott lesz legyen meg
 mely mellett mert miatt mikor minden mindegyik mint mivel most nalunk nekem nelkul
@@ -208,6 +208,7 @@ hvor ikke mellem meget mere noget nogle over samt skal unde uden blandt
 aber alle auch bitte dabei damit dann dass denn diese dieser dieses eine einem einen
 einer eines fuer gibt haben hier jede jeder jedes kann keine mehr nach nicht noch oder
 ohne sein sich sind ueber und unter viele vom von welche welcher wenn werden wird zwischen
+wurde wurden worden unser unsere unserer unseren unserem gegen
 """.split())
 
 # The verbs of a task request: they say what to do, never which file (R-M6). Folded.
@@ -546,6 +547,8 @@ def _same_word(keyword, token):
     The longer one may run on past it by a suffix or one short word only: a short
     word at the start of a compound is not the compound ("teszt" is not
     "tesztjegyzokonyveket", X22), a long one is ("kerdoiv", "kerdoivkerdeshez").
+    AK13: the long word is the common start itself: "rendezve" and "rendelesszam"
+    share five letters only, two words.
     42/6 (AE12): or the request's word is a one-letter typo of the name's
     ("vilas", "vilasnak" for "villas"; typo_match)."""
     shorter = min(len(keyword), len(token))
@@ -558,7 +561,7 @@ def _same_word(keyword, token):
         common += 1
     return ((common >= max(MIN_PREFIX, shorter - 3)
              and (max(len(keyword), len(token)) - common <= MAX_TAIL
-                  or shorter >= MIN_STEM))
+                  or common >= MIN_STEM))
             or typo_match.reads(keyword, token))
 
 
@@ -986,6 +989,25 @@ BEST_MARGIN = 2
 # words that far behind it in the passages is only shown beside it, unselected.
 CONTENT_LEAD = 0.5
 CONTENT_TIMES = 2
+# AK13 (test 21): the content search fuses the vector ranking with a keyword search, and
+# a general word of the request ("szerint", "következő") matched many rows of a large
+# return log or a set of calibration certificates: their passages outnumbered the one
+# passage of the drivers' folder, the nearest to the request by meaning (0.58 against at
+# most 0.52), and the task and the chat went to the wrong folder; a request in Hungarian
+# counted the English copy's passages beside the Hungarian ones. When the caller gives
+# the passages' vector scores (`content_scores`), a passage NEAR_SCORE or closer to the
+# best one is near the request; one further below weighs FAR_SHARE of a passage, and the
+# content search decides among the units by their near passages (the unit holding the
+# best one always among them). A passage the caller marks as written in another language
+# than the request (`content_foreign`) stands FOREIGN_PENALTY lower: a copy of the matter
+# in the request's language comes first when it is about as near, a matter only another
+# language holds still wins when it is clearly nearer (AJ16). When the near passages chose
+# the best unit, a unit of DOUBT_PASSAGES (far) passages or more is still offered
+# unselected: bge-m3's nearest passage can be wrong (harness select, v1-UC35).
+NEAR_SCORE = 0.05
+FAR_SHARE = 0.25
+FOREIGN_PENALTY = 0.10
+DOUBT_PASSAGES = 2
 # The evidence that only resembles the request: a passage of the content search, a
 # date of the period.
 _LOOSE = frozenset(("content", "period"))
@@ -1045,10 +1067,36 @@ def _id_files(query, roots, files, found):
     return out
 
 
+def nearness(content_paths, scores=None, foreign=None, known=None):
+    """[True/False per passage of `content_paths`]: is it near the request (NEAR_SCORE
+    of the best passage's score, FOREIGN_PENALTY off a passage `foreign` marks), or
+    None when the scores are not given (or not one per passage). `known`: the files
+    that count."""
+    if not scores or len(scores) != len(content_paths):
+        return None
+    foreign = foreign if foreign and len(foreign) == len(content_paths) else ()
+    adjusted = []
+    for index, path in enumerate(content_paths):
+        try:
+            value = float(scores[index])
+        except (TypeError, ValueError):
+            return None
+        if foreign and foreign[index]:
+            value -= FOREIGN_PENALTY
+        counted = _readable(path) and (known is None or path in known)
+        adjusted.append(value if counted else None)
+    values = [v for v in adjusted if v is not None]
+    if not values:
+        return None
+    best = max(values)
+    return [v is not None and v >= best - NEAR_SCORE for v in adjusted]
+
+
 def _weights(query, words, roots, files, content_paths, anchors, headers, ided=(),
-             evidence=None):
+             evidence=None, near=None):
     """{path: weight} of the evidence for each file of `files`; `evidence`
-    ({path: set}), when given, gets what each file's weight stands on."""
+    ({path: set}), when given, gets what each file's weight stands on. `near`
+    (nearness()) says which content passages are near the request."""
     known = set(files)
     weight = {}
     proof = evidence if evidence is not None else {}
@@ -1060,11 +1108,12 @@ def _weights(query, words, roots, files, content_paths, anchors, headers, ided=(
                 proof.setdefault(path, set()).add(why)
 
     passages = {}
-    for path in content_paths:
+    for index, path in enumerate(content_paths):
         if not _readable(path):
             continue
         passages[path] = passages.get(path, 0) + 1
-        add(path, PASSAGE_WEIGHT / passages[path], "content")
+        share = 1.0 if near is None or near[index] else FAR_SHARE
+        add(path, PASSAGE_WEIGHT * share / passages[path], "content")
     names, under, heads = {}, {}, {}
     for path in files:
         name = path.rsplit("/", 1)[-1]
@@ -1177,7 +1226,8 @@ def _group_of(folder, inside, weight):
 
 
 def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, within=(),
-            max_total=None, headers=None, identified=None):
+            max_total=None, headers=None, identified=None, content_scores=None,
+            content_foreign=None):
     """The proposal from the search results, all of them already inside the
     caller's scope and visible to them: `files` every file of the scope,
     `content_paths` the content search's passages (one source path each, best
@@ -1187,7 +1237,9 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, wi
     `headers` ({path: text}) are the column headers and sheet names of the
     scope's tables, when known. `identified` ({identifier: [paths]},
     identified()) are the files whose text writes a record identifier of the
-    request.
+    request. `content_scores` (the vector score of each passage of `content_paths`)
+    and `content_foreign` (True for a passage written in another language than the
+    request) weigh the passages by how near they are to the request (AK13).
     A folder the weight points to is proposed whole up to `max_total` files (what
     the batches can read, R-K3); the files picked one by one stay within
     `max_files`.
@@ -1209,10 +1261,17 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, wi
     if bases:
         inside_named = lambda path: any(path.startswith(b + "/") for b in bases)  # noqa: E731
         files = [path for path in files if inside_named(path)]
-        content_paths = [path for path in content_paths if inside_named(path)]
+        count = len(content_paths)
+        kept = [i for i, path in enumerate(content_paths) if inside_named(path)]
+        content_paths = [content_paths[i] for i in kept]
+        content_scores = [content_scores[i] for i in kept] \
+            if content_scores and len(content_scores) == count else None
+        content_foreign = [content_foreign[i] for i in kept] \
+            if content_foreign and len(content_foreign) == count else None
+    near = nearness(content_paths, content_scores, content_foreign, set(files))
     ided = _id_files(query, roots, files, identified)
     out = _choose(query, roots, files, content_paths, anchors, max_files, bases,
-                  max_total, headers, ided)
+                  max_total, headers, ided, near)
     return _complete_kinds(_force(out, ided, max_files), query, roots, files, content_paths,
                            max_files)
 
@@ -1248,13 +1307,14 @@ def _within(path, folder):
     return path == folder or path.startswith(folder + "/")
 
 
-def _units(weight, evidence, files, ided, passages=None):
+def _units(weight, evidence, files, ided, passages=None, scored=False):
     """(by_unit, found, named, top, order, led, by_content) of the units the weight
     falls on: a unit weighs its files' weight over the root of its size, so a matter
     of many files brushing the request does not outweigh a few that fit it (W1);
     `found` is what each stands on, `order` puts the best unit first; `passages`
-    ({unit: count}) are the content search's passages by unit, and `by_content` says
-    that they chose the best unit (AJ11)."""
+    ({unit: count}) are the content search's passages by unit (with `scored`, its
+    passages near the request only, AK13), and `by_content` says that they chose the
+    best unit (AJ11)."""
     by_unit, size = {}, {}
     for path, value in weight.items():
         by_unit[unit(path)] = by_unit.get(unit(path), 0.0) + value
@@ -1283,12 +1343,18 @@ def _units(weight, evidence, files, ided, passages=None):
     pointed = {u for u in by_unit if any(parent(path) == u[0] for path in ided)}
     pool = pointed or {u for u in order if (u in named or not named)
                        and by_unit[u] >= BEST_FLOOR * top}
+    if scored and not pointed:
+        # AK13: a unit near the request by meaning is weighed with the others, however
+        # few its passages beside a large table's many far ones.
+        pool = pool | {u for u in (passages or {}) if u in by_unit
+                       and (u in named or not named)}
     heaviest = min(pool, key=order.index)
     broad = [u for u in pool
              if len(found.get(u, ())) >= len(found.get(heaviest, ())) + BEST_MARGIN]
     best = max(broad, key=lambda u: (len(found.get(u, ())), by_unit[u], -order.index(u))) \
         if broad else heaviest
-    lead = None if pointed else _content_lead(best, pool, found, by_unit, passages or {})
+    lead = None if pointed else _content_lead(best, pool, found, by_unit, passages or {},
+                                              scored)
     if lead is not None:
         best = lead
     order.remove(best)
@@ -1302,12 +1368,13 @@ def _named_by(found):
     return set(found or ()) - {"content"}
 
 
-def _content_lead(best, pool, found, by_unit, passages):
+def _content_lead(best, pool, found, by_unit, passages, scored=False):
     """The unit of `pool` the content search points to, or None: no unit of `pool`
     stands on more evidence besides the passages (_named_by), and it holds
     CONTENT_LEAD of the passages and CONTENT_TIMES those of any other unit of `pool`
     (AJ11). More words or the period decide over the passages; equal ones, the
-    passages do."""
+    passages do. `scored`: `passages` are those near the request (AK13), and one
+    of them is enough when no other unit has one."""
     total = sum(passages.values())
     if not total or not pool:
         return None
@@ -1315,8 +1382,9 @@ def _content_lead(best, pool, found, by_unit, passages):
                                     u[1] or ""))
     held = passages.get(lead, 0)
     others = [u for u in pool if u != lead]
+    floor = 0 if scored else 1
     if (held >= CONTENT_LEAD * total
-            and held >= CONTENT_TIMES * max([1] + [passages.get(u, 0) for u in others])
+            and held >= CONTENT_TIMES * max([floor] + [passages.get(u, 0) for u in others])
             and all(len(_named_by(found.get(lead))) >= len(_named_by(found.get(u)))
                     for u in others)):
         return lead
@@ -1324,11 +1392,11 @@ def _content_lead(best, pool, found, by_unit, passages):
 
 
 def _choose(query, roots, files, content_paths, anchors, max_files, bases, max_total,
-            headers, ided):
+            headers, ided, near=None):
     words = [w for w in keywords(query) if w not in _TASK_VERBS]
     evidence = {}
     weight = _weights(query, words, roots, files, content_paths, anchors, headers, ided,
-                      evidence)
+                      evidence, near)
     out = _empty(words, max_files, anchors, FROM_FOLDER if bases else FROM_SEARCH)
     if not weight:
         if bases:
@@ -1337,11 +1405,11 @@ def _choose(query, roots, files, content_paths, anchors, max_files, bases, max_t
     best = max(weight.values())
     known = set(files)
     passages = {}
-    for path in content_paths:
-        if path in known and _readable(path):
+    for index, path in enumerate(content_paths):
+        if path in known and _readable(path) and (near is None or near[index]):
             passages[unit(path)] = passages.get(unit(path), 0) + 1
     by_unit, found, named, top, order, led, by_content = _units(weight, evidence, files, ided,
-                                                                passages)
+                                                                passages, near is not None)
 
     def leads(folder):
         # A best unit an identifier, its breadth or the passages (AJ11) chose leads: a
@@ -1405,7 +1473,17 @@ def _choose(query, roots, files, content_paths, anchors, max_files, bases, max_t
     # The units just below, and the narrow ones: shown on the card unselected, the
     # user adds them (W1, X22).
     doubtful = []
-    for each in (u for u in order if UNIT_DOUBT * top <= by_unit[u] and u not in kept):
+    shown = [u for u in order if UNIT_DOUBT * top <= by_unit[u] and u not in kept]
+    if near is not None and by_content:
+        # AK13: the nearest passage chose the best unit; a unit the content search
+        # brought DOUBT_PASSAGES passages of or more (far ones) is still offered.
+        raw = {}
+        for path in content_paths:
+            if path in known and _readable(path):
+                raw[unit(path)] = raw.get(unit(path), 0) + 1
+        shown += [u for u in sorted(raw, key=lambda u: (-raw[u], u[0], u[1] or ""))
+                  if raw[u] >= DOUBT_PASSAGES and u not in kept and u not in shown]
+    for each in shown:
         siblings = sorted(p for p in files if unit(p) == each and _readable(p))
         if len(doubtful) + len(siblings) > DOUBT_MAX:
             break

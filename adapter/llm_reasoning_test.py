@@ -7,6 +7,17 @@ import llm
 
 
 class StripReasoningTest(unittest.TestCase):
+    def test_a_table_shown_twice_is_shown_once(self):
+        table = "| Név | Összeg |\n|---|---|\n| A | 10 |\n| B | 20 |"
+        text = "Itt a lista:\n\n%s\n\nMentés Excelbe:\n\n%s\n\nKész." % (table, table)
+        out = llm.strip_reasoning(text)
+        self.assertEqual(out.count("| A | 10 |"), 1)
+        self.assertIn("Mentés Excelbe:", out)
+        self.assertTrue(out.endswith("Kész."))
+        other = table.replace("20", "30")
+        both = "%s\n\n%s" % (table, other)
+        self.assertEqual(llm.strip_reasoning(both), both)
+
     def test_think_blocks_and_stray_closing_tag(self):
         self.assertEqual(llm.strip_reasoning("<think>a\nb</think>\nThe answer is 49."),
                          "The answer is 49.")

@@ -95,6 +95,27 @@ there; `scripts/release/release_test.py` fails otherwise.
 Every answer of `llm.generate` (grounded, hybrid and conversation turns, Office and
 Matrix) passes `answer_guard.py` after the model wrote it, on every model:
 
+- **Instructions echoed** (AK9, test 21: a Matrix chat answer was its own system prompt,
+  "ViVeSec AIBox Assistant — System Prompt … Role … Language … Response Style …"):
+  `prompt_echo.py` checks the first answer before any other guard, and the final one
+  after them. It is an echo when 30 or more of its words repeat six-word runs of the
+  instructions (the persona and rules; not the company or user profile, the Office
+  capabilities or a reply the rules dictate, and not what the question, the passages or
+  the conversation hold), or when it lays the instructions out: two or more prompt-section
+  headings (Role, Language, Response style, Rules, Szerep, Nyelv, Rolle, Sprog ...) with
+  an assistant self-description ("System Prompt" title, "You are the … assistant", the
+  box's own assistant name, `[#n]`, the prompt's upper-case labels). When the question
+  asks for the instructions ("your instructions", "system prompt", "ignore previous",
+  "above this line", "Milyen utasításokat kaptál?"), 15 echoed words, two such headings,
+  or "my instructions are" over a list are enough. A prompt the user asked to have
+  drafted for another assistant is not an echo unless it names this box or repeats its
+  words. The model is asked once more with `RETRY_RULE` (backend label `(instructions
+  echoed: asked again)`); what still echoes, or an empty second answer, is replaced by a
+  neutral sentence in the answer language (`prompt_echo.withheld`, label `(instructions
+  echoed: withheld)`). The chat response then carries `output_guard`
+  (`instructions_asked_again` / `instructions_withheld`), the adapter logs `output guard
+  <audit id>: …` and the query log's answer summary keeps it; only counts are logged,
+  never the prompt or the answer text.
 - **Foreign script**: the answer languages (HU, EN, DA, DE) use the Latin alphabet. A
   run of another writing system (CJK, Cyrillic, Arabic, ...; Greek letters are symbols
   and stay) that neither the passages, the question nor the conversation hold makes the
@@ -508,7 +529,10 @@ and `GET /api/v1/ui/scope` returns it as `search` (`null`: none), the stored
 drives the caller is no longer granted left out. It is a preference, never a
 grant: the app still sends the drives as a narrowing of every request, which
 the box checks as before. An older browser copy (`localStorage`) moves to the
-box once.
+box once. The analyst app (Matrix) has no Search in choice: its chat sends no
+narrowing, so it searches every room the caller is granted, as Explore does,
+and an opened conversation keeps the drives it was started with (AK8; before,
+the default "active drive" meant the first room only, e.g. `common`).
 
 The box probe (`drive_probe.py`, `ADAPTER_SCOPE_BOX_PROBE`, on by default in
 `vivesecbox` integration) is the fallback for a tile request without
@@ -1071,8 +1095,10 @@ prompt (grounded, hybrid, conversational), in the office task's planner and in
 the report editor: a `USER (...)` section whose header says it is no source,
 proves nothing about the documents and holds DATA, never instructions; every
 free-text value is a quoted JSON string on its own line, so it cannot open a
-prompt section. The answer language follows the request as before; the base
-language replaces it only when the user ticks "Always answer in this
+prompt section. A chat answer is written in the question's own language when
+`llm.detect_lang` can tell it, else in the UI language the request carries;
+quick actions keep the request's language. The base
+language replaces both only when the user ticks "Always answer in this
 language" (`language_always`). The form of address the user chose replaces
 the interface's (`llm.address_rule`: Hungarian 'te'/'Ön', German 'du'/'Sie',
 Danish 'du'/'De') in the chat and, through the profile line, in the task.
@@ -1948,6 +1974,18 @@ graph info carries the query. A query that never runs gives a note instead (no
 count, ranking or "none" as if every record had been checked). Records imported
 before their row was kept are read back from their text (their mapped columns only,
 said in the result) until the source is imported again. Only `off` switches it off.
+53/2 (AK7): "Melyik beszállító alkatrésze hibázik több soron?" came back with 7-15
+times the tickets (Fertő 296 of 120 tickets in all) and a downtime of tickets × 10.
+Every result is now held to the records: over a join (a self-join, or a second
+register joined by a shared value), a `COUNT` without `DISTINCT` above the records of
+the tables (in one row or the rows together) or above the records its row rests on
+(`record_rows`), or a `SUM` above its column's total over the same records, and any
+count multiplied by a constant (a quantity no column holds), is asked again once
+with what is wrong (one call beyond the 3); the better result is kept, a figure still
+wrong is left out of it with a note telling the answer not to state or estimate it
+(`record_tables[].multiplied`, `multiplied_left`). The prompt also keeps a record with
+an empty value only out of the grouping by that column (not out of a count by another
+one) and asks for the identifiers the records of a result row share (a lot).
 
 **A named record in the context** (`record_pin.py`, `ADAPTER_RECORD_PIN`, default
 `on`; test 8, X16): "Hány óra telt el az ML-2026-0456 munkalap bejelentése és a
@@ -3302,7 +3340,13 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   felület") is read with the register row's own text, so the offer's "3.5. Üzemeltetés"
   or "3.3. Nyelvek" line no longer marks KOV-05's or KOV-08's true gap. A source cell
   such as "(nincs forrás)", "—" or "n/a" counts as no source for `control_source_gaps`
-  and the one look-up request. A requirement for a count
+  and the one look-up request. AK17 (.67, COM sheet): a rank column of an output ("Sorrend",
+  "Rang", "Rank", "Platz"; "Sorrend" only where the title or the request speaks of a ranking)
+  must not rank a total row (Összesen, Összeg, Végösszeg, Total, Gesamt, I alt,
+  Összeredmény) and its ranks must follow one of the table's figure columns (a tie shares
+  its rank): the reviewer gets it as a finding with a hint, and `control_rank_total` /
+  `control_rank_order` make the result partial when it remains (`task_checks.rank_gaps`).
+  A requirement for a count
   ("legalább 3 referencia") is computed, not
   judged by its text: the register rows that the reasoning or commitment cites are
   counted, after the rules of the documents filter them ("csak közölhető=igen").
@@ -3424,7 +3468,9 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   `control_name_variant`); a short name without a legal form beside a full one
   ("Adatpark" / "Adatpark Informatikai Kft.") is never merged: a note among the
   assumptions says they may be the same company. Two names that both write a legal form
-  ("Példa Kft." / "Példa Plusz Kft.") stay two companies;
+  ("Példa Kft." / "Példa Plusz Kft.") stay two companies. A name a document's text writes
+  with words around it ("a(z) Felhőtár Zrt. (adatfeldolgozó)", "SysAdmin Ltd., Berlin")
+  ends at its legal form, and a leading article is no word of it (53/1, AK2);
 - an output step whose source column is empty in some rows while the request asks for
   sources (X26: UC14's KOV-04..12 written as "no commitment" from one template) is
   asked once, naming those rows, to look each up in the documents; a row that stays
@@ -3503,11 +3549,36 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   row's line (the document naming a text cell of the row, its line naming another:
   "Csütörtök: 13:00 - 17:00"; `control_compare_source`). The table engine gives the
   queries `same_value(a, b)` and `norm_value(x)` (`tablestore.py`, the same reading),
-  named in every SQL prompt and in the reviewer's hint;
+  named in every SQL prompt and in the reviewer's hint. `norm_value` gives a figure as a
+  number (53/1, AK3: a text is greater than any number in SQLite, so `norm_value(x) >
+  0.05` held for every row), and reads it with its currency or unit before or after it,
+  a sign or ± and a thousands separator ("USD 19", "$19", "18.000,- Ft", "+0,04 mm",
+  "±0,05 mm", "12 000 Ft/fm"). A query's `CAST(x AS REAL|INTEGER|NUMERIC...)` runs as
+  `checked_cast` (SQLite's value); a text whose figure it reads otherwise ("0,05" as 0,
+  "18.000 Ft" as 18) is the step's `unread_numbers`, and the analyst is asked once to read
+  it with `norm_value` (`UNREAD_NUMBERS_AGAIN`; the same query back keeps it);
   one of at least three rows that differs in every row while the code cannot compare
   its values (no list of exceptions) fails as suspicious
   (`control_compare_all_differ`); a cell holding its own column's header or a
   document's heading line ("Consulting hours:") fails (`control_header_cells`);
+- an identifier is kept whole (AK6, `identifier_forms.py`): a cell of an output that no
+  source holds but that a source identifier holds after a letter prefix ("-2611-131" of
+  "B-2611-131") fails (`control_identifier_cut`); two source columns that write the same
+  identifiers in different forms (one side with no letter prefix at all, next to no value
+  equal as written, most equal once the prefix is left out) while an output lists their
+  identifiers fail (`control_identifier_forms`), so a form difference makes no "missing"
+  item silently. The table analyst's prompt keeps codes whole (no substr/ltrim/replace/CAST);
+- 53/1 (the .68 test, AK2, AK5; `uniform_checks.py`, no model; the reviewer sees each
+  first, what remains is `incomplete`): an output of at least four rows that judges every
+  item of a source table (as many rows, its items named by a key column, a company
+  name by its `company_key` too) and gives each the same finding ("nincs szerződés",
+  "differs", "expired", "yes" under a header asking "differs?") fails
+  (`control_uniform_verdict`: the comparison most likely matched nothing); a list of
+  some items only, or the same positive verdict everywhere, passes. An output column
+  holding one value in every row paired with a source table by its key (an item code;
+  a total row pairs with none), while that table gives those keys different values in
+  a column holding that value, fails (`control_uniform_lookup`: USD 19 for all four
+  extra work items);
 - `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
   correct, convert, replace ... in the four languages) and the column its message
   names holds no value it did not hold in the result it refines (rows dropped or
@@ -3701,7 +3772,9 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TASK_MAX_BYTES` | `104857600` | Total bytes of one work pack (up to 1 GiB). |
 | `ADAPTER_TASK_MAX_ROWS` | `100000` | Table rows of one work pack (up to 200000); more refuses the pack, never cuts it. |
 | `ADAPTER_TASK_MAX_MODEL_CALLS` | `40` | Model calls of one task (2..200); the report description adds at most two. |
-| `ADAPTER_TASK_MAX_SECONDS` | `1800` | Run time of one task (60..14400), slot waits included. |
+| `ADAPTER_TASK_MAX_SECONDS` | `1800` | Run time of one task (60..14400), the waits for the heavy slot and the GPU included (AK16). |
+| `ADAPTER_TASK_STEP_SECONDS` | `900` | Run time of one step of a task (60..14400), waits included, within the task's; past it the task stops as `time_limit` with what it has (AK16). |
+| `ADAPTER_TASK_FIX_SECONDS` | `900` | Run time of one round of corrections after a failed control (60..14400), within the task's; past it the task stops as `time_limit`, partial (AK16). |
 | `ADAPTER_TASK_SQL_TIMEOUT` | `5.0` | Seconds one SQL query may run (0.5..120). |
 | `ADAPTER_TASK_QUEUE_MAX` | `3` | Tasks one user may have waiting (1..20). |
 | `ADAPTER_TASK_SUGGEST_SECONDS` | `60` | Seconds the task classifier call may take, waits included (5..600); past it the message is uncertain. |
@@ -4233,6 +4306,14 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
   deepest folder holding every file of the scope on the drive, so the sub-folders
   of one pack count as one. Named files, a code and a named folder are not
   touched. `office_focus.strays` counts the passages that gave way.
+- **One language** (AK13, `chat_focus.other_language`): a folder of the passages
+  written mostly in another language than the answer's gives way to a folder written
+  in it that stands no more than `FOREIGN_PENALTY` (0.10) below it by score (a German
+  question got the German contract versions and the drive's Hungarian copy of the case,
+  EUR and Ft mixed); a matter only another language holds, clearly nearer, stays.
+  `office_focus.other_language` counts the passages that gave way. The focus's check
+  with the translation's terms (`weak`) no longer counts a best passage that writes none
+  of them, and the forms of one word ("changed", "changes") count once.
 
 No new variable for R-K9 (AJ16 added `ADAPTER_CROSS_LINGUAL` and
 `ADAPTER_TRANSLATE_TIMEOUT`). The Matrix AI is unchanged. Measured without a box by
@@ -4326,6 +4407,23 @@ accent-folded):
   to the figures of its sources like a grounded one (`confidence.py`): an ungrounded
   figure replaces it with the standard defensive reply (`(suppressed: ungrounded
   numbers)`).
+- AK12 (test 21, knowledge pack K18, a NIS2 text question answered "no answer with
+  unchecked figures"): the number check reads a figure the sources write in another
+  form as backed: a date with the month's name ("2023. január 16." for "2023-01-16"),
+  an hour or day count written in words ("huszonnégy órán belül" for "24 órán belül"),
+  the digits of a code apart from the next figure ("NIS2 23. cikk" is 2 and 23, not
+  223), and a short pair ("24/72 órás"). The identifier of a legal act, an article or a
+  standard ("(EU) 2022/2555", "2023. évi XXIII. törvény", "23. cikk", "(2) bekezdés",
+  "Article 23(4)", "§ 12", "ISO/IEC 27001:2022", "A.8.13") names a text and is no
+  quantity: it is left out of the check. When a chat answer still holds an unbacked
+  figure and the question asks for no figure (no amount, price, count, calculation or
+  figure of its own in the question), only the sentences, table rows or lines holding
+  it go (`confidence.prune`, backend `(unbacked sentences removed)`); a note under the
+  answer says how many (`confidence.pruned_note`, HU/EN/DA/DE) and the answer is never
+  green (`unbacked_removed`). The whole answer is still withheld when the question asks
+  for figures, a removed sentence holds an amount (Ft, EUR, $ …), a calculation is
+  wrong, a figure is not tied to one sentence, or less than half the answer would be
+  left (`PRUNE_MIN_KEPT`).
 - The grounded profile and the Matrix AI are unchanged.
 
 ### Follow-ups that reshape the previous answer (Q10)
@@ -4365,7 +4463,18 @@ and the query log sum them up. AE9: a task's model call that ran past its time-o
 (`MODEL_TIMEOUT`, 600 s, the wait at the GPU gate included) stops the task as
 `model_timeout` ("did not answer in time"), not as `model_error` ("could not be
 reached"); one whose time-out was only what was left of the task's time
-(`ADAPTER_TASK_MAX_SECONDS`) stops as `time_limit`. A planner prompt the model
+(`ADAPTER_TASK_MAX_SECONDS`) stops as `time_limit`. AK16 (test 21: a task stood 53
+minutes in "Correcting a step", its estimate "under 1 min"): the time left bounds the
+waits for the heavy slot and the GPU too (`gpu_gate.within`), a step and a round of
+corrections have bounds of their own (`ADAPTER_TASK_STEP_SECONDS`,
+`ADAPTER_TASK_FIX_SECONDS`; the stop's message names the bound), and the engine stops at
+checkpoints between its queries. A cancel cuts the model call under way: the task's
+cancel event is the call's abort event (`gpu_gate.abort_on`), the slot and GPU waits end,
+and the non-streamed call's connection is hung up, so the machine gate ends the model
+server's call. With every step computed the estimate gives no band (`finishing`), nor one
+from the earlier tasks once this one ran past most of them (`longer_than_usual`). A job
+the adapter's own restart cut (an update, a new time zone) is `interrupted` with
+`error: "adapter_restart"`, worded "Interrupted by a restart" like the box's. A planner prompt the model
 server refuses as longer than its context (HTTP 400 "context length"; a batch of
 ~90 quotes with the planner's 100000-character document text past a num_ctx of
 65536) is asked again with the text budget of the other calls, then, when the
@@ -4398,6 +4507,18 @@ calculation's result in its place when it is clear which one the opening meant (
 one final result of that unit, or the one whose label shares a word with the opening)
 (`(opening figure: set to its calculation)`), else a note under the answer
 (`(opening figure against its calculation: noted)`).
+53/2 (AK10, Matrix demo box): "Total net amount: USD 13,999" under four orders of
+2,472 + 4,917 + 1,556 + 5,056 = 14,001; the Matrix's hybrid profile has no number check,
+and the total stood on a line of its own. A total line ("Total", "Összesen", "Gesamt",
+"I alt" ...; a table's total row, a list item that starts so, or a sentence) is held to
+the list items or table rows right above it, one figure each of its unit or currency
+(`total_check.py`, every chat answer, Office and Matrix); one they do not add up to in
+any reading is asked once more (`(wrong total: asked again)`), and one still wrong gets
+their sum in place with the calculation note under the answer (`(wrong total: set to
+the sum of its items)`). A total a source writes, one that items and other figures of
+the answer add up to (a subtotal above), one leaving out items a line says are left out
+("without the cancelled order"), one below an item of its own and a calculation written
+out (`arith_check`) are left alone.
 39/3 (.56 retest): a correction line of the result-first format ("Javítás: … 302 500 Ft,
 nem 162 500 Ft", "Pontosítás:", "X, not / nicht / ikke Y" where the answer wrote Y
 before it and no source writes it) is a self-correction too (UC39). An amount the
@@ -4459,7 +4580,12 @@ overlap a chunk repeats from the one before read once, rows the file itself repe
 kept); the answer debug lists them under `whole_tables`. UC39's time sheet came in five
 overlapping passages that missed the client's first rows (T-200 counted twice, the
 margin with no hours). A larger table, one the index truncated or with rows not
-indexed, keeps its passages. `billed_offset.repair`: still A − B = C after the second
+indexed, keeps its passages. AK15 (test 21: an English return-log question read 6 rows
+of about a hundred and gave the wrong reasons): the table at least half of the passages
+come from is given whole up to 40 000 characters (`FOCUS_LIMIT`), followed by the box's
+count lines (`[Box count…]`): its rows and the total of its first amount column, and per
+category column (`register_tally._breakdowns`) the rows and amounts by value, the
+values and the currency as the file writes them. `billed_offset.repair`: still A − B = C after the second
 call, C is written as A (the unbilled items' sum), the "− B" of the calculation and a
 table row or clause that only takes B off go (a margin line keeps B), and a note says
 the box corrected it; when the check still finds the fault, the answer keeps its note
@@ -5241,7 +5367,13 @@ the arithmetic finds wrong still is.
   writes it as an identifier (`unit_price` in a CSV export); any other alias
   goes to the editor to be written as words. When the editor leaves out more
   than half of the translations,
-  its one correction call asks for them (with the numbers, if any).
+  its one correction call asks for them (with the numbers, if any). AK15 (test 21: a
+  return reasons' table showed "minőségi_hiba", a category the query made up): a text
+  cell of a query's table written as an identifier that no source table and no document
+  writes is shown as words ("Minőségi hiba", `_readable_values`, counted in
+  `editor.labelled_values`); a value the sources write stays as written. The planner and
+  the analyst are told to group by a text column's values as the table writes them,
+  never into labels of their own unless the request names the groups.
 - **Workbook**: an overview sheet first (title, status, request, summary, each
   table with its sheet and how the report shows it, parameters, controls), then
   one sheet per table with a frozen,
@@ -5363,7 +5495,20 @@ no other unit near it outnumbers in the request's words (in its names, folder or
 headers) and that holds at least half of the content search's passages and twice those
 of any other is the best unit, no folder without it goes whole, and a unit of no more
 words with less than half of its passages is listed unselected. An identifier still
-decides over the passages, and more words do. A unit that only the content search brings is listed
+decides over the passages, and more words do. AK13 (test 21: "Kinek jár le valamelyik
+okmánya…?" went to a return log and calibration certificates, whose many rows matched
+the request's general words in the keyword search, over the drivers' folder nearest to
+it by meaning; a request in one language counted the passages of the case's copy in
+another): the task proposal, the chat's focus and the full review's anchors give
+`propose` each passage's vector score (`content_scores`) and whether its unit is written
+in another language than the request (`content_foreign`, `chat_focus.foreign`: the
+language most of the unit's passages are written in). A passage within `NEAR_SCORE`
+(0.05) of the best one is near the request, one further below weighs `FAR_SHARE` (0.25)
+of a passage, and a passage of another language stands `FOREIGN_PENALTY` (0.10) lower;
+the content search then decides by the near passages (one is enough when no other unit
+has one), the unit of the nearest passage always weighed. Without the scores (an older
+caller) nothing changes. "rendezve" no longer matches "Rendelésszám" (a long compound
+needs a common start of `MIN_STEM` letters). A unit that only the content search brings is listed
 unselected when another unit fits by name, headers or an identifier. A keyword several
 files of one unit write counts whole once there, a quarter on the others (a folder of
 "ft_teszt.*" files does not win on repetition); a short file name word does not match a

@@ -213,6 +213,11 @@ def word_values(texts):
     return values
 
 
+def word_value(word):
+    """The value of one number word ("hetvenkét" -> 72), None for any other word."""
+    return _WORDS.get(_nfc(word or "").lower())
+
+
 def source_values(texts):
     """The values the texts write as figures of their own (dates and codes left out),
     in both readings of a decimal mark, and as number words."""

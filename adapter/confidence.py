@@ -36,6 +36,7 @@ import os
 import re
 import time
 
+import aggregate
 import arith_check
 import date_check
 
@@ -116,19 +117,54 @@ _WORD_RE = re.compile(r"[^\W\d_]{4,}", re.UNICODE)
 # A field the task template filled with '?' (CONTEXT does not say): "Date: ?",
 # "| ? |", "Owner | ?".
 _UNFILLED_RE = re.compile(r"(?m)(?:[:|]|^)[ \t*_]*\?[ \t*_]*(?:\[#\d+\][ \t]*)*(?=[|;,]|$)")
+# AK12 (test 21): the identifier of a legal act, an article or a standard names a text, it
+# is no quantity: "(EU) 2022/2555", "2022/2555 irányelv", "2023. évi XXIII. törvény",
+# "21. cikk", "(2) bekezdés", "d) pont", "Article 23(4)", "§ 12", "ISO/IEC 27001:2022",
+# "A.8.13".
+_LEGAL_ACT = r"(?:EU|EK|EGK|EC|EEC|EUR?ATOM)"
+_LEGAL_RE = re.compile(
+    r"\(%(a)s\)\s*(?:No\.?\s*|Nr\.?\s*|sz\.\s*)?\d{2,4}/\d{1,4}(?:/%(a)s)?"
+    r"|\b%(a)s\s+(?:No\.?\s*|Nr\.?\s*)?(?:19|20)\d{2}/\d{1,4}\b"
+    r"|\b\d{2,4}/\d{1,4}/%(a)s\b"
+    r"|\b(?:19|20)\d{2}/\d{1,4}(?=\s*(?:-?\w{0,4}\s+)?(?:ir[aá]nyelv|rendelet|directive|regulation"
+    r"|richtlinie|verordnung|direktiv|forordning)\w*)"
+    r"|\b(?:19|20)\d{2}\.\s*[eé]vi\s+[IVXLCDM]+\.?(?=\s*(?:t[oö]rv[eé]ny|tv\.))"
+    r"|\b\d{1,4}/(?:19|20)\d{2}\.?\s*\([IVXLC]+\.\s*\d{1,2}\.\)"
+    r"|\b\d{1,3}\.\s*(?:cikk|[§]|bekezd[eé]s|pont|alpont|szakasz|fejezet|mell[eé]klet)\w*"
+    r"|\(\d{1,3}\)\s*(?:bekezd[eé]s|pont|alpont)\w*"
+    r"|\b(?:Article|Articles|Art\.|Artikel|artikel|Section|Sec\.|Annex|Anhang|bilag)"
+    r"\s*\d{1,3}(?:\s*\(\d{1,3}\))*(?:\s*\([a-z]\))?"
+    r"|[§]{1,2}\s*\d{1,3}(?:\s*\(\d{1,3}\))*"
+    r"|\bISO(?:/IEC)?\s*\d{4,5}(?:-\d{1,2})?(?::(?:19|20)\d{2})?"
+    r"|\bA\.\d{1,2}(?:\.\d{1,2})+" % {"a": _LEGAL_ACT})
+# "24/72 órás": two figures; a longer group ("2022/2555", "12/2026") stays one run.
+_SHORT_PAIR_RE = re.compile(r"\d{1,3}/\d{1,3}")
 
 
 def _numbers(text):
     """Digit-groups normalized to bare digit strings ('4,2' -> '42')."""
     out = set()
-    for m in _NUM_RE.finditer(text or ""):
-        for piece in _NUM_SPLIT_RE.split(m.group(0)):
-            fields = [piece] if "," not in piece or _ONE_FIGURE_RE.fullmatch(piece.strip()) \
-                else piece.split(",")
-            for part in fields:
-                digits = re.sub(r"\D", "", part)
-                if digits:
-                    out.add(digits)
+    text = text or ""
+    for m in _NUM_RE.finditer(text):
+        run = m.group(0)
+        if m.start() and text[m.start() - 1].isalpha():
+            # AK12: "NIS2 23. cikk": the digits of a code ("NIS2", "Q3") end at the first
+            # space, else "2 23" read as 223
+            runs = re.split(r"[\s\u00a0\u202f]", run, maxsplit=1)
+        else:
+            runs = [run]
+        for part_run in runs:
+            for piece in _NUM_SPLIT_RE.split(part_run):
+                if _SHORT_PAIR_RE.fullmatch(piece.strip()):
+                    fields = piece.split("/")
+                elif "," not in piece or _ONE_FIGURE_RE.fullmatch(piece.strip()):
+                    fields = [piece]
+                else:
+                    fields = piece.split(",")
+                for part in fields:
+                    digits = re.sub(r"\D", "", part)
+                    if digits:
+                        out.add(digits)
     return out
 
 
@@ -151,7 +187,7 @@ _MONTH_NAMES = {
 }
 _MONTH_OF = {name: month for month, names in _MONTH_NAMES.items() for name in names}
 _MONTH_RE = "|".join(sorted(map(re.escape, _MONTH_OF), key=len, reverse=True))
-_WRITTEN_DAY = re.compile(r"(?<![^\W\d_])(?:(?P<m1>%s)\.?\s*(?P<d1>\d{1,2})(?!\d)"
+_WRITTEN_DAY = re.compile(r"(?<!\w)(?:(?P<m1>%s)\.?\s*(?P<d1>\d{1,2})(?!\d)"
                           r"|(?P<d2>\d{1,2})\.?\s*(?P<m2>%s))(?![^\W\d_])"
                           % (_MONTH_RE, _MONTH_RE), re.IGNORECASE)
 
@@ -177,6 +213,25 @@ def _iso_written(digits, written, have):
     if not ("1900" < year < "2100") or (month, day) not in written:
         return False
     return any(h == year or (len(h) == 8 and h.startswith(year)) for h in have)
+
+
+# AK12 (test 21): a number of hours or days a source writes in words, right before its unit
+# ("huszonnégy órán belül", "seventy-two hours", "dreißig Tage").
+_WORDED_COUNT = re.compile(
+    r"([^\W\d_]+(?:-[^\W\d_]+)?)[ \t\u00a0]+(?:napt[aá]ri[ \t]+|calendar[ \t]+|kalender)?"
+    r"(?=(?:[oó]r[aá]|hours?|stunden?|timer|nap|days?|tage?|dage?|dag)(?:[^\W\d_]{0,6})"
+    r"(?![^\W\d_]))", re.IGNORECASE)
+
+
+def _worded_counts(texts):
+    """{value} of the hour and day counts the texts write as number words."""
+    out = set()
+    for text in texts:
+        for m in _WORDED_COUNT.finditer(text or ""):
+            value = arith_check.word_value(m.group(1))
+            if value is not None:
+                out.add(value)
+    return out
 
 
 # Vector-similarity bands, expressed in cosine SIMILARITY (our contexts carry
@@ -298,6 +353,7 @@ def _grounding(answer, contexts, question, history=None):
     cleaned = _HEADING_NUM_RE.sub(" ", cleaned)
     cleaned = _ENUM_RE.sub(" ", cleaned)
     cleaned = _SLIDE_RE.sub(" ", cleaned)
+    cleaned = _LEGAL_RE.sub(" ", cleaned)
     # The full review's per-file answers are model text: only their quotes (`evidence`)
     # hold figures for the arithmetic checks.
     evidence = [question or ""] + _history_texts(history) + [
@@ -351,8 +407,14 @@ def _grounding(answer, contexts, question, history=None):
         bad.remove(digits)
         unchecked.append(digits)
     written = need | arithmetic.numbers
+    worded = _worded_counts(sources)
     for value, start, _ in date_check.unsupported(cleaned, evidence):
         digits = str(value)
+        if value in worded:
+            # AK12: "24 órán belül" where the source writes "huszonnégy órán belül"
+            if digits in bad:
+                bad.remove(digits)
+            continue
         if digits in arithmetic.constants or (
                 digits in arithmetic.proven
                 and any(s <= start < e for s, e in arithmetic.spans)):
@@ -615,9 +677,110 @@ def withheld(lang, answer, contexts, ungrounded=(), button=None):
     return text
 
 
+# AK12 (test 21): a text question ("Mit kell tudni a NIS2-ről?") whose answer holds a figure
+# the passages do not back loses that sentence, not the whole answer. A question about an
+# amount, a price, a count or a calculation, a figure beside a currency, and a wrong
+# calculation still withhold it all (withheld()).
+_CALC_QUESTION = re.compile(
+    r"(?<![^\W\d_])\d|\b(?:"
+    r"h[aá]ny\w*|mennyi\w*|how\s+(?:many|much|long)|hvor\s+(?:mange|meget|l[aæ]nge)"
+    r"|wie\s+(?:viele?|lange)|"
+    r"ár[^\W\d_]{0,4}|díj\w*|k[oö]lts[eé]g\w*|sz[aá]mol\w*|sz[aá]m[ií]t\w*|kalkul\w*"
+    r"|[oö]sszeg\w*|bev[eé]tel\w*|kiad[aá]s\w*|fizet\w*|t[eé]tel\w*|sz[aá]ml[aá]\w*"
+    r"|prices?|pricing|priced|cost\w*|fees?|charges?|calculat\w*|comput\w*|amounts?|totals?|sum"
+    r"|revenue\w*|invoices?|budget\w*|pay\w*"
+    r"|preis\w*|kost\w*|geb[uü]hr\w*|berechn\w*|betrag\w*|rechnung\w*|umsatz\w*"
+    r"|pris\w*|omkostning\w*|gebyr\w*|beregn\w*|bel[oø]b\w*|faktura\w*|oms[aæ]tning\w*"
+    r")\b", re.IGNORECASE)
+_MONEY = re.compile(r"[$€£¥]|\b(?:ft|huf|eur|euros?|eur[oó](?:s|t|ban|[eé]rt|ra|r[oó]l|val|n[aá]l"
+                    r"|b[oó]l|nak|hoz|k)?|usd|dollar\w*|doll[aá]r\w*|forint\w*|kr|dkk|sek|nok"
+                    r"|chf|gbp|pounds?)\b", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"(?<=[.!?])[ \t]+(?=[\"„“*(\[]?[A-ZÁÉÍÓÖŐÚÜŰÄÆØÅ])")
+_STRUCTURE_LINE = re.compile(r"^[ \t]*(?:\||#{1,6}[ \t])")
+# The pruned answer keeps at least this share of the answer's text, else it is withheld.
+PRUNE_MIN_KEPT = 0.5
+
+
+def _unit_figures(unit):
+    """The figures of one sentence or line, in the forms the number check reports."""
+    cleaned = _LEGAL_RE.sub(" ", _SLIDE_RE.sub(" ", _ENUM_RE.sub(" ", _HEADING_NUM_RE.sub(
+        " ", _CIT_RE.sub(" ", unit)))))
+    out = _numbers(cleaned)
+    out |= {str(value) for value, _, _ in date_check.hour_counts(cleaned)}
+    out |= {str(value) for value, _, _ in date_check.day_counts(cleaned)}
+    out |= {re.sub(r"\D", "", figure) for figure, _, _ in arith_check.malformed(cleaned)}
+    return out
+
+
+def prune(answer, contexts, question=None, history=None):
+    """AK12: (answer, removed): the answer without the sentences (table rows, headings,
+    whole lines) holding a figure the sources do not back, for a text question; None
+    when the answer must be withheld whole (see _CALC_QUESTION above), when a figure
+    cannot be tied to a sentence, or when too little would be left."""
+    if (not (answer or "").strip() or _CALC_QUESTION.search(question or "")
+            or aggregate.asks_for_count(question)):
+        return None
+    _, bad, _, _ = _grounding(answer, contexts, question, history=history)
+    if not bad:
+        return None
+    cleaned = _LEGAL_RE.sub(" ", _CIT_RE.sub(" ", answer))
+    evidence = [question or ""] + _history_texts(history) + [
+        c["evidence"] if "evidence" in c else (c.get("text") or "") for c in (contexts or [])]
+    arithmetic = arith_check.check(cleaned, evidence)
+    if arithmetic.wrong or arithmetic.bad:
+        return None
+    bad = set(bad)
+    located = set()
+    removed = 0
+    lines = []
+    for line in answer.split("\n"):
+        units = [line] if _STRUCTURE_LINE.match(line) else _SENTENCE_END.split(line)
+        kept = []
+        for unit in units:
+            hit = _unit_figures(unit) & bad
+            if not hit:
+                kept.append(unit)
+                continue
+            if _MONEY.search(_CIT_RE.sub(" ", unit)):
+                return None
+            located |= hit
+            removed += 1
+        if kept:
+            lines.append(line if len(kept) == len(units) else " ".join(kept))
+    if located != bad or not removed:
+        return None
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if len(text) < PRUNE_MIN_KEPT * len(answer.strip()):
+        return None
+    check = score(contexts, text, question=question, history=history)
+    adherence = check["components"].get("context_adherence") or {}
+    if check["suppress"] or adherence.get("ungrounded"):
+        return None
+    return text, removed
+
+
+_PRUNED_NOTE = {
+    "hu": "A válaszból kimaradt %d mondat: a benne szereplő számot a box nem találta a "
+          "talált forrásrészletekben.",
+    "en": "Sentences left out of this answer: %d. The box did not find their figures in the "
+          "retrieved passages.",
+    "da": "Sætninger udeladt af svaret: %d. Boksen fandt ikke deres tal i de fundne uddrag.",
+    "de": "Aus der Antwort weggelassene Sätze: %d. Die Box hat ihre Zahlen in den gefundenen "
+          "Textstellen nicht gefunden.",
+}
+
+
+def pruned_note(lang, removed):
+    """AK12: the line under an answer that lost sentences with unbacked figures."""
+    return _PRUNED_NOTE[_lang_key(lang)] % removed
+
+
 def audit_id(user, drive, query, answer, now=None):
     """Deterministic local audit hash for the footer (no I/O, replayable
-    within the same minute; `now` injectable for tests)."""
+    within the same minute; `now` injectable for tests). By design: the same user, scope,
+    question and answer in the same minute give the same id (AK25: two runs of one
+    question that came out alike share it; a run a minute later, or one that answers
+    differently, has its own), so the id can be recomputed from the record."""
     now = now if now is not None else time.time()
     basis = "\x00".join([user or "", drive or "", query or "", answer or "",
                          str(int(now // 60))])

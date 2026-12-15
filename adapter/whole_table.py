@@ -15,9 +15,19 @@ holds only in part, or a bigger one, keeps its passages. Stdlib only.
 """
 import re
 
+import register_tally
+
 TABLE_EXTENSIONS = (".xlsx", ".xlsm", ".xls", ".csv", ".tsv")
 DEFAULT_LIMIT = 8000
 MAX_FILES = 4
+# AK15 (test 21): "Why are customers returning our products?" read 6 rows of a return
+# log of a hundred: a log over DEFAULT_LIMIT kept its passages, and the answer gave the
+# wrong reasons. The table the question is about (FOCUS_SHARE of the passages or more
+# come from it) is given whole up to FOCUS_LIMIT characters, with the box's own count
+# of its rows and, per category column, of its rows and amounts by value
+# (register_tally's breakdowns), the values and the currency as the file writes them.
+FOCUS_LIMIT = 40000
+FOCUS_SHARE = 0.5
 _HEAD = re.compile(r"^(?:Sheet: |Columns: |\[.*\]$)")
 _NOT_INDEXED = re.compile(r"^\[\d+ (?:more )?rows? not indexed")
 
@@ -63,11 +73,57 @@ def merge(contexts):
     return "\n\n".join("\n".join(list(key[1]) + parts[key]) for key in order)
 
 
-def whole(contexts, read, limit=DEFAULT_LIMIT):
+def tally_lines(chunks):
+    """The box's count lines of a table read whole (AK15): its rows, and per category
+    column (register_tally._breakdowns) the rows and the sum of its first amount column
+    by value; [] when it is no table register_tally reads."""
+    out = []
+    for sheet in register_tally.read_rows(chunks):
+        if not sheet.rows or sheet.not_indexed:
+            continue
+        label = (" (%s)" % sheet.name) if sheet.name else ""
+        amounts = register_tally._amount_columns(sheet, set())
+        amount = amounts[0] if amounts else None
+        total = ""
+        if amount is not None:
+            values = [register_tally.parse_amount(row.get(amount)) for row in sheet.rows]
+            total = ", %s total %s" % (amount, register_tally.format_amount(
+                sum(v for v in values if v is not None)))
+        out.append("[Box count%s: %d rows, every row of the table%s]"
+                   % (label, len(sheet.rows), total))
+        for breakdown in register_tally._breakdowns(sheet, sheet.rows, amount, set(amounts),
+                                                    []):
+            parts = []
+            for group in breakdown["groups"]:
+                part = "%s: %d rows" % (group["value"], group["count"])
+                if amount is not None:
+                    part += ", %s %s" % (amount, register_tally.format_amount(group["sum"]))
+                parts.append(part)
+            out.append("[Box count by %s: %s]" % (breakdown["column"], "; ".join(parts)))
+    return out
+
+
+def focus_of(contexts):
+    """The table file FOCUS_SHARE of the passages or more come from, or None."""
+    counted = [c for c in contexts or () if not c.get("origin")]
+    count = {}
+    for context in counted:
+        path = context.get("source_path") or ""
+        if path and _extension(path) in TABLE_EXTENSIONS:
+            count[path] = count.get(path, 0) + 1
+    if not count:
+        return None
+    path = max(count, key=lambda p: (count[p], p))
+    return path if count[path] >= FOCUS_SHARE * len(counted) else None
+
+
+def whole(contexts, read, limit=DEFAULT_LIMIT, focus_limit=FOCUS_LIMIT):
     """(contexts, [paths given whole]). `read(path)` returns (the file's chunks in reading
-    order, its document record) or ([], None)."""
+    order, its document record) or ([], None). The table the passages are about
+    (focus_of) is given up to `focus_limit` characters, with tally_lines()."""
     if not limit or not contexts:
         return contexts, []
+    focus = focus_of(contexts) if focus_limit else None
     paths = []
     for context in contexts:
         path = context.get("source_path") or ""
@@ -80,8 +136,10 @@ def whole(contexts, read, limit=DEFAULT_LIMIT):
         if not chunks or document is None or (document or {}).get("truncated"):
             continue
         text = merge(chunks)
-        if text is None or len(text) > limit:
+        if text is None or len(text) > (max(limit, focus_limit) if path == focus else limit):
             continue
+        if path == focus:
+            text = "\n".join([text] + tally_lines(chunks))
         replaced[path] = text
     if not replaced:
         return contexts, []

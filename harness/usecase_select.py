@@ -262,9 +262,13 @@ class ContentSearch:
                 self.failed[path] = str(error)
 
     def __call__(self, query: str) -> list:
+        return [c["source_path"] for c in self.contexts(query)]
+
+    def contexts(self, query: str) -> list:
+        """The content search's passages (with their vector scores), best first."""
         contexts, _ = self.store.search_context(CORPUS, query, top_k=TOP_K,
                                                 max_context_tokens=16000)
-        return [c["source_path"] for c in contexts if c.get("source_path")]
+        return [c for c in contexts if c.get("source_path")]
 
     def headers(self) -> dict:
         """{path: header lines} of the tables, as /rag/table_headers answers."""
@@ -301,9 +305,33 @@ def propose(suggest, query, paths, search, mirror, headers=None):
     if (hasattr(search, "match") and hasattr(suggest, "identified")
             and "identified" in inspect.signature(suggest.propose).parameters):
         extra["identified"] = suggest.identified(query, search.match)
-    return suggest.propose(query, [DRIVE], paths, search(query), [], max_files=MAX_FILES,
+    if hasattr(search, "contexts"):
+        contexts = search.contexts(query)
+        content = [c["source_path"] for c in contexts]
+        # AK13: the passages' scores and languages, as the adapter gives them (an older
+        # proposal does not take them).
+        if "content_scores" in inspect.signature(suggest.propose).parameters:
+            import chat_focus
+            extra["content_scores"] = chat_focus.scores_of(contexts)
+            extra["content_foreign"] = chat_focus.foreign(query, contexts,
+                                                          _adapter_llm().detect_lang)
+    else:
+        content = search(query)
+    return suggest.propose(query, [DRIVE], paths, content, [], max_files=MAX_FILES,
                            within=named_files.folders(query, [DRIVE], paths),
                            max_total=MAX_FILES * MAX_BATCHES, **extra)
+
+
+def _adapter_llm():
+    """The adapter's llm module (the RAG service has an llm module of its own)."""
+    module = sys.modules.get("adapter_llm")
+    if module is None:
+        spec = importlib.util.spec_from_file_location("adapter_llm",
+                                                      os.path.join(ADAPTER, "llm.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules["adapter_llm"] = module
+    return module
 
 
 def score_case(case_id, prompt, expected, proposal) -> dict:

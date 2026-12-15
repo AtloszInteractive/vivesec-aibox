@@ -14,6 +14,7 @@ import record_twice
 import register_claims
 import register_claims_test as rct
 import self_correction
+import total_check
 import spelling
 
 CTX = [{"file": "a.txt", "text": "x", "chunk_id": "1", "source_path": "/d/a.txt"}]
@@ -263,6 +264,28 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertEqual(llm.arith_fixed_note([("44 340", "49 500")], "German"),
                          "Die Box hat die Berechnung der Antwort korrigiert (49 500 statt "
                          "44 340); prüfen Sie die Schritte anhand der Quellen.")
+
+    def test_a_total_against_its_listed_items_is_asked_again_then_set(self):
+        # 53/2 (AK10, Matrix hybrid): four orders of 14 001 USD, "Total: USD 13,999"
+        ctx = [dict(CTX[0], text="PO-1001;2472\nPO-1002;4917\nPO-1003;1556\nPO-1004;5056")]
+        items = ("- PO-1001: USD 2,472 [#1]\n- PO-1002: USD 4,917 [#1]\n"
+                 "- PO-1003: USD 1,556 [#1]\n- PO-1004: USD 5,056 [#1]\n\n")
+        wrong, right = items + "Total net amount: USD 13,999", items + "Total net amount: USD 14,001"
+        answer, backend, calls = self.generate([wrong, right], lang="English", contexts=ctx,
+                                               question="Total of the Acme orders?",
+                                               profile="hybrid")
+        self.assertEqual((answer, len(calls)), (right, 2))
+        self.assertIn("13,999 (the items add up to 14,001)", calls[1])
+        self.assertIn(total_check.LABEL, backend)
+        answer, backend, calls = self.generate([wrong, wrong], lang="English", contexts=ctx,
+                                               question="Total of the Acme orders?",
+                                               profile="hybrid")
+        self.assertIn("Total net amount: USD 14,001\n", answer)
+        self.assertIn("The box corrected the answer's calculation (14,001 instead of 13,999)",
+                      answer)
+        self.assertIn(llm.TOTAL_FIXED_LABEL, backend)
+        _, _, calls = self.generate([right], lang="English", contexts=ctx, profile="hybrid")
+        self.assertEqual(1, len(calls))
 
     def test_a_wrong_calculation_only_the_second_call_wrote_gets_its_result(self):
         # 34/4 real run (UC07 Q2, B4): asked again for its "Várjunk", the second answer

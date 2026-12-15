@@ -410,7 +410,7 @@ class DuplicatesTest(unittest.TestCase):
         summary, _, listed, alike = doc_amounts.tables(found["rows"], "en")
         self.assertEqual([(row[1], row[2]) for row in listed["rows"]],
                          [("a/antracit.pdf", None),
-                          ("a/antracit_0510.pdf", "same net and gross")])
+                          ("a/antracit_0510.pdf", "same net and gross, same wording")])
         self.assertEqual([(row[1], row[2]) for row in alike["rows"]],
                          [("a/antracit.pdf", None),
                           ("a/voros.pdf", "same amounts, other content")])

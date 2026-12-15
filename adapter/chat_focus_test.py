@@ -372,6 +372,70 @@ class CoherenceTest(unittest.TestCase):
         self.assertEqual(info.get("strays"), 1)
 
 
+class LanguageCopyTest(unittest.TestCase):
+    """AK13 (test 21): a German question about contract versions on a drive holding the
+    case in German (EUR) and a Hungarian copy of it (Ft)."""
+
+    DE = D + "/08_Vertragsversionen"
+    HU = D + "/UC04_Szerzodesverziok"
+    Q = "Was hat sich in der neuen Version des Rahmenvertrags geändert?"
+
+    @staticmethod
+    def lang_of(text):
+        return {"de": "German", "hu": "Hungarian", "en": "English"}.get((text or "")[:2], "")
+
+    def files(self):
+        return [self.DE + "/Rahmenvertrag_v1.docx", self.DE + "/Rahmenvertrag_v2.docx",
+                self.HU + "/Keretszerzodes_v1.docx", self.HU + "/Keretszerzodes_v2.docx"]
+
+    def ranked(self, hu_score):
+        return [ctx(self.HU + "/Keretszerzodes_v2.docx", hu_score, "hu 4.3 15 000 000 Ft"),
+                ctx(self.DE + "/Rahmenvertrag_v2.docx", 0.53, "de 4.3 50.000 EUR"),
+                ctx(self.DE + "/Rahmenvertrag_v1.docx", 0.52, "de 4.3 40.000 EUR"),
+                ctx(self.HU + "/Keretszerzodes_v1.docx", hu_score - 0.02, "hu 4.3 12 000 000 Ft")]
+
+    def test_the_copy_in_the_answer_s_language_is_kept_alone(self):
+        info = {}
+        contexts = cf.coherent(self.ranked(0.55), 4, 4000, cf.grouping(self.files(), [D]),
+                               self.Q, info, "German", self.lang_of)
+        self.assertEqual([c["source_path"] for c in contexts],
+                         [self.DE + "/Rahmenvertrag_v2.docx", self.DE + "/Rahmenvertrag_v1.docx"])
+        self.assertEqual(info, {"other_language": 2})
+        # without the answer's language, both stay
+        contexts = cf.coherent(self.ranked(0.55), 4, 4000, cf.grouping(self.files(), [D]),
+                               self.Q, {})
+        self.assertEqual(len(contexts), 4)
+
+    def test_a_clearly_nearer_matter_in_another_language_stays(self):
+        info = {}
+        contexts = cf.coherent(self.ranked(0.70), 4, 4000, cf.grouping(self.files(), [D]),
+                               self.Q, info, "German", self.lang_of)
+        self.assertEqual(len(contexts), 4)
+        self.assertEqual(info, {})
+
+    def test_a_passage_s_language_is_its_folder_s(self):
+        # a policy of terms alone reads as Hungarian; its folder is German
+        found = [ctx(self.DE + "/Rahmenvertrag_v1.docx", text="de Vertrag"),
+                 ctx(self.DE + "/Rahmenvertrag_v2.docx", text="de Vertrag"),
+                 ctx(self.DE + "/Einkaufsrichtlinie.docx", text="hu höchstens 45 Tage"),
+                 ctx(self.HU + "/Keretszerzodes_v1.docx", text="hu szerződés")]
+        self.assertEqual(cf.foreign("de Was hat sich geändert?", found, self.lang_of),
+                         [False, False, False, True])
+        self.assertIsNone(cf.foreign("?? x", found, self.lang_of))
+
+    def test_a_translation_s_terms_no_passage_writes_say_nothing(self):
+        # the English translation of the German question: the German contracts write none
+        # of its words, nor does the leaflet the wide search ranked first
+        found = [ctx(self.DE + "/Rahmenvertrag_v2.docx", text="Rahmenvertrag Zahlungsziel")]
+        pool = [ctx(D + "/O8_Leaflets/leaflet_01.docx", 0.6, "Read all of this leaflet")]
+        text = "Which points of the contract were changed in the new version?"
+        self.assertFalse(cf.weak(text, found, pool, [self.DE + "/Rahmenvertrag_v2.docx"]))
+        pool[0]["text"] = "The contract points were changed"
+        self.assertTrue(cf.weak(text, found, pool, [self.DE + "/Rahmenvertrag_v2.docx"]))
+        # one word in two forms counts once
+        self.assertEqual(cf.question_terms("changed changes")[0], ["changed"])
+
+
 class RetargetTest(unittest.TestCase):
     """AJ16: the first search's passages decide whether the question is searched again
     with its translation (the service's retarget); every later search uses it."""

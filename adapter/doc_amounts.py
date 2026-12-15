@@ -1212,8 +1212,10 @@ LABELS = {
     SAME_CUSTOMER: ("same customer, date and amount", "azonos ügyfél, dátum és összeg",
                     "samme kunde, dato og beløb", "gleicher Kunde, Datum und Betrag"),
     SAME_CONTENT: ("same text", "azonos szöveg", "samme tekst", "gleicher Text"),
-    SAME_AMOUNTS: ("same net and gross", "azonos nettó és bruttó összeg",
-                   "samme netto- og bruttobeløb", "gleicher Netto- und Bruttobetrag"),
+    # Reached only when the words of the two documents agree too (_match()).
+    SAME_AMOUNTS: ("same net and gross, same wording", "azonos nettó és bruttó összeg, azonos tartalom",
+                   "samme netto- og bruttobeløb, samme indhold",
+                   "gleicher Netto- und Bruttobetrag, gleicher Inhalt"),
     "similar_list": ("Similar documents (not duplicates, counted)",
                      "Hasonló dokumentumok (nem ismétlődések, beszámítva)",
                      "Lignende dokumenter (ikke dubletter, medregnet)",

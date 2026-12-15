@@ -1230,6 +1230,12 @@ const M: Record<string, Tri> = {
     "Forbindelsen til ViVeSecBox blev afbrudt – genindlæs fanen.",
     "Die Verbindung zur ViVeSecBox wurde unterbrochen – laden Sie den Tab neu.",
   ],
+  "The AI Box did not answer this request through the ViVeSecBox; the connection itself works. Try again. If it happens again, the AI Box's log has the details.":
+    [
+      "Az AI Box erre a kérésre nem válaszolt a ViVeSecBoxon keresztül; maga a kapcsolat működik. Próbálja újra. Ha ismét előfordul, a részletek az AI Box naplójában vannak.",
+      "AI Box svarede ikke på denne forespørgsel via ViVeSecBox; selve forbindelsen virker. Prøv igen. Sker det igen, står detaljerne i AI Box' log.",
+      "Die AI Box hat diese Anfrage über die ViVeSecBox nicht beantwortet; die Verbindung selbst funktioniert. Versuchen Sie es erneut. Tritt es wieder auf, stehen die Details im Protokoll der AI Box.",
+    ],
   "Connection lost": [
     "Megszakadt a kapcsolat",
     "Forbindelsen er afbrudt",
@@ -1778,6 +1784,12 @@ const M: Record<string, Tri> = {
     "Vælg mindst én post-id-kolonne.",
     "Wählen Sie mindestens eine Datensatz-ID-Spalte.",
   ],
+  "No column identifies the rows on its own, so no record id was suggested. Choose the column (or up to 5 together) whose values are different in every row. A file without one cannot be saved: add an id column to the export. Row numbers are not used, they change when rows are reordered or removed.":
+    [
+      "Egyetlen oszlop sem azonosítja önmagában a sorokat, ezért nem javasoltunk rekordazonosítót. Válassza azt az oszlopot (vagy együtt legfeljebb 5-öt), amelynek értékei minden sorban különbözők. Ilyen nélküli fájl nem menthető: adjon azonosító oszlopot az exporthoz. Sorszámot nem használunk, mert sorok átrendezésekor vagy törlésekor megváltozik.",
+      "Ingen kolonne identificerer rækkerne alene, så der er ikke foreslået noget post-id. Vælg den kolonne (eller op til 5 sammen), hvis værdier er forskellige i hver række. En fil uden en sådan kan ikke gemmes: tilføj en id-kolonne til eksporten. Rækkenumre bruges ikke, fordi de ændres, når rækker omordnes eller fjernes.",
+      "Keine Spalte identifiziert die Zeilen allein, daher wurde keine Datensatz-ID vorgeschlagen. Wählen Sie die Spalte (oder bis zu 5 zusammen), deren Werte in jeder Zeile verschieden sind. Eine Datei ohne solche kann nicht gespeichert werden: Fügen Sie dem Export eine ID-Spalte hinzu. Zeilennummern werden nicht verwendet, da sie sich beim Umsortieren oder Entfernen von Zeilen ändern.",
+    ],
   "The source was not saved.": [
     "A forrás nem lett mentve.",
     "Kilden blev ikke gemt.",
@@ -7065,6 +7077,16 @@ const M: Record<string, Tri> = {
     "Skøn efter andet trin",
     "Schätzung nach dem zweiten Schritt",
   ],
+  "Checking the result: no time estimate": [
+    "Az eredmény ellenőrzése: nincs időbecslés",
+    "Resultatet kontrolleres: intet tidsskøn",
+    "Das Ergebnis wird geprüft: keine Zeitschätzung",
+  ],
+  "Taking longer than usual: no time estimate": [
+    "A szokásosnál tovább tart: nincs időbecslés",
+    "Tager længere tid end normalt: intet tidsskøn",
+    "Dauert länger als üblich: keine Zeitschätzung",
+  ],
   "Estimate after the first finished tasks": [
     "Becslés az első befejezett feladatok után",
     "Skøn efter de første afsluttede opgaver",
@@ -9421,6 +9443,83 @@ const M: Record<string, Tri> = {
     "Nach Aktenzeichen filtern",
   ],
   "All case numbers": ["Minden ügyszám", "Alle sagsnumre", "Alle Aktenzeichen"],
+  // AK23: event log, details and the last English aria-labels/titles.
+  "User added to the app": [
+    "Felhasználó hozzáadva az alkalmazáshoz",
+    "Bruger tilføjet til appen",
+    "Benutzer zur App hinzugefügt",
+  ],
+  "User removed from the app": [
+    "Felhasználó eltávolítva az alkalmazásból",
+    "Bruger fjernet fra appen",
+    "Benutzer aus der App entfernt",
+  ],
+  "ViVeSecBox user linked": [
+    "ViVeSecBox-felhasználó összekapcsolva",
+    "ViVeSecBox-bruger forbundet",
+    "ViVeSecBox-Benutzer verknüpft",
+  ],
+  "ViVeSecBox user unlinked": [
+    "ViVeSecBox-felhasználó leválasztva",
+    "ViVeSecBox-bruger afkoblet",
+    "ViVeSecBox-Benutzer getrennt",
+  ],
+  "Link code created": ["Összekapcsolási kód létrehozva", "Koblingskode oprettet", "Verknüpfungscode erstellt"],
+  "Too many link attempts": [
+    "Túl sok összekapcsolási kísérlet",
+    "For mange koblingsforsøg",
+    "Zu viele Verknüpfungsversuche",
+  ],
+  "Link code wrong or expired": [
+    "Az összekapcsolási kód hibás vagy lejárt",
+    "Koblingskoden er forkert eller udløbet",
+    "Verknüpfungscode falsch oder abgelaufen",
+  ],
+  Administrator: ["Adminisztrátor", "Administrator", "Administrator"],
+  Analyst: ["Elemző", "Analytiker", "Analyst"],
+  Leader: ["Vezető", "Leder", "Leiter"],
+  Drives: ["Meghajtók", "Drev", "Laufwerke"],
+  Status: ["Állapot", "Status", "Status"],
+  "Unknown user": ["Ismeretlen felhasználó", "Ukendt bruger", "Unbekannter Benutzer"],
+  "Directory sign-in is off": [
+    "A címtáras bejelentkezés ki van kapcsolva",
+    "Katalogindlogning er slået fra",
+    "Die Verzeichnisanmeldung ist ausgeschaltet",
+  ],
+  "Directory name already taken": [
+    "A címtári név már foglalt",
+    "Katalognavnet er allerede i brug",
+    "Der Verzeichnisname ist bereits vergeben",
+  ],
+  "Authenticator code": ["Hitelesítőkód", "Godkendelseskode", "Authentifizierungscode"],
+  "Authenticator enrolment": [
+    "Hitelesítő alkalmazás regisztrálása",
+    "Registrering af godkendelsesapp",
+    "Registrierung der Authenticator-App",
+  ],
+  "ViVeSecBox user": ["ViVeSecBox-felhasználó", "ViVeSecBox-bruger", "ViVeSecBox-Benutzer"],
+  "Changed fields": ["Módosított mezők", "Ændrede felter", "Geänderte Felder"],
+  "Sessions ended": ["Megszüntetett munkamenetek", "Afsluttede sessioner", "Beendete Sitzungen"],
+  Session: ["Munkamenet", "Session", "Sitzung"],
+  "Automatic user limit reached": [
+    "Az automatikus felhasználók korlátja elérve",
+    "Grænsen for automatiske brugere er nået",
+    "Limit für automatische Benutzer erreicht",
+  ],
+  "ViVeSecBox owner": ["ViVeSecBox tulajdonosa", "ViVeSecBox-ejer", "ViVeSecBox-Eigentümer"],
+  "Wrong or expired code": ["Hibás vagy lejárt kód", "Forkert eller udløbet kode", "Falscher oder abgelaufener Code"],
+  "AI agents": ["MI-ügynökök", "AI-agenter", "KI-Agenten"],
+  "Close document viewer": ["Dokumentumnézet bezárása", "Luk dokumentvisning", "Dokumentansicht schließen"],
+  "Previous match": ["Előző találat", "Forrige match", "Vorheriger Treffer"],
+  "Next match": ["Következő találat", "Næste match", "Nächster Treffer"],
+  "Close viewer": ["Nézet bezárása", "Luk visning", "Ansicht schließen"],
+  Toggle: ["Be/ki", "Skift", "Umschalten"],
+  "Open source in Drive": [
+    "Forrás megnyitása a meghajtón",
+    "Åbn kilden i drevet",
+    "Quelle im Laufwerk öffnen",
+  ],
+  "File actions": ["Fájlműveletek", "Filhandlinger", "Dateiaktionen"],
   "VAT rates": ["ÁFA-kulcsok", "Momssatser", "Mehrwertsteuersätze"],
   "The VAT rate table was not saved: an entry is not valid.": [
     "Az ÁFA-kulcstábla nem lett mentve: egy bejegyzés érvénytelen.",

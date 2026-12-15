@@ -113,6 +113,18 @@ _RANGE = re.compile(_TIME + r"\s*(?:h|ora|uhr|-tol|tol)?\s*(?:-|to|bis|til)\s*" 
                     r"(?:\s*(?:h|ora|uhr|-ig|ig)\b)?")
 _FILLER = re.compile(r"\b(?:h|ora|uhr|kl|between|es|and|und|og|ig|tol)\b|[,;/&+\s]")
 _NUMBER = re.compile(r"^-?\d{1,3}(?:[ \u202f]\d{3})+(?:,\d+)?$|^-?\d+(?:[.,]\d+)?$")
+# 53/1 (AK3, AK4): a figure is written with its currency or unit before or after it
+# ("USD 19", "$19", "18.000,- Ft", "+0,04 mm", "±0,05 mm", "+23 V"); the code reads the
+# figure, so a comparison or a tolerance in SQL meets a number, not a text
+_CURRENCY = r"ft|huf|forint|eur|euro|€|usd|us\$|\$|dkk|kr|gbp|£|chf|sek|nok|pln|czk"
+_UNIT = (r"mm|cm|dm|km|m|m2|m3|fm|lin\.? ?m|kg|g|mg|t|l|ml|v|kv|mv|a|ma|w|kw|kwh|nm|n|"
+         r"bar|mbar|pa|kpa|mpa|°c|°f|c|k|%|% ?rh|rh|h|min|s|db|pcs|pc|stk|stuck|ora|nap|"
+         r"days?|1/min|rpm|lux|db\(a\)")
+_LEADING = re.compile(r"^(?:%s)\.?\s*" % _CURRENCY)
+_TRAILING = re.compile(r"\s*(?:[.,]-+)?\s*(?:(?:%s)\.?(?:\s*/\s*(?:%s))?|/?\s*(?:%s))\.?$" % (
+    _CURRENCY, _UNIT, _UNIT))
+_THOUSANDS_DOT = re.compile(r"^-?\d{1,3}(?:\.\d{3})+(?:,\d+)?$")
+_THOUSANDS_COMMA = re.compile(r"^-?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
 
 
 def _ranges(text):
@@ -133,10 +145,33 @@ def _ranges(text):
 
 
 def _number(text):
-    text = re.sub(r"\s*(?:ft|huf|eur|usd|dkk|kr|%|db|pcs|stk|stuck)\.?$", "", text)
-    if not _NUMBER.match(text):
+    money = False
+    lead = _LEADING.match(text)
+    if lead and lead.end() < len(text):
+        money, text = True, text[lead.end():]
+    tail = _TRAILING.search(text)
+    if tail and tail.start() > 0:
+        money = money or bool(re.search(_CURRENCY, tail.group(0)))
+        text = text[:tail.start()]
+        if not money:
+            tail = _TRAILING.search(text)
+            if tail and tail.start() > 0 and re.search(_CURRENCY, tail.group(0)):
+                money, text = True, text[:tail.start()]
+    text = text.strip()
+    plus_minus = text[:1] in ("+", "\u00b1")
+    if plus_minus:
+        text = text[1:].strip()
+    if re.match(r"^-?\d{1,3}[.,]\d{3}$", text) and money:
+        # "18.000 Ft", "USD 2,119": a sum of money writes no thousandths
+        text = re.sub(r"[.,]", "", text)
+    elif re.match(r"^-?\d+\.\d{3}$", text):
         return None
-    if re.match(r"^-?\d+\.\d{3}$", text):
+    elif _THOUSANDS_DOT.match(text) and text.count(".") > 1 or \
+            _THOUSANDS_DOT.match(text) and "," in text:
+        text = text.replace(".", "")
+    elif _THOUSANDS_COMMA.match(text) and (text.count(",") > 1 or "." in text):
+        text = text.replace(",", "")
+    if not _NUMBER.match(text):
         return None
     return float(text.replace(" ", "").replace("\u202f", "").replace(",", "."))
 

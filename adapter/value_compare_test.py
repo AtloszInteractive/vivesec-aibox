@@ -2,6 +2,7 @@ import json
 import unittest
 
 import office_agent
+import tablestore
 import task_report
 import value_compare
 from office_agent_test import ScriptedModel, plan, sql, step
@@ -147,9 +148,64 @@ class SqlFunctionsTest(unittest.TestCase):
                                           [0, "13:00-17:00"], [1, "2026-01-15"],
                                           [1, "kovacs"]])
 
+    def test_figures_with_their_currency_or_unit_are_numbers(self):
+        # 53/1 (AK3, AK4): a tolerance compared in SQL, a fee written "18.000 Ft"
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("t", ["dev", "tol", "fee", "price"],
+                   [["+0,04 mm", "±0,05 mm", "18.000 Ft", 18000],
+                    ["+23 V", "±5 V", "USD 71", "71"],
+                    ["-0,02 mm", "±0,01 mm", "$80", 74]])
+        result = store.query(
+            "SELECT abs(norm_value(dev)) > norm_value(tol), same_value(fee, price), "
+            "norm_value(dev) FROM t")
+        self.assertEqual(result["rows"], [[0, 1, 0.04], [1, 1, 23], [1, 0, -0.02]])
+        for value, figure in (("12 000 Ft/fm", 12000), ("USD 19/m2", 19), ("1.234.567", 1234567),
+                              ("18.000,- Ft", 18000), ("€ 12,50", 12.5)):
+            self.assertEqual(tablestore.norm_value(value), figure, value)
+        for value in ("1.234", "MM-103", "B-2611-131"):
+            self.assertIsInstance(tablestore.norm_value(value), str, value)
+
+    def test_a_cast_that_reads_another_figure_is_remembered(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("t", ["dev", "tol"], [["+0,04 mm", "±0,05 mm"], ["+23 V", "±5 V"]])
+        result = store.query(
+            "SELECT CAST(replace(replace(tol, '±', ''), ' mm', '') AS REAL) AS t, "
+            "cast(12 as integer) AS n, 'CAST(x AS REAL)' AS s FROM t")
+        self.assertEqual(result["rows"], [[0.0, 12, "CAST(x AS REAL)"], [5.0, 12,
+                                                                         "CAST(x AS REAL)"]])
+        self.assertEqual(result["unread_numbers"], ["0,05"])
+        result = store.query("SELECT CAST(norm_value(tol) AS REAL), CAST('45 m2' AS INTEGER) "
+                             "FROM t")
+        self.assertEqual(result["rows"], [[0.05, 45], [5.0, 45]])
+        self.assertNotIn("unread_numbers", result)
+
 
 class AgentTest(unittest.TestCase):
     """AJ8 (.64): every consulting hour marked different, the forms compared as text."""
+
+    def test_a_tolerance_cast_by_hand_is_asked_about_once(self):
+        # 53/1 (AK3): "±0,05 mm" cast to 0, every point out of tolerance
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("pontok", ["Eszköz", "Eltérés", "Tűrés"],
+                   [["ME-01", "+0,04 mm", "±0,05 mm"], ["ME-10", "+23 V", "±5 V"]],
+                   source={"file": "pontok.xlsx"})
+        cast = ("SELECT eszkoz AS \"Eszköz\" FROM pontok WHERE CAST(replace(replace(elteres, "
+                "'+', ''), ' mm', '') AS REAL) > CAST(replace(replace(tures, '±', ''), ' mm', "
+                "'') AS REAL)")
+        read = ("SELECT eszkoz AS \"Eszköz\" FROM pontok WHERE abs(norm_value(elteres)) > "
+                "norm_value(tures)")
+        model = ScriptedModel(
+            plan(step("out", "points out of tolerance", uses=["pontok"], output=True,
+                      title="Tűrésen kívül")), sql(cast), sql(read),
+            json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run("Melyik pont van tűrésen kívül?", store, "WORK PACK", (),
+                                  model=model, lang="Hungarian", methods=False, rules=False)
+        self.assertIn("'0,04', '0,05'", model.calls[2]["user"])
+        self.assertIn("norm_value(column)", model.calls[2]["user"])
+        self.assertEqual(result["tables"][0]["rows"], [["ME-10"]])
 
     def test_the_result_is_partial_after_the_reviewer(self):
         store = TableStore()

@@ -241,6 +241,7 @@ import confidence  # noqa: E402
 import cost_margin  # noqa: E402
 import unbilled_fees  # noqa: E402
 import answer_guard  # noqa: E402
+import prompt_echo  # noqa: E402
 import conversations  # noqa: E402
 import corpus  # noqa: E402
 import deck_outline  # noqa: E402
@@ -1504,7 +1505,19 @@ def _answer_summary(result):
             "graph_calls": [c.get("tool") for c in (result.get("graph") or {}).get("calls") or []],
             "full_reading": bool(result.get("deep")), "clarify": bool(result.get("clarify")),
             "sampling": result.get("sampling"),
+            "output_guard": result.get("output_guard"),
             "error": result.get("error")}
+
+
+def _output_guard(backend):
+    """AK9: what the instruction-echo guard did to an answer, from its backend label:
+    "instructions_withheld", "instructions_asked_again" or None."""
+    backend = backend or ""
+    if prompt_echo.WITHHELD_LABEL in backend:
+        return "instructions_withheld"
+    if prompt_echo.RETRIED_LABEL in backend:
+        return "instructions_asked_again"
+    return None
 
 
 def _log_query(user, drive, req_scope, kind, bound, question, result, access=None):
@@ -1963,6 +1976,9 @@ _INLINE_TYPES = {
 # proxies/tunnels do not time out; finished-but-unpolled jobs are reaped.
 LONGPOLL_SECONDS = float(os.environ.get("ADAPTER_LONGPOLL_SECONDS", "25") or 25)
 LONGPOLL_MAX = float(os.environ.get("ADAPTER_LONGPOLL_MAX", "55") or 55)
+# An answer that took this long is marked in the request log (a long poll's wait
+# is not): the ViVeSecBox frame socket may give up on a slow one (AK26).
+SLOW_REQUEST_S = 5.0
 JOBS = jobstore.JobStore.from_env(interrupt_cause=POWER.interrupt_cause)
 JOB_QUEUE_MAX = int(os.environ.get("ADAPTER_JOB_QUEUE_MAX", "5") or 5)
 # Heavy jobs (and office tasks, in their own queue) running at once; each model call
@@ -2548,11 +2564,11 @@ def _review_folders(query, req_scope, access, scope_files, folders, files):
     max_files = min(OFFICE_TASK["max_files"], office_task.MAX_ITEMS)
     try:
         proposal = office_suggest.propose(
-            query, req_scope.drive_roots, scope_files,
-            _suggest_content(query, req_scope, access), max_files=max_files,
+            query, req_scope.drive_roots, scope_files, max_files=max_files,
             within=folders, max_total=OFFICE_TASK["max_files"] * OFFICE_TASK["max_batches"],
             headers=_suggest_headers(req_scope, access, scope_files),
-            identified=_suggest_identified(query, req_scope, access))
+            identified=_suggest_identified(query, req_scope, access),
+            **_suggest_passages(query, req_scope, access))
     except (RagError, OSError, ValueError) as e:
         sys.stderr.write("[adapter] review folders: proposal failed: %s\n" % e)
         return files
@@ -2592,12 +2608,13 @@ def _review_anchor(question, req_scope, access, files):
     write none of the question's words while their names and columns do."""
     limit = FULL_REVIEW["anchor_files"]
     pool = set(files)
-    content = [path for path in _suggest_content(question, req_scope, access) if path in pool]
+    passages = _suggest_passages(question, req_scope, access, within=pool)
+    content = passages["content_paths"]
     ranked = list(dict.fromkeys(content))
     proposal = office_suggest.propose(
-        question, req_scope.drive_roots, files, content, max_files=FULL_REVIEW["max_files"],
+        question, req_scope.drive_roots, files, max_files=FULL_REVIEW["max_files"],
         max_total=FULL_REVIEW["max_files"], headers=_suggest_headers(req_scope, access, files),
-        identified=_suggest_identified(question, req_scope, access))
+        identified=_suggest_identified(question, req_scope, access), **passages)
     picked = [path for path in proposal.get("files") or [] if path in pool]
     # The proposal's files with passages first, best first; then the rest of it.
     order = {path: i for i, path in enumerate(ranked)}
@@ -2979,15 +2996,21 @@ def _chat_sample(query, paths):
 def _answer(*args, **kwargs):
     """_answer_turn with the company background chosen for this question and
     this caller's clearance, and the caller's own profile (F1), in this thread
-    only. The profile's base language replaces the answer language only when
-    the user asked for that in it."""
+    only. A chat question is answered in its own language when it can be told,
+    whatever the UI language the request carries (that stays the fallback for a
+    short or mixed question); the profile's base language replaces both only
+    when the user asked for that in it. A quick action keeps the request's
+    language: the UI adds English words (file hints) to its query."""
     user = args[0] if args else kwargs.get("user")
     query = args[2] if len(args) > 2 else kwargs.get("query")
+    action = args[5] if len(args) > 5 else kwargs.get("action")
     if kwargs.get("access") is None:
         # No directory lookup here: group membership stays unknown (fail-closed).
         kwargs["access"] = ACL.access_for(user, None, None)
     mine = USER_PROFILES.profile(user)
     forced = user_profile.answer_language(mine)
+    if not forced and action is None:
+        forced = llm.detect_lang(query or "") or None
     if forced:
         if len(args) > 4:
             args = args[:4] + (forced,) + args[5:]
@@ -3085,8 +3108,10 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         session_scope = thread_scope
     if action == "search" and mode == "files":
         return {**_file_search(req_scope, query, access), "profile": "grounded"}
-    # The UI never sends `lang`: detect it from the question so the guard, the
-    # refusal and the audit footer speak the user's language.
+    # A request without `lang` (an API caller; the UI sends its language, which
+    # _answer already replaced with the question's own when it could be told):
+    # detect it from the question so the guard, the refusal and the audit footer
+    # speak the user's language.
     if not lang:
         lang = llm.detect_lang(query) or None
     corpus_id = req_scope.corpus_id
@@ -3610,6 +3635,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     office_general = False
     office_figures = []
     calc_figures = []
+    pruned_count = 0
     withheld_text = None
     withheld_refs = set()
     if office_arg is not None and action is None and gen_profile == "hybrid" and answer:
@@ -3641,6 +3667,18 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             # Test 5 (Q3): an answer built on the documents is held to their figures, as
             # on the grounded path.
             check = confidence.score(contexts, answer, question=query, history=history)
+            pruned = confidence.prune(answer, contexts, query, history) \
+                if check["suppress"] and action is None else None
+            if pruned:
+                # AK12 (test 21): a text question loses the sentences with unbacked
+                # figures, not the whole answer
+                sys.stderr.write("[adapter] hybrid: %d sentence(s) with unbacked figures "
+                                 "removed: ungrounded=%s\n" % (
+                                     pruned[1], (check["components"].get("context_adherence")
+                                                 or {}).get("ungrounded")))
+                answer, pruned_count = pruned
+                backend = (backend or "") + " (unbacked sentences removed)"
+                check = confidence.score(contexts, answer, question=query, history=history)
             if check["suppress"]:
                 bad = (check["components"].get("context_adherence") or {}).get("ungrounded")
                 sys.stderr.write("[adapter] suppress (hybrid): ungrounded=%s answer=%r\n"
@@ -3684,6 +3722,23 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         else answer
     conf = confidence.score(contexts, scored, question=query, history=history,
                             conversational=chat_only) if gen_profile == "grounded" else None
+    pruned = confidence.prune(scored, contexts, query, history) \
+        if scored and conf and conf["suppress"] and action is None and not chat_only else None
+    if pruned:
+        # AK12 (test 21): a text question loses the sentences with unbacked figures, not
+        # the whole answer; marked under it and never green
+        sys.stderr.write("[adapter] %d sentence(s) with unbacked figures removed: "
+                         "ungrounded=%s\n" % (pruned[1], (conf["components"].get(
+                             "context_adherence") or {}).get("ungrounded")))
+        answer, pruned_count = pruned
+        scored = answer
+        backend = (backend or "") + " (unbacked sentences removed)"
+        conf = confidence.score(contexts, scored, question=query, history=history)
+    if pruned_count and conf is not None and not conf["suppress"]:
+        conf["score"] = min(conf["score"], 84)
+        if conf["band"] == confidence.GREEN:
+            conf["band"] = confidence.AMBER
+        conf["degraded"] = list(conf.get("degraded") or []) + ["unbacked_removed"]
     if scored and conf and conf["suppress"]:
         # Spec: detected hallucination (ungrounded figure) -> the defensive
         # standard response replaces the fabricated text.
@@ -3833,6 +3888,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         display = display + "\n\n> " + instruction_note
     if display and negative_note:
         display = display + "\n\n> " + negative_note
+    if display and pruned_count:
+        display = display + "\n\n> " + confidence.pruned_note(office_lang, pruned_count)
     if display and calc_figures:
         display = display + "\n\n> " + confidence.calculation_note(
             office_lang, calc_figures,
@@ -3940,6 +3997,11 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         result["office_weak"] = True
     if conversation_id:
         result["conversation_id"] = conversation_id
+    guarded = _output_guard(backend)
+    if guarded:
+        # AK9: the answer repeated the box's instructions (asked again, or withheld)
+        result["output_guard"] = guarded
+        sys.stderr.write("[adapter] output guard %s: %s (user %s)\n" % (aid, guarded, user))
     # Keep the trace so a later /ui/feedback rating can be stored WITH what the
     # box actually retrieved and answered (audit id = the join key).
     TRACES.put(aid, {
@@ -6354,9 +6416,13 @@ def _suggest_files(req_scope, access, named=()):
     return sorted(out)
 
 
-def _suggest_content(query, req_scope, access):
-    """The source files of a content search for the request, best first. A
-    search that fails leaves the proposal to the file names."""
+def _suggest_passages(query, req_scope, access, within=None):
+    """The content search of a request for office_suggest.propose:
+    {content_paths, content_scores, content_foreign} (AK13: each passage's vector
+    score and whether it is written in another language than the request), its
+    passages kept to the files of `within` when given. A search that fails gives
+    none (the proposal goes by the file names)."""
+    out = {"content_paths": [], "content_scores": None, "content_foreign": None}
     try:
         res = rag_post_json("/rag/search_context",
                             {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
@@ -6366,10 +6432,14 @@ def _suggest_content(query, req_scope, access):
                              "access": access.as_rag()})
     except (RagError, OSError, ValueError) as e:
         sys.stderr.write("[adapter] task proposal: content search failed: %s\n" % e)
-        return []
-    contexts = _visible_contexts(res.get("contexts") or [], access)
-    return [c["source_path"] for c in contexts
-            if c.get("source_path") and req_scope.contains_path(c["source_path"])]
+        return out
+    contexts = [c for c in _visible_contexts(res.get("contexts") or [], access)
+                if c.get("source_path") and req_scope.contains_path(c["source_path"])
+                and (within is None or c["source_path"] in within)]
+    out["content_paths"] = [c["source_path"] for c in contexts]
+    out["content_scores"] = chat_focus.scores_of(contexts)
+    out["content_foreign"] = chat_focus.foreign(query, contexts, llm.detect_lang)
+    return out
 
 
 def _suggest_identified(query, req_scope, access):
@@ -6773,11 +6843,12 @@ def _suggest(user, drive, query, req_scope, access, conversation_id=None, files=
             proposal = None
     if proposal is None:
         proposal = office_suggest.propose(
-            query, req_scope.drive_roots, files, _suggest_content(query, req_scope, access),
-            list((previous or {}).get("items") or []), max_files=max_files,
+            query, req_scope.drive_roots, files,
+            anchors=list((previous or {}).get("items") or []), max_files=max_files,
             within=named_files.folders(query, req_scope.drive_roots, files),
             max_total=max_total, headers=_suggest_headers(req_scope, access, files),
-            identified=_suggest_identified(query, req_scope, access))
+            identified=_suggest_identified(query, req_scope, access),
+            **_suggest_passages(query, req_scope, access))
     # A keyword search's left-out matches are not part of the selection; a chosen
     # folder's files beyond what was proposed are.
     whole = proposal.get("basis") != office_suggest.FROM_SEARCH
@@ -7357,6 +7428,22 @@ class Handler(BaseHTTPRequestHandler):
         # The peer address distinguishes the local UI from the ViVeSecBox, which
         # is the only way to tell a failed pairing from a quiet one.
         sys.stderr.write("[adapter] %s %s\n" % (self.client_address[0], fmt % args))
+
+    def parse_request(self):
+        self._began = time.monotonic()
+        return super().parse_request()
+
+    def log_request(self, code="-", size="-"):
+        # A slow answer is marked (AK26): the ViVeSecBox frame socket may give up
+        # on it, and the page then only sees that the call got no answer.
+        began = getattr(self, "_began", None)
+        elapsed = time.monotonic() - began if began is not None else 0.0
+        code = getattr(code, "value", code)
+        long_poll = getattr(self, "path", "").partition("?")[0].rstrip("/").endswith("/poll")
+        if elapsed >= SLOW_REQUEST_S and not long_poll:
+            self.log_message('"%s" %s %s slow=%.1fs', self.requestline, code, size, elapsed)
+        else:
+            self.log_message('"%s" %s %s', self.requestline, code, size)
 
     # -- channel and identity (E02) --------------------------------------------
     def _peer_is_loopback(self):
@@ -13584,12 +13671,13 @@ class Handler(BaseHTTPRequestHandler):
         caller = self._admin_caller()
         if caller is None:
             return
+        roots = self._admin_reindex_drives(caller)
+        counts = MIRROR.count_files_under(roots)
         drives = []
-        for root in self._admin_reindex_drives(caller):
+        for root in roots:
             drives.append({"drive": root, "name": root.rsplit("/", 1)[-1],
                            "kind": "store" if _store_holds(root) else "box",
-                           "files": sum(1 for p in MIRROR.paths_under(root)
-                                        if (MIRROR.get(p) or {}).get("file")),
+                           "files": counts.get(corpus.norm(root), 0),
                            "run": REINDEX.get(root)})
         self._send(200, {"ok": True, "drives": drives,
                          "channel": WSFS.connected() if TWO_CHANNEL else None})

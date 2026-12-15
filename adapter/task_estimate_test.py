@@ -35,9 +35,17 @@ class RunningTest(unittest.TestCase):
         # 50 s per step, 4 steps left: 200 s, band 0.7-1.4
         self.assertEqual((out["basis"], out["low"], out["high"]), ("steps", 140, 280))
 
-    def test_last_step_gets_a_floor(self):
-        out = te.estimate(running(0, done=4, total=4), 0, [], 100)
-        self.assertEqual((out["low"], out["high"]), (0, te.FLOOR_HIGH))
+    def test_every_step_done_gives_no_band(self):
+        # AK16: 53 minutes in "Correcting a step" with "under 1 min" shown all along
+        out = te.estimate(running(0, done=6, total=6), 0, [], 3180)
+        self.assertEqual(out, {"known": False, "reason": te.UNKNOWN_FINISHING})
+
+    def test_every_step_done_takes_the_history_while_it_holds(self):
+        past = [600, 700, 800, 900]
+        self.assertEqual(te.estimate(running(0, done=6, total=6), 0, past, 300)["basis"],
+                         "history")
+        self.assertEqual(te.estimate(running(0, done=6, total=6), 0, past, 3180),
+                         {"known": False, "reason": te.UNKNOWN_FINISHING})
 
     def test_history_before_the_steps(self):
         out = te.estimate(running(0, done=0, total=0), 0, [60, 120, 90, 100], 40)
@@ -45,9 +53,9 @@ class RunningTest(unittest.TestCase):
         self.assertGreater(out["high"], out["low"])
         self.assertLess(out["high"], 120)
 
-    def test_overrun_never_negative(self):
+    def test_past_the_history_gives_no_band(self):
         out = te.estimate(running(0), 0, [60, 70], 500)
-        self.assertEqual((out["low"], out["high"]), (0, te.FLOOR_HIGH))
+        self.assertEqual(out, {"known": False, "reason": te.UNKNOWN_LONGER})
 
 
 class QueuedTest(unittest.TestCase):

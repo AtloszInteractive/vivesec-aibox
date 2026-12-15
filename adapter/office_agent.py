@@ -62,8 +62,12 @@ request's language), otherwise, or when the caller answered and the binding
 still lacks it, it is an input no source holds.
 
 The task is bounded by the number of model calls and its run time, and can be
-cancelled between calls; when a bound is reached the steps done so far are
-kept and the result is partial.
+cancelled; when a bound is reached the steps done so far are kept and the result
+is partial. AK16: the run time counts the waits for the heavy slot and the GPU
+(gpu_gate.within), one step and one round of corrections have bounds of their own
+inside it (Limits.step_seconds, fix_seconds; a stop as time_limit naming the bound),
+the work between model calls stops at checkpoints, and a cancel cuts the model call
+under way (gpu_gate.abort_on), not only the next one.
 
 Inputs and controls (the A6 checks, brought forward). The plan names, before
 its steps, the input every figure is computed from and where it is
@@ -139,6 +143,7 @@ replies. A call may also get `sampling` (a retry of a looping reply) and `think`
 
 Stdlib only.
 """
+import contextlib
 import datetime
 import difflib
 import json
@@ -156,6 +161,7 @@ import compliance_guard
 import document_points
 import gpu_gate
 import group_checks
+import identifier_forms
 import item_checks
 import latest_records
 import llm
@@ -175,6 +181,7 @@ import sql_repair
 import task_checks
 import task_figures
 import task_report
+import uniform_checks
 import value_compare
 import verdict_checks
 from tablestore import FUNCTION_HELP, ROW_COLUMN, TableError, clean_name
@@ -182,6 +189,12 @@ from tablestore import to_date as tablestore_date
 
 DEFAULT_MAX_MODEL_CALLS = 40
 DEFAULT_MAX_SECONDS = 1800.0
+# AK16 (test 21: a task stood 53 minutes in "Correcting a step"): the time of one step
+# (its queries and their corrections) and of one round of corrections (the reviewer's
+# call and the steps it recomputes), the waits for the model included; past it the task
+# stops as time_limit with what it has (partial). The task's own limit stays the outer one.
+DEFAULT_STEP_SECONDS = 900.0
+DEFAULT_FIX_SECONDS = 900.0
 DEFAULT_MAX_STEPS = 14
 DEFAULT_SQL_ATTEMPTS = 4        # the first query and three corrections
 PLAN_ATTEMPTS = 2
@@ -254,6 +267,17 @@ UNREAD_DATES_AGAIN = (
     "2027.03.10., 10/03/2027, 10.03.2027, '2027. március 10.' and '10 March 2027'), and "
     "never rebuild a date with substr(), replace() or CASE. Keep every row of the inputs "
     "whose date can be read. Reply with the whole query as {\"sql\": \"...\"}.")
+# 53/1 (AK3, test 21: calibration): "±0,05 mm" read with CAST(REPLACE(...) AS REAL) is 0,
+# and every measuring point came out of tolerance. A CAST that reads a figure written as
+# text otherwise than norm_value() does is asked about once; the same query back keeps it.
+UNREAD_NUMBERS_AGAIN = (
+    "The query ran, but its CAST reads these values as other numbers than they write: %s "
+    "(a decimal comma, a sign, a currency or a unit, a thousands separator: CAST('0,05' AS "
+    "REAL) is 0). Read a figure written as text with norm_value(column) (it reads '±0,05 mm' "
+    "as 0.05, '+23 V' as 23, '18.000 Ft' as 18000, 'USD 19' as 19), never with CAST or "
+    "replace(), and compute every comparison and sum from it. If the casts are right, reply "
+    "with the same query; otherwise reply with the whole corrected query as "
+    "{\"sql\": \"...\"}.")
 # AJ7: a step's row count against the source tables it reads, asked once; the same query
 # back confirms it.
 ROWS_REPEATED_AGAIN = (
@@ -473,6 +497,13 @@ PLANNER = (
     "group of the rows whose key is empty: they belong to no key, so the groups leave them "
     "out (the engine reports how many they are), and they never take the name or the "
     "attributes of another key.\n"
+    "- A rank column (rank, order, Sorrend) is by the value the request ranks by, highest "
+    "first, rows of the same value sharing one rank (RANK() OVER (ORDER BY value DESC)); a "
+    "total row (Összesen, Összeg, Végösszeg, Total, Gesamt, I alt, Összeredmény) gets no rank "
+    "and is not counted in the ranking.\n"
+    "- A breakdown by a text column (a reason, a category, a status) groups by its values "
+    "as the table writes them; the plan never sorts them into groups or labels of its own "
+    "unless the request names the groups.\n"
     "- An output table that lists items or source rows carries their identifying and "
     "descriptive columns (codes, names, dates, partner, currency) and the input values its "
     "figures come from (e.g. both periods' amounts next to their difference), so every row "
@@ -638,6 +669,9 @@ ANALYST = (
     "row): keep it in a result that lists source rows. _row is unique, so never look for "
     "duplicates by it.\n"
     "- Compare text values exactly as the sample rows show them (case, accents, spaces).\n"
+    "- A code (voucher, invoice, order, item number) is one whole value, letters included: "
+    "show and compare it as the column holds it ('B-2611-131'), never cut its prefix with "
+    "substr(), ltrim(), replace() or CAST.\n"
     "- A company or organisation two tables both name may be spelt differently in them (the "
     "legal form written out or abbreviated: Kft. / Korlátolt Felelősségű Társaság, Ltd / "
     "Limited; accents, hyphens): match, group and look up such names with company_key(...) "
@@ -670,6 +704,9 @@ ANALYST = (
     "NULL AND trim(key) <> ''), unless the task asks for them; a group's descriptive values "
     "(a name, a partner) come from its own rows, never MAX() or MIN() over rows that hold "
     "different ones.\n"
+    "- A breakdown by a text column (a reason, a category, a status) groups by its values "
+    "exactly as the table writes them and shows them so: never map them into categories or "
+    "labels of your own (CASE ... THEN 'quality_issue') unless the task names the groups.\n"
     'Reply with one JSON object only: {"sql": "<the query>", "percent": ["<alias of a '
     'column holding a fraction to show as a percentage>"]}'
 )
@@ -795,11 +832,15 @@ class _TooLong(_Stop):
 
 class Limits:
     def __init__(self, max_model_calls=DEFAULT_MAX_MODEL_CALLS, max_seconds=DEFAULT_MAX_SECONDS,
-                 max_steps=DEFAULT_MAX_STEPS, sql_attempts=DEFAULT_SQL_ATTEMPTS):
+                 max_steps=DEFAULT_MAX_STEPS, sql_attempts=DEFAULT_SQL_ATTEMPTS,
+                 step_seconds=DEFAULT_STEP_SECONDS, fix_seconds=DEFAULT_FIX_SECONDS):
         self.max_model_calls = max(2, int(max_model_calls))
         self.max_seconds = max(1.0, float(max_seconds))
         self.max_steps = max(1, int(max_steps))
         self.sql_attempts = max(1, int(sql_attempts))
+        # AK16: one step's computation, and one round of corrections after a failed control
+        self.step_seconds = max(1.0, float(step_seconds))
+        self.fix_seconds = max(1.0, float(fix_seconds))
 
 
 class LlmModel:
@@ -1661,6 +1702,7 @@ class Task:
         self.controls_skipped = []  # plan controls that only re-checked a recipe's tables
         self.copies = []            # plan outputs left out as copies of a recipe's table
         self.started = None
+        self._budgets = []          # AK16: (until, name) of the step or round under way
         self.calls = []
         self.plan = None
         self.stop = None
@@ -1693,6 +1735,35 @@ class Task:
         self._groups = []           # 52/3: the outputs grouped by a key some rows lack
 
     # -- model calls --
+
+    def _time_left(self):
+        """(seconds, bound) of the tightest time bound now: the task's limit, or a step's
+        or a correction round's (_budget) inside it."""
+        left = self.limits.max_seconds - (self.clock() - self.started)
+        bound = "the time limit of %.0f s" % self.limits.max_seconds
+        for until, name in self._budgets:
+            if until - self.clock() < left:
+                left, bound = until - self.clock(), name
+        return left, bound
+
+    @contextlib.contextmanager
+    def _budget(self, name, seconds):
+        """AK16: the work inside the block (its model calls, their waits, its checkpoints)
+        must be done within `seconds`, and within every outer bound."""
+        self._budgets.append((self.clock() + seconds, "%s of %.0f s" % (name, seconds)))
+        try:
+            yield
+        finally:
+            self._budgets.pop()
+
+    def _checkpoint(self):
+        """AK16: between pieces of work that call no model (a query, a recomputed step, a
+        round of controls): the task stops when it was cancelled or a time bound passed."""
+        if self.cancel.is_set():
+            raise _Stop("cancelled", "the task was cancelled")
+        left, bound = self._time_left()
+        if left <= 0:
+            raise _Stop("time_limit", "%s was reached" % bound)
 
     def _call(self, role, step, system, user, history=None, num_predict=None, retry=False):
         """One model call; a model server error that may pass (HTTP 5xx, a dropped
@@ -1731,10 +1802,9 @@ class Task:
         if len(self.calls) >= self.limits.max_model_calls:
             raise _Stop("model_call_limit", "the limit of %d model calls was reached"
                         % self.limits.max_model_calls)
-        left = self.limits.max_seconds - (self.clock() - self.started)
+        left, bound = self._time_left()
         if left <= 0:
-            raise _Stop("time_limit", "the time limit of %.0f s was reached"
-                        % self.limits.max_seconds)
+            raise _Stop("time_limit", "%s was reached" % bound)
         record = {"role": role, "step": step, "seconds": None, "tokens": None, "error": None}
         # .51 (P1): the audit of every call, step by step: its temperature and seed, and
         # why it was asked again
@@ -1750,9 +1820,13 @@ class Task:
         extra = {"sampling": sampling} if sampling else {}
         if think is not None:
             extra["think"] = think
+        timeout = min(MODEL_TIMEOUT, max(1.0, left))
         try:
-            reply = self.model(system, user, history=history, num_predict=num_predict,
-                               timeout=min(MODEL_TIMEOUT, max(1.0, left)), **extra)
+            # AK16: the waits for the heavy slot and the GPU count in the time left, and the
+            # task's cancel cuts the call under way (gpu_gate.abort_on)
+            with gpu_gate.within(max(1.0, left)), gpu_gate.abort_on(self.cancel):
+                reply = self.model(system, user, history=history, num_predict=num_predict,
+                                   timeout=timeout, **extra)
         except (AgentError, llm.ThinkingBudgetExhausted) as e:
             record["error"] = str(e)
             if isinstance(e, AgentError):
@@ -1760,15 +1834,15 @@ class Task:
             return ""
         except Exception as e:  # noqa: BLE001 -- network, timeout, model server
             record["error"] = "%s: %s%s" % (type(e).__name__, e, _error_body(e))
+            if self.cancel.is_set():
+                raise _Stop("cancelled", "the task was cancelled during a model call")
             if (isinstance(e, urllib.error.HTTPError) and e.code >= 500) or \
                     isinstance(e, ConnectionError):
                 raise _Transient(record["error"])
             if _timed_out(e):
-                timeout = min(MODEL_TIMEOUT, max(1.0, left))
-                if timeout < MODEL_TIMEOUT:
+                if timeout < MODEL_TIMEOUT or isinstance(e, gpu_gate.OutOfTime):
                     # AE9: the call had only what was left of the task's time
-                    raise _Stop("time_limit", "the time limit of %.0f s was reached during "
-                                "a model call" % self.limits.max_seconds)
+                    raise _Stop("time_limit", "%s was reached during a model call" % bound)
                 # AE9: a call that waited for the GPU and ran past its time-out is not a
                 # model that could not be reached
                 raise _Stop("model_timeout", "the model call did not finish within %.0f s: %s"
@@ -2797,6 +2871,8 @@ class Task:
         result = self._guard(step, self._shaped(found, shape))
         if found.get("unread_dates") and isinstance(result, dict):
             result.setdefault("unread_dates", found["unread_dates"])
+        if found.get("unread_numbers") and isinstance(result, dict):
+            result.setdefault("unread_numbers", found["unread_numbers"])
         return result
 
     def _repeats(self, step, result):
@@ -3018,7 +3094,7 @@ class Task:
         user = self._analyst_prompt(step, done)
         history, prompt, shown_empty, last = [], user, False, None
         budget, asked_sources, kept, asked_repeats = SQL_NUM_PREDICT, False, None, False
-        asked_dates = asked_shape = False
+        asked_dates = asked_shape = asked_numbers = False
         for attempt in range(1, self.limits.sql_attempts + 1):
             reply = self._call("sql", step["name"], system, prompt, history or None,
                                budget, retry=attempt > 1)
@@ -3063,6 +3139,13 @@ class Task:
                 asked_dates = True
                 kept = kept or (step["sql"], step["percent"])
                 prompt = UNREAD_DATES_AGAIN % ", ".join("'%s'" % value for value in unread)
+                continue
+            unread = result.get("unread_numbers")
+            if unread and not asked_numbers and attempt < self.limits.sql_attempts:
+                asked_numbers = True
+                kept = kept or (step["sql"], step["percent"])
+                prompt = UNREAD_NUMBERS_AGAIN % ", ".join(
+                    "'%s'" % value for value in unread[:12])
                 continue
             shape = None if asked_shape or attempt >= self.limits.sql_attempts \
                 else self._row_shape(result)
@@ -3208,7 +3291,9 @@ class Task:
         for round_ in range(1, CHECK_ROUNDS + 1):
             if not any(control["status"] == CHECK_FAILED for control in live):
                 break
-            self._fix(steps, live, round_)
+            self._checkpoint()
+            with self._budget("the time limit of a correction round", self.limits.fix_seconds):
+                self._fix(steps, live, round_)
         failed = [control for control in live if control["status"] == CHECK_FAILED
                   and not task_checks.order_only(control["rule"])]
         if failed:
@@ -3430,6 +3515,9 @@ class Task:
             record["error"] = str(e)
             return
         record["cause"] = str(data.get("cause") or "").strip()[:1000] or None
+        # AK16: past its bound (or cancelled) the round stops before it changes a query or
+        # drops a table: the tables stay as they were, the control stays failed
+        self._checkpoint()
         done = {step["name"]: step for step in steps if step["status"] == STEP_DONE}
         controls = {control["name"]: control for control in live if not control.get("engine")}
         step_fixes = {}
@@ -3574,7 +3662,10 @@ class Task:
                     broken.add(step["name"])
                     continue
                 step["status"] = "running"
-                if self._run_step(step, done):
+                self._checkpoint()
+                with self._budget("the time limit of a step", self.limits.step_seconds):
+                    computed = self._run_step(step, done)
+                if computed:
                     step["status"] = STEP_DONE
                     done.append(step["table"])
                 else:
@@ -3725,12 +3816,15 @@ class Task:
                          status=CHECK_FAILED) for finding in findings]
             before = {step["name"]: step["status"] for step in steps}
             try:
-                self._fix(steps, live + rerun, len(self.fixes) + 1)
-                # a correction may rename the columns a control of the plan read: its
-                # query is written again on the tables as they are now
-                lost = [control for control in rerun if control["status"] == CHECK_ERROR]
-                if lost:
-                    self._write_controls(steps, lost)
+                self._checkpoint()
+                with self._budget("the time limit of a correction round",
+                                  self.limits.fix_seconds):
+                    self._fix(steps, live + rerun, len(self.fixes) + 1)
+                    # a correction may rename the columns a control of the plan read: its
+                    # query is written again on the tables as they are now
+                    lost = [control for control in rerun if control["status"] == CHECK_ERROR]
+                    if lost:
+                        self._write_controls(steps, lost)
             except _Stop as e:
                 # a stop before any step changed leaves the result as it was
                 if any(step["status"] != before[step["name"]] for step in steps):
@@ -4101,6 +4195,31 @@ class Task:
             findings[-1]["hint"] = "These cells hold the text of a column header or of a " \
                 "document's heading ('Consulting hours:'), not a value: take the value that " \
                 "stands under or after that heading in the source."
+        # AK6 (67/68, EN trip settlement): "B-2611-131" listed as "-2611-131", and the
+        # forms of one identifier differing between two sources, listed as gaps
+        tables = item_checks._source_tables(self.store, self._own_tables())
+        for title, cells in identifier_forms.lost_prefix(tables, outputs):
+            items = "; ".join("%s (%s)" % (cell, origin) for cell, origin in cells)
+            add("item_id_cut_" + title, "control_identifier_cut",
+                "%s: identifiers are written whole, letters included: %s (cell / the "
+                "identifier of the sources)" % (title, items), len(cells), table=title,
+                items=items)
+            findings[-1]["hint"] = "An identifier is never cut: write it as the source does " \
+                "('B-2611-131', never '-2611-131'), take it whole from the column, and " \
+                "compare identifiers on the whole value (case and separators aside), never " \
+                "after substr(), ltrim(), replace() or CAST."
+        for title, pairs in identifier_forms.forms(tables, outputs):
+            items = "; ".join("%s = %s: %s / %s" % pair for pair in pairs)
+            add("item_id_forms_" + title, "control_identifier_forms",
+                "%s: the sources write the same identifiers in the same form, or the "
+                "difference of the forms is said and no gap is made of it: %s" % (
+                    title, items), len(pairs), table=title, items=items)
+            findings[-1]["hint"] = "The two sources write the same identifiers in different " \
+                "forms (a letter prefix on one side only). Items are 'missing' or 'not in " \
+                "the other source' only when no identifier of the other side is the same " \
+                "once only the prefix is left out; compare on the part both sides write " \
+                "(a column of its own, kept next to the whole identifier) and show the " \
+                "identifier as its own source writes it."
         # 44/3 (AF4): a sheet's row of the result agrees with the sheet's own total row,
         # and a change of the part year is computed against the same period
         for found in period_checks.findings(self.store, outputs):
@@ -4166,6 +4285,17 @@ class Task:
                 "matches nothing. Compare the forms of the keys on both sides (a code with " \
                 "its name, 'R04 Name', against the bare code 'R04'; case, spaces) and match " \
                 "them, or fill it from the column that holds it."
+        # AK17: a rank column that ranks the total row or follows no figure
+        for title, column, problem in task_checks.rank_gaps(self.request, outputs):
+            add("content_rank_" + column, "control_rank_" + problem,
+                "%s: the rank column %s %s" % (
+                    title, column, "ranks a total row" if problem == "total"
+                    else "follows no figure column of the table"), None,
+                table=title, column=column)
+            findings[-1]["hint"] = "A rank is by the value the request ranks by, higher " \
+                "first, rows of the same value sharing a rank (RANK() OVER (ORDER BY value " \
+                "DESC) over the data rows only); a total row (Összesen, Total, Gesamt, " \
+                "Végösszeg) gets no rank and does not count in the ranking."
         # AJ9: a company the compared tables spell differently came back as two
         split = {}
         for item in self._name_variants(steps):
@@ -4184,6 +4314,29 @@ class Task:
                 "look up the names with company_key() on both sides (company_key(a.name) = " \
                 "company_key(b.name)), so each company is one row; show the name as one " \
                 "table writes it."
+        # 53/1 (AK2, AK5): every item of a source judged alike, one looked-up value for all
+        sources = item_checks._source_tables(self.store, self._own_tables())
+        for title, column, value, rows, source in uniform_checks.verdicts(outputs, sources):
+            add("item_uniform_" + title, "control_uniform_verdict",
+                "%s: every one of its %d rows says %s in the column %s, though it judges "
+                "every item of %s: a comparison that finds the same for every item most "
+                "likely matched none of them" % (title, rows, _shown(value), column, source),
+                rows, table=title, column=column, value=_shown(value), n=rows)
+            findings[-1]["hint"] = "Check the match between the two sources before the " \
+                "verdict: compare the keys in one form (company_key() on both sides for " \
+                "company names, norm_value() for values, trimmed codes; a name in a " \
+                "document's text may stand with other words) and look each item up in the " \
+                "other source; give the finding only to the items really not found there."
+        for title, column, value, key, wrong in uniform_checks.lookups(outputs, sources):
+            items = "; ".join("%s: %s" % (_shown(item), _shown(theirs))
+                              for item, theirs in wrong)
+            add("item_lookup_" + title, "control_uniform_lookup",
+                "%s: every row holds %s in the column %s, though the source gives the rows' "
+                "%s other values there: %s" % (title, _shown(value), column, key, items),
+                len(wrong), table=title, column=column, value=_shown(value), items=items)
+            findings[-1]["hint"] = "The lookup gave every row the same value: join the " \
+                "source on each row's own key (its item code), never take the first row or " \
+                "a MIN/MAX over all of them, and compute the row's figures from its own value."
         return findings
 
     def _name_variants(self, steps):
@@ -4315,6 +4468,12 @@ class Task:
                 "%s: the column %s names no source in %d of its %d rows" % (
                     title, column, empty, rows), rows=empty,
                 table=title, column=column, n=empty, of=rows)
+        for title, column, problem in task_checks.rank_gaps(self.request, outputs):
+            add("content_rank_" + column, "control_rank_" + problem,
+                "%s: the rank column %s %s" % (
+                    title, column, "ranks a total row" if problem == "total"
+                    else "follows no figure column of the table"),
+                table=title, column=column)
         for title, rows, source in task_checks.fan_out(self.store, outputs, skip=engine_tables):
             add("content_rows_" + title, "control_fan_out",
                 "%s: %d rows, at least twice as many as all the source tables together "

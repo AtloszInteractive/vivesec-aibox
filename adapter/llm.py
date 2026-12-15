@@ -14,6 +14,7 @@ skipped gracefully and the caller still gets the raw hits.
 import base64
 import contextlib
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -33,8 +34,10 @@ import billed_offset
 import figure_owner
 import name_guard
 import net_gross
+import prompt_echo
 import record_twice
 import register_claims
+import total_check
 import self_correction
 import secondary_source
 import spelling
@@ -353,7 +356,79 @@ def thinking_on():
 
 
 class GenerationCancelled(RuntimeError):
-    """The caller cancelled a streaming generation."""
+    """The caller cancelled a generation (a stream, or a call cut by its abort event)."""
+
+
+# how often a non-streamed call looks at its cancel event
+CANCEL_POLL_SECONDS = 0.2
+
+
+class _KeptConnections(urllib.request.HTTPHandler):
+    """An HTTP handler that keeps the connections it opens, so another thread can hang
+    one up while a read blocks on it."""
+
+    def __init__(self):
+        super().__init__()
+        self.connections = []
+
+    def http_open(self, req):
+        def connect(host, **kwargs):
+            conn = http.client.HTTPConnection(host, **kwargs)
+            self.connections.append(conn)
+            return conn
+        return self.do_open(connect, req)
+
+
+def _hang_up(conn):
+    """Close a connection under a blocked read: shutdown wakes it on Linux; on Windows only
+    closing the handle does, and the response's file object would defer sock.close()."""
+    sock = conn.sock
+    if sock is None:
+        return
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        socket.close(sock.detach())
+    except OSError:
+        pass
+
+
+def _cancellable_json(req, timeout, cancel_event):
+    """AK16: a non-streamed model call (its wait at the machine gate included) that ends
+    within a fraction of a second once `cancel_event` is set: the connection is hung up,
+    the machine gate ends the model server's call, and GenerationCancelled is raised."""
+    if cancel_event.is_set():
+        raise GenerationCancelled("generation cancelled")
+    handler = _KeptConnections()
+    opener = urllib.request.build_opener(handler)
+    done, hung = threading.Event(), threading.Event()
+
+    def watch():
+        while not done.is_set():
+            if cancel_event.wait(CANCEL_POLL_SECONDS):
+                if done.is_set():
+                    return
+                hung.set()
+                for conn in list(handler.connections):
+                    _hang_up(conn)
+                return
+
+    threading.Thread(target=watch, daemon=True, name="ollama-call-cancel").start()
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            data = r.read()
+    except Exception:
+        if hung.is_set() or cancel_event.is_set():
+            raise GenerationCancelled("generation cancelled") from None
+        raise
+    finally:
+        done.set()
+    if hung.is_set():
+        raise GenerationCancelled("generation cancelled")
+    return json.loads(data.decode("utf-8"))
+
 
 
 # Agent personas. The persona shapes ROLE and TONE only — GROUNDING_RULES and
@@ -1266,8 +1341,45 @@ def strip_reasoning(text):
                     continue
                 line = line[0].upper() + line[1:]
         lines.append(line)
-    cleaned = "\n".join(lines).strip()
+    cleaned = _drop_repeated_tables("\n".join(lines)).strip()
     return cleaned if cleaned or not out.strip() else (text or "").strip()
+
+
+def _drop_repeated_tables(text):
+    """AK25: a table the answer already shows (same rows, whitespace aside) is not shown
+    a second time, as when the request asks to save it to Excel and the model writes
+    the table again around the offer. Only whole markdown tables of a header, a divider
+    and a row at least, outside fenced blocks; everything else stays verbatim."""
+    if text.count("|") < 12:
+        return text
+    lines, out, seen, block, fenced = text.split("\n"), [], set(), [], False
+
+    def flush():
+        if not block:
+            return
+        key = tuple(" ".join(row.split()) for row in block)
+        if len(block) >= 3 and key in seen:
+            while out and not out[-1].strip():
+                out.pop()
+            out.append("")
+            return
+        seen.add(key)
+        out.extend(block)
+
+    for line in lines:
+        if line.lstrip().startswith("```"):
+            flush()
+            block.clear()
+            fenced = not fenced
+            out.append(line)
+        elif not fenced and line.lstrip().startswith("|"):
+            block.append(line)
+        else:
+            flush()
+            block.clear()
+            out.append(line)
+    flush()
+    return "\n".join(out)
 
 
 def _build_guard(lang, has_history=False, office=None, chat=False):
@@ -1696,6 +1808,8 @@ def arith_rule(wrong):
 
 # 34/4 decision: a calculation still wrong after the second call gets its computed result
 ARITH_FIXED_LABEL = "(wrong calculation: set to its computed result)"
+# 53/2 (AK10): a total its listed items do not add up to, still so after the second call
+TOTAL_FIXED_LABEL = "(wrong total: set to the sum of its items)"
 ARITH_FIXED_NOTES = {
     "Hungarian": "A box kijavította a válasz számítását (%s); a lépéseket ellenőrizze a "
                  "forrásokban.",
@@ -1935,7 +2049,8 @@ def _smooth_ask(system, user):
     return strip_reasoning(content)
 
 
-def _guarded_answer(call, lang, question, contexts=None, history=None, names=False):
+def _guarded_answer(call, lang, question, contexts=None, history=None, names=False,
+                    prompt=""):
     """(content, eval_count, eval_duration, labels) of one answer: `call(extra_system)` asks
     the model. The visible reasoning goes (strip_reasoning); a run of a foreign writing
     system the sources do not hold gets one more call with the language rule, and what is
@@ -1944,21 +2059,53 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
     labels are worded for the user; an answer the model stopped at its token budget ends
     at a complete line, with a note. 40/3: every model call after the first one (asked
     again, word fixes, accents, names, spelling, smoothing) shares check_budget(); the
-    first one has answer_timeout()."""
+    first one has answer_timeout(). AK9: an answer that repeats the instructions
+    (`prompt`, prompt_echo) is asked once more, and withheld when it still does."""
     _LAST_CALL.done_reason = None
     with gpu_gate.within(answer_timeout()):
         content, ec, ed = call(None)
     cut = last_done_reason() == "length"
     budget = check_budget()
     started = time.monotonic()
+    allowed = answer_guard.allowed_text(question, contexts, history)
     with gpu_gate.within(budget):
+        echo = prompt_echo.found(strip_reasoning(content or ""), prompt, allowed, question)
+        echo_labels = []
+        if echo:
+            sys.stderr.write("[adapter] answer: instructions echoed %s, asked again\n" % echo)
+            echo_labels.append(prompt_echo.RETRIED_LABEL)
+            _LAST_CALL.done_reason = None
+            try:
+                content, ec, ed = call(prompt_echo.RETRY_RULE)
+            except GenerationCancelled:
+                raise
+            except Exception as e:  # noqa: BLE001 -- the echo is withheld below
+                sys.stderr.write("[adapter] answer: second call failed: %s\n" % e)
+                content = None
+            cut = last_done_reason() == "length"
+            echo = prompt_echo.found(strip_reasoning(content or ""), prompt, allowed,
+                                     question) if (content or "").strip() else {"empty": True}
+        if echo:
+            return _echo_withheld(lang, question, echo, ec, ed, echo_labels)
         out = _checked_answer(call, lang, question, contexts, history, names,
                               content, ec, ed, cut)
     spent = time.monotonic() - started
     if spent >= budget - gpu_gate.MIN_CALL_SECONDS:
         sys.stderr.write("[adapter] answer: checks used their %ss budget (%.1f s); the "
                          "calls left were skipped\n" % (budget, spent))
-    return out
+    # a check's own second call can write the instructions out too
+    echo = prompt_echo.found(out[0] or "", prompt, allowed, question)
+    if echo:
+        return _echo_withheld(lang, question, echo, out[1], out[2], echo_labels)
+    return out[0], out[1], out[2], echo_labels + out[3]
+
+
+def _echo_withheld(lang, question, echo, ec, ed, labels):
+    """The neutral answer in place of one that repeats the instructions (counts logged,
+    never the text)."""
+    sys.stderr.write("[adapter] answer: instructions echoed %s, withheld\n" % echo)
+    return prompt_echo.withheld(lang or detect_lang(question) or "English"), ec, ed, \
+        labels + [prompt_echo.WITHHELD_LABEL]
 
 
 def _absent_weight(found):
@@ -2029,8 +2176,11 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
     mixed = net_gross.found(content, contexts or ()) if content else []
     # 44/4 (AF5, UC29): a contradiction or a count both tables' rows do not bear out
     claims = register_claims.found(content, contexts) if content and contexts else []
+    # 53/2 (AK10): "Total: USD 13,999" under four orders that add up to 14,001
+    total_sources = [question or ""] + documents
+    totals = total_check.found(content, total_sources) if content else []
     if foreign or english or bare or clash or wrong or verdict or corrected or lead or owned \
-            or any(asked_41) or mixed or claims:
+            or any(asked_41) or mixed or claims or totals:
         sys.stderr.write("[adapter] answer: %s, asked again\n" % " and ".join(
             what for what, found in (("foreign script", foreign),
                                      ("English words %s" % english, english),
@@ -2052,7 +2202,9 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                                      ("net and gross against each other %s"
                                       % [m[1] for m in mixed], mixed),
                                      ("claim the tables' rows do not bear out %s"
-                                      % [c[1] for c in claims], claims))
+                                      % [c[1] for c in claims], claims),
+                                     ("total against its items %s"
+                                      % [t[:2] for t in totals], totals))
             if found))
         rules = ([answer_guard.retry_rule(script_lang)] if foreign else []) + \
             ([answer_guard.english_rule(script_lang, english)] if english else []) + \
@@ -2071,7 +2223,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
             ([absence_check.rule(absent, absence_check.empty_cells(content))]
              if absent else []) + \
             ([net_gross.rule(mixed)] if mixed else []) + \
-            ([register_claims.rule(claims)] if claims else [])
+            ([register_claims.rule(claims)] if claims else []) + \
+            ([total_check.rule(totals)] if totals else [])
         _LAST_CALL.done_reason = None
         try:
             again, ec2, ed2 = call("\n".join(rules))
@@ -2095,11 +2248,12 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                     3 * len(figure_owner.clashes(again, documents)) + 3 * unmarked + \
                     _faults_41(again, question, contexts) + \
                     3 * len(net_gross.found(again, contexts or ())) + \
-                    3 * len(register_claims.found(again, contexts)) < \
+                    3 * len(register_claims.found(again, contexts)) + \
+                    3 * len(total_check.found(again, total_sources)) < \
                     len(english) + 5 * bool(bare) + 3 * bool(clash) + 3 * len(wrong) + \
                     3 * bool(verdict) + 3 * len(corrected) + 3 * len(lead) + 3 * len(owned) + \
                     3 * (len(unasked) + len(twice) + len(offset)) + _absent_weight(absent) + \
-                    3 * len(mixed) + 3 * len(claims):
+                    3 * len(mixed) + 3 * len(claims) + 3 * len(totals):
                 content, ec, ed = again, ec2, ed2
                 corrected = again_corrected
                 cut = last_done_reason() == "length"
@@ -2127,6 +2281,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                 labels.append(net_gross.LABEL)
             if claims:
                 labels.append(register_claims.LABEL)
+            if totals:
+                labels.append(total_check.LABEL)
     if hungarian and content:
         # Test 8 (X14): a connective the second call wrote again goes word by word; test 9
         # (X40): also one only the second call wrote.
@@ -2260,6 +2416,13 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
             if left:
                 labels.append(LEAD_NOTED_LABEL)
                 notes.append(lead_note(left, script_lang))
+        # 53/2 (AK10): a total still against its listed items (or one only the second
+        # call wrote) is set to their sum and said under the answer
+        content, set_total = total_check.fix(content, total_sources)
+        if set_total:
+            sys.stderr.write("[adapter] answer: total set %s\n" % set_total)
+            labels.append(TOTAL_FIXED_LABEL)
+            notes.append(arith_fixed_note(set_total, script_lang))
     if cut and content:
         content = answer_guard.trim_cut(content, script_lang)
         labels.append(CUT_LABEL)
@@ -2343,11 +2506,17 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
         trace.append(entry)
     timeout = gpu_gate.time_left(timeout)
     deadline = time.monotonic() + timeout if timeout else None
+    if cancel_event is None:
+        # AK16: the thread's abort event (a task's cancel) cuts the call as well
+        cancel_event = gpu_gate.abort_event()
     with gpu_gate.watch_call(OLLAMA_URL) as ticket:
         req = urllib.request.Request(OLLAMA_URL + "/api/chat", data=data,
                                      headers=dict(gpu_gate.call_headers(), **ticket,
                                                   **{"Content-Type": "application/json"}))
-        if not use_stream:
+        if not use_stream and cancel_event is not None and \
+                OLLAMA_URL.lower().startswith("http://"):
+            out = _cancellable_json(req, timeout, cancel_event)
+        elif not use_stream:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 out = json.loads(r.read().decode("utf-8"))
         else:
@@ -2546,10 +2715,14 @@ def generate(question, contexts, lang=None, history=None, task=None,
                                     calculation=office is not None)
         if hybrid_rules:
             system += "\n" + hybrid_rules
+        # AK9: what the answer must not repeat (the company and user profile and the
+        # Office capabilities are meant to be told, so they are not part of it)
+        echo_reference = system
         system += organisation_block()
         if office is not None:
             system += office_block(office.get("drives"), office.get("folders"), lang)
             system += "\n" + office_hybrid_rule(lang)
+            echo_reference += "\n" + office_hybrid_rule(lang)
         user = (
             "CURRENT REQUEST: %s\n\nDOCUMENTS (use only if relevant to this request):\n%s\n\n"
             "%s"
@@ -2579,7 +2752,8 @@ def generate(question, contexts, lang=None, history=None, task=None,
             # has its own rules (office_hybrid_rule).
             content, ec, ed, guards = _guarded_answer(hybrid_call, lang, question, contexts,
                                                       history,
-                                                      names=office is None and bool(contexts))
+                                                      names=office is None and bool(contexts),
+                                                      prompt=echo_reference)
         except GenerationCancelled:
             raise
         except Exception as e:
@@ -2602,14 +2776,17 @@ def generate(question, contexts, lang=None, history=None, task=None,
     if progress_callback is not None:
         chat_kwargs["progress_callback"] = progress_callback
     if conversational:
-        system = persona_for(agent) + organisation_block() + "\n\n" + _build_chat_guard(lang)
+        chat_guard = _build_chat_guard(lang)
+        system = persona_for(agent) + organisation_block() + "\n\n" + chat_guard
         if office is not None:
             system += office_block(office.get("drives"), office.get("folders"), lang)
 
         def chat_call(extra):
             return _chat(system + ("\n\n" + extra if extra else ""), question, **chat_kwargs)
         try:
-            content, ec, ed, guards = _guarded_answer(chat_call, lang, question, None, history)
+            content, ec, ed, guards = _guarded_answer(
+                chat_call, lang, question, None, history,
+                prompt=persona_for(agent) + "\n\n" + chat_guard)
         except GenerationCancelled:
             raise
         except Exception as e:  # noqa: BLE001
@@ -2623,8 +2800,8 @@ def generate(question, contexts, lang=None, history=None, task=None,
     task_block = TASK_INSTRUCTIONS.get(task or "")
     if sample and not task_block:
         task_block = sample_instruction(sample, lang)
-    system = persona_for(agent) + organisation_block() + "\n\n" + _build_guard(
-        lang, has_history=bool(history), office=office, chat=not task_block)
+    guard = _build_guard(lang, has_history=bool(history), office=office, chat=not task_block)
+    system = persona_for(agent) + organisation_block() + "\n\n" + guard
     if office is not None:
         system += office_block(office.get("drives"), office.get("folders"), lang)
     if task_block and task in TASK_HEADINGS and lang in TASK_HEADINGS[task]:
@@ -2662,7 +2839,8 @@ def generate(question, contexts, lang=None, history=None, task=None,
         return _chat(system + ("\n\n" + extra if extra else ""), user, **chat_kwargs)
     try:
         content, ec, ed, guards = _guarded_answer(answer_call, lang, question, contexts, history,
-                                                  names=True)
+                                                  names=True,
+                                                  prompt=persona_for(agent) + "\n\n" + guard)
     except GenerationCancelled:
         raise
     except Exception as e:  # noqa: BLE001

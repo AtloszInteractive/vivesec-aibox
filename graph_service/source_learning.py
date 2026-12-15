@@ -24,6 +24,7 @@ GPU broker). Answers carry the header, counts and per-column shape hints
 from __future__ import annotations
 
 import copy
+import itertools
 import os
 import re
 import sys
@@ -307,6 +308,46 @@ def rule_roles(header: list[str], kinds: list[str]) -> list[str]:
     return roles
 
 
+# A header that names a key: "Order", "Incident", "OrderID", "Ticket no", "Sorszám".
+_ID_NAME = re.compile(r"\b(\w*id|no|nr|num|number|order|incident|ticket|case|\w*szam|"
+                      r"sorszam|azonosito|kod|code|ref|reference)\b")
+ID_COMBO_MAX = 3
+ID_COMBO_SCAN = 8
+
+
+def suggest_record_id(header: list[str], rows, roles: list[str]) -> list[int]:
+    """The columns that identify a row when no column was taken as the record id:
+    one column whose values are all filled and all different (a key-like name
+    first, else the first column), else the shortest combination of up to
+    ID_COMBO_MAX leading columns that is unique together. Only columns still
+    unclaimed (role ignore or text) are used, and only a key that is stable by
+    content: a row number is never suggested (a re-export that reorders or drops
+    rows would give every record another identity). [] when there is none."""
+    body = rows[1:]
+    if not body:
+        return []
+    free = [k for k, h in enumerate(header)
+            if h and roles[k] in ("ignore", "text", "record_id")]
+    values = {k: _cells(rows, k, len(body)) for k in free}
+
+    def unique(ks) -> bool:
+        keys = [tuple(values[k][i] for k in ks) for i in range(len(body))]
+        return all(all(part for part in key) for key in keys) and len(set(keys)) == len(keys)
+
+    single = [k for k in free if unique([k])]
+    named = [k for k in single if _ID_NAME.search(_norm(header[k]))]
+    if named:
+        return [named[0]]
+    if single and single[0] == 0:
+        return [single[0]]
+    scan = [k for k in free if all(values[k])][:ID_COMBO_SCAN]
+    for size in range(2, ID_COMBO_MAX + 1):
+        for ks in itertools.combinations(scan, size):
+            if unique(ks):
+                return list(ks)
+    return []
+
+
 def _learn_prompt(profile: dict) -> str:
     subtypes = "; ".join("%s (%s)" % (s["id"], s["label"]["en"])
                          for s in _person_subtypes(profile).values()) or "none"
@@ -419,6 +460,9 @@ def learn(profile: dict, raw: bytes, filename: str, sheet: str | None = None, ll
         for k, role in enumerate(rule_roles(header, kinds)):
             if role == "record_id":
                 roles[k], source[k] = "record_id", "rule"
+    if "record_id" not in roles:
+        for k in suggest_record_id(header, rows, roles):
+            roles[k], source[k] = "record_id", "rule"
     persons = [k for k, r in enumerate(roles) if r == "person"]
     for k in persons:
         if not sub[k]:

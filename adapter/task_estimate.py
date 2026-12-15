@@ -16,6 +16,12 @@ FLOOR_HIGH = 30.0
 
 UNKNOWN_RUNNING = "after_second_step"
 UNKNOWN_QUEUED = "no_history"
+# AK16: every step is computed; the controls, their corrections and the report have no
+# step count to project from, so a band of the steps would say "under 1 min" however long
+# they take
+UNKNOWN_FINISHING = "finishing"
+# AK16: running longer than most earlier tasks, before the steps give a band
+UNKNOWN_LONGER = "longer_than_usual"
 
 
 def durations(jobs):
@@ -49,6 +55,20 @@ def _band(low, high):
     return max(low, high)
 
 
+def _history_left(past, elapsed):
+    """The band of the time left by the earlier tasks' running times, or None when they
+    are too few, or this one already ran longer than most of them (AK16: no "under 1
+    min" for a task past every earlier one)."""
+    if len(past) < MIN_HISTORY:
+        return None
+    q1, _, q3 = _quartiles(past)
+    if q3 - elapsed <= 0:
+        return None
+    low, high = q1 - elapsed, q3 - elapsed
+    return {"known": True, "basis": "history", "low": round(max(0.0, low)),
+            "high": round(max(_band(low, high), FLOOR_HIGH))}
+
+
 def estimate(job, queue_position, past, now):
     """The estimate of one job as {"known", "low", "high", "basis"|"reason"},
     or None when the job is not queued or running. `past` is durations()."""
@@ -58,15 +78,15 @@ def estimate(job, queue_position, past, now):
         elapsed = max(0.0, now - started) if isinstance(started, (int, float)) else 0.0
         done = int(job.get("progress_done") or 0)
         total = int(job.get("progress_total") or 0)
+        if total > 0 and done >= total:
+            return _history_left(past, elapsed) or {"known": False,
+                                                    "reason": UNKNOWN_FINISHING}
         if total > 0 and done >= MIN_STEPS:
             left = elapsed / done * max(0, total - done)
             return {"known": True, "basis": "steps", "low": round(left * STEP_LOW),
                     "high": round(max(left * STEP_HIGH, FLOOR_HIGH if left < FLOOR_HIGH else 0))}
         if len(past) >= MIN_HISTORY:
-            q1, _, q3 = _quartiles(past)
-            low, high = q1 - elapsed, q3 - elapsed
-            return {"known": True, "basis": "history", "low": round(max(0.0, low)),
-                    "high": round(max(_band(low, high), FLOOR_HIGH))}
+            return _history_left(past, elapsed) or {"known": False, "reason": UNKNOWN_LONGER}
         return {"known": False, "reason": UNKNOWN_RUNNING}
     if status == "queued":
         if len(past) >= MIN_HISTORY:

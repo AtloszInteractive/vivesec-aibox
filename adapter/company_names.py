@@ -66,6 +66,11 @@ _SIGNED = ((re.compile(r"\b([ai])\s*/\s*s\b"), r"\1s"), (re.compile(r"\be\.\s*v\
 MIN_SHORT = 4
 # "Co." between two legal forms ("GmbH & Co. KG") belongs to them.
 _JOINER = "co"
+# The legal forms a name may be cut at when words follow them: the ones no common word
+# spells ("as", "is", "ag", "rt", "ev", "kg", "ug" are words, or parts of a name)
+_CUT_FORMS = {"kft", "zrt", "nyrt", "bt", "kkt", "plc", "llc", "llp", "ltd", "inc", "corp",
+              "gmbh", "aps"}
+_ARTICLE = re.compile(r"^\s*(?:a\s*\(\s*z\s*\)|az|a|the)\s+(?=\w\w)")
 
 
 def fold(text):
@@ -100,6 +105,23 @@ def parts(name):
             break
     if forms and forms[0] == _JOINER:
         words.append(forms.pop(0))
+    if not forms:
+        # 53/1 (AK2): a name written with more words after its legal form ("Példa Kft.
+        # (adatfeldolgozó)", "Felhőtár Zrt. - processor") ends at that form
+        for start in range(1, len(words) - 1):
+            match = next((form for spelling, form in _SPELLINGS
+                          if form in _CUT_FORMS and
+                          tuple(words[start:start + len(spelling)]) == spelling), None)
+            if match:
+                words, forms = words[:start], [match]
+                break
+    if forms:
+        # "a(z) Felhőtár Zrt.", "the SysAdmin Ltd.": the article is no word of the name
+        article = _ARTICLE.match(fold(name))
+        if article:
+            size = len(re.findall(r"[^\W_]+", article.group(0)))
+            if len(words) > size:
+                words = words[size:]
     return tuple(words), " ".join(forms)
 
 

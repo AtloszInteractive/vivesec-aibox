@@ -267,6 +267,22 @@ class ProfileHttpTest(StandaloneHttpCase):
         self.assertEqual([item[1] for item in seen[2:]], ["Hungarian", "Hungarian"])
         self.assertEqual(llm.user_block(), "")
 
+    def test_a_chat_question_is_answered_in_its_own_language_over_the_ui_language(self):
+        seen = []
+
+        def turn(*args, **kwargs):
+            seen.append(args[4] if len(args) > 4 else kwargs.get("lang"))
+
+        english = "What is the deadline of the contract with the supplier?"
+        with patch.object(self.service, "_answer_turn", turn):
+            self.service._answer("anna", ROOM + "/", english, 5, "Hungarian")
+            self.service._answer("anna", ROOM + "/", "Mi a szerződés határideje?", 5, "English")
+            self.service._answer("anna", ROOM + "/", "OK?", 5, "Hungarian")
+            self.service._answer("anna", ROOM + "/", english, 5, "Hungarian", "summary")
+            self.profiles.save("anna", full(language_always=True), 0)
+            self.service._answer("anna", ROOM + "/", english, 5, "Hungarian")
+        self.assertEqual(seen, ["English", "Hungarian", "Hungarian", "Hungarian", "Hungarian"])
+
     def test_a_deleted_user_loses_the_profile(self):
         self.profiles.save("anna", full(), 0)
         with patch.object(self.service.Handler, "_trusted_channel", return_value=True):
