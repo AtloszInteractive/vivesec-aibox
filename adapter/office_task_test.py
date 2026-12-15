@@ -305,6 +305,56 @@ class SlotModelTest(unittest.TestCase):
         self.assertEqual((limits.step_seconds, limits.fix_seconds),
                          (120.0, office_agent.DEFAULT_FIX_SECONDS))
 
+    def test_ak16_the_phase_bounds_come_from_the_settings(self):
+        conf = office_task.settings({"ADAPTER_TASK_REPORT_SECONDS": "120",
+                                     "ADAPTER_TASK_DECK_SECONDS": "5",
+                                     "ADAPTER_TASK_TEMPLATE_SECONDS": "x"})
+        self.assertEqual((conf["report_seconds"], conf["deck_seconds"], conf["template_seconds"]),
+                         (120.0, office_task.DEFAULT_PHASE_SECONDS,
+                          office_task.DEFAULT_PHASE_SECONDS))
+
+
+class PhaseTest(unittest.TestCase):
+    def test_the_time_ends_a_wait_the_slot_holds_and_says_it_expired(self):
+        # AK16 follow-up: the report, the deck and the template phase each have their own time
+        heavy = scheduler.HeavyScheduler(lambda *a, **k: None, workers=1)
+        self.addCleanup(heavy.stop)
+        held, release = threading.Event(), threading.Event()
+
+        def holder():
+            with heavy.slot("other", "u2", "/d"):
+                held.set()
+                release.wait(10)
+        threading.Thread(target=holder, daemon=True).start()
+        self.assertTrue(held.wait(5))
+        self.addCleanup(release.set)
+        task_cancel = threading.Event()
+        started = time.monotonic()
+        with office_task.Phase(task_cancel, 0.4) as phase:
+            model = office_task.SlotModel(lambda: heavy.slot("job", "u", "/d"), phase.stop,
+                                          lambda *a, **k: "never")
+            with self.assertRaises((office_agent.AgentError, gpu_gate.OutOfTime)):
+                model("s", "u")
+        self.assertLess(time.monotonic() - started, 4)
+        self.assertTrue(phase.timed_out())
+        self.assertFalse(task_cancel.is_set())
+        self.assertIsNone(gpu_gate.remaining())
+
+    def test_the_tasks_cancel_stops_the_phase_without_expiring_it(self):
+        task_cancel = threading.Event()
+        with office_task.Phase(task_cancel, 30) as phase:
+            threading.Timer(0.2, task_cancel.set).start()
+            self.assertTrue(phase.stop.wait(3))
+        self.assertFalse(phase.expired)
+
+    def test_a_phase_that_finishes_in_time_is_not_expired(self):
+        with office_task.Phase(threading.Event(), 0.3) as phase:
+            self.assertFalse(phase.stop.is_set())
+            self.assertGreater(phase.left(), 0)
+        time.sleep(0.5)
+        self.assertFalse(phase.expired)
+        self.assertFalse(phase.stop.is_set())
+
 
 if __name__ == "__main__":
     unittest.main()

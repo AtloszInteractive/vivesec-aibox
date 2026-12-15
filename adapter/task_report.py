@@ -133,6 +133,12 @@ STOP_CODES = ("model_error", "model_timeout", "model_context", "cancelled", "mod
               "refine_unverified", "refine_dropped", "no_text", "assumed", "letter_template")
 
 
+# The stop code of a task whose phase after the calculation (report, deck, template) ran out
+# of its time; the phases are in report["phase_limits"].
+PHASE_LIMIT = "phase_time_limit"
+PHASES = ("report", "deck", "deck_check", "template")
+
+
 class ReportError(Exception):
     pass
 
@@ -191,6 +197,48 @@ TEXT = {
     "stop_time_limit": ("The task reached its time limit.", "A feladat elérte az időkorlátot.",
                         "Opgaven nåede sin tidsgrænse.",
                         "Die Aufgabe hat ihr Zeitlimit erreicht."),
+    # AK16 follow-up (53/6): a phase after the calculation ran out of its own time
+    "stop_phase_report": ("The editor's wording of the report did not finish within its time "
+                          "limit: the computed tables and figures are given with the code's "
+                          "own wording.",
+                          "A jelentés szerkesztői szövege nem készült el az időkorláton belül: "
+                          "a kiszámolt táblák és számok a kód saját megfogalmazásával "
+                          "szerepelnek.",
+                          "Redaktørens formulering af rapporten blev ikke færdig inden for "
+                          "tidsgrænsen: de beregnede tabeller og tal er givet med kodens egen "
+                          "formulering.",
+                          "Die redaktionelle Formulierung des Berichts wurde nicht innerhalb "
+                          "des Zeitlimits fertig: die berechneten Tabellen und Zahlen stehen "
+                          "mit der eigenen Formulierung des Codes da."),
+    "stop_phase_deck": ("The presentation was not finished within its time limit, so it is "
+                        "missing from the result.",
+                        "A prezentáció nem készült el az időkorláton belül, ezért hiányzik az "
+                        "eredményből.",
+                        "Præsentationen blev ikke færdig inden for tidsgrænsen og mangler "
+                        "derfor i resultatet.",
+                        "Die Präsentation wurde nicht innerhalb des Zeitlimits fertig und "
+                        "fehlt daher im Ergebnis."),
+    "stop_phase_deck_check": ("The visual check of the presentation did not finish within its "
+                              "time limit: the deck is given as planned, without the check.",
+                              "A prezentáció vizuális ellenőrzése nem készült el az "
+                              "időkorláton belül: a prezentáció az ellenőrzés nélkül, a "
+                              "tervezett formában szerepel.",
+                              "Den visuelle kontrol af præsentationen blev ikke færdig inden "
+                              "for tidsgrænsen: præsentationen er givet som planlagt, uden "
+                              "kontrol.",
+                              "Die visuelle Prüfung der Präsentation wurde nicht innerhalb "
+                              "des Zeitlimits fertig: die Präsentation steht wie geplant da, "
+                              "ohne Prüfung."),
+    "stop_phase_template": ("Filling the sample did not finish within its time limit, so the "
+                            "filled file is missing; the task's own report is given.",
+                            "A minta kitöltése nem készült el az időkorláton belül, ezért a "
+                            "kitöltött fájl hiányzik; a feladat saját jelentése szerepel.",
+                            "Udfyldningen af skabelonen blev ikke færdig inden for "
+                            "tidsgrænsen, så den udfyldte fil mangler; opgavens egen rapport "
+                            "er givet.",
+                            "Das Ausfüllen der Vorlage wurde nicht innerhalb des Zeitlimits "
+                            "fertig, daher fehlt die ausgefüllte Datei; der eigene Bericht der "
+                            "Aufgabe steht da."),
     "stop_data_missing": ("The selected files lack data the calculation needs (see the open "
                           "questions), and nothing could be computed without it.",
                           "A kiválasztott fájlokból hiányoznak a számításhoz szükséges adatok "
@@ -3891,6 +3939,32 @@ def _screen_texts(report):
     report["not_computed_lines"] = _not_computed_lines(report)
 
 
+def phase_limited(report, result, phase):
+    """AK16 follow-up: a phase after the calculation (`phase` in PHASES) ran out of its own
+    time. What was finished stays: a done result is partial, naming the missing output in
+    the report's language (an earlier stop keeps its own reason; the phase is then a note
+    among the assumptions)."""
+    if phase not in PHASES:
+        raise ValueError("unknown phase %r" % (phase,))
+    lang = report["lang"]
+    if phase not in report.setdefault("phase_limits", []):
+        report["phase_limits"].append(phase)
+    note = phrase("stop_phase_" + phase, lang)
+    if report.get("status") == DONE:
+        report["status"] = PARTIAL
+        report["status_line"] = phrase("status_partial", lang)
+    if result.get("status") == DONE:
+        result["status"] = PARTIAL
+    if not report.get("stop_code") and not report.get("stopped"):
+        report["stop_code"] = PHASE_LIMIT
+        report["stopped"] = note
+        if not isinstance(result.get("error"), dict):
+            result["error"] = {"code": PHASE_LIMIT, "message": note}
+    elif report.get("stop_code") != PHASE_LIMIT:
+        report["assumptions"].append(note)
+    _screen_texts(report)
+
+
 # -- rendering -------------------------------------------------------------------------
 
 def _control_state(control, lang):
@@ -3923,6 +3997,9 @@ def _origin_note(table, lang, rows, report=None):
 
 def _stop_reason(report):
     code = report.get("stop_code")
+    if code == PHASE_LIMIT and report.get("phase_limits"):
+        return " ".join(phrase("stop_phase_" + name, report["lang"])
+                        for name in report["phase_limits"])
     if code == "data_missing" and report.get("tables"):
         return phrase("stop_data_missing_partial", report["lang"])
     return phrase("stop_" + code if code in STOP_CODES else "stop_other", report["lang"])

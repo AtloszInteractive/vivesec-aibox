@@ -920,6 +920,53 @@ class CustomerTextTest(unittest.TestCase):
             self.assertIn("Üres 9", package.read("xl/worksheets/sheet1.xml").decode("utf-8"))
 
 
+class PhaseLimitTest(unittest.TestCase):
+    """AK16 follow-up: a phase after the calculation that ran out of its time leaves the
+    result partial, naming the missing output in the report's language."""
+
+    WORDS = {"English": "The presentation was not finished",
+             "Hungarian": "A prezentáció nem készült el",
+             "Danish": "Præsentationen blev ikke færdig",
+             "German": "Die Präsentation wurde nicht innerhalb"}
+
+    def test_a_done_result_turns_partial_and_names_the_missing_deck_in_every_language(self):
+        for lang, words in self.WORDS.items():
+            result = fake_result(lang=lang)
+            report = tr.describe(result, None)
+            self.assertEqual(report["status"], "done")
+            tr.phase_limited(report, result, "deck")
+            self.assertEqual((report["status"], result["status"], report["stop_code"]),
+                             ("partial", "partial", tr.PHASE_LIMIT), lang)
+            self.assertIn(words, report["stop_line"], lang)
+            self.assertEqual(result["error"]["code"], tr.PHASE_LIMIT)
+            self.assertEqual(report["status_line"], tr.phrase("status_partial", report["lang"]))
+
+    def test_every_phase_has_its_wording_in_all_four_languages(self):
+        for phase in tr.PHASES:
+            texts = {tr.phrase("stop_phase_" + phase, lang) for lang in ("en", "hu", "da", "de")}
+            self.assertEqual(len(texts), 4, phase)
+
+    def test_an_earlier_stop_keeps_its_reason_and_the_phase_is_a_note(self):
+        result = stopped_result()
+        report = tr.describe(result, None)
+        tr.phase_limited(report, result, "template")
+        self.assertEqual(report["stop_code"], "time_limit")
+        self.assertEqual(report["stop_line"], tr.phrase("stop_time_limit", report["lang"]))
+        self.assertIn(tr.phrase("stop_phase_template", report["lang"]), report["assumptions"])
+        self.assertEqual(report["status"], "partial")
+
+    def test_two_phases_are_both_named_in_the_stop_line(self):
+        result = fake_result(lang="English")
+        report = tr.describe(result, None)
+        tr.phase_limited(report, result, "report")
+        tr.phase_limited(report, result, "template")
+        self.assertEqual(report["phase_limits"], ["report", "template"])
+        self.assertIn("editor's wording", report["stop_line"])
+        self.assertIn("Filling the sample", report["stop_line"])
+        with self.assertRaises(ValueError):
+            tr.phase_limited(report, result, "nothing")
+
+
 class LetterWorkbookTest(unittest.TestCase):
     """48/5 (AH3): the workbook of a result that is a letter has its tables on the first
     sheet, never an empty "Result tables" part, and the trace last."""

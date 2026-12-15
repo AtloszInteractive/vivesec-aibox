@@ -18,7 +18,10 @@ import ipaddress
 import json
 import os
 import sys
+import threading
 from urllib.parse import urlsplit
+
+import llm
 
 DEFAULT_TIMEOUT = 240.0
 MAX_REPLY = 200 * 1024 * 1024
@@ -77,14 +80,33 @@ class DeckRenderer:
     def enabled(self):
         return self.address is not None
 
-    def _request(self, method, path, body=None, headers=None):
-        conn = http.client.HTTPConnection(self.address[0], self.address[1], timeout=self.timeout)
+    def _request(self, method, path, body=None, headers=None, abort=None, seconds=None):
+        """`abort` (an Event): when it is set the connection is cut, so the call ends at
+        once; `seconds` lowers the time-out below the renderer's own."""
+        timeout = self.timeout if not seconds else max(1.0, min(self.timeout, seconds))
+        conn = http.client.HTTPConnection(self.address[0], self.address[1], timeout=timeout)
+        finished = threading.Event()
+
+        def cut():
+            while not finished.is_set():
+                if abort.wait(0.1):
+                    while not finished.is_set():
+                        sock = conn.sock
+                        if sock is not None:
+                            llm._hang_up(conn)
+                            return
+                        finished.wait(0.02)
+                    return
+
+        if abort is not None:
+            threading.Thread(target=cut, name="deck-render-abort", daemon=True).start()
         try:
             conn.request(method, path, body=body, headers=headers or {})
             response = conn.getresponse()
             data = response.read(MAX_REPLY + 1)
             return response.status, data
         finally:
+            finished.set()
             conn.close()
 
     def healthy(self):
@@ -96,15 +118,19 @@ class DeckRenderer:
             return False
         return status == 200
 
-    def render(self, data, width=None):
-        """[PNG bytes of each slide] of the .pptx `data`, or None."""
+    def render(self, data, width=None, abort=None, seconds=None):
+        """[PNG bytes of each slide] of the .pptx `data`, or None. `abort` and `seconds`
+        bound the call (the task's deck phase): cut when the event is set, and within the
+        seconds."""
         if not self.enabled or not data:
+            return None
+        if abort is not None and abort.is_set():
             return None
         headers = {"Content-Type": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
         if width:
             headers["X-Render-Width"] = str(int(width))
         try:
-            status, body = self._request("POST", "/render", data, headers)
+            status, body = self._request("POST", "/render", data, headers, abort, seconds)
         except (OSError, http.client.HTTPException) as error:
             _warn("renderer unreachable: %s" % type(error).__name__)
             return None

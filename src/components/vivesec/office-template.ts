@@ -167,6 +167,13 @@ export function noticeLine(notice: TemplateNotice, tm: Tm): NoticeLine | null {
       );
     case "template_fill_failed":
       return line("warn", tm("The sample could not be filled, so the task made its own report."));
+    case "template_time_limit":
+      return line(
+        "warn",
+        tm(
+          "Filling the sample did not finish within its time limit, so the task made its own report.",
+        ),
+      );
     case "input_cleared":
       return line(
         "info",

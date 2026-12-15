@@ -3775,6 +3775,9 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TASK_MAX_SECONDS` | `1800` | Run time of one task (60..14400), the waits for the heavy slot and the GPU included (AK16). |
 | `ADAPTER_TASK_STEP_SECONDS` | `900` | Run time of one step of a task (60..14400), waits included, within the task's; past it the task stops as `time_limit` with what it has (AK16). |
 | `ADAPTER_TASK_FIX_SECONDS` | `900` | Run time of one round of corrections after a failed control (60..14400), within the task's; past it the task stops as `time_limit`, partial (AK16). |
+| `ADAPTER_TASK_REPORT_SECONDS` | `900` | Run time of a task's report phase (60..14400), waits included; past it the editor's wording is left out and the task is partial (`phase_time_limit`, AK16 follow-up). |
+| `ADAPTER_TASK_DECK_SECONDS` | `900` | Run time of a task's presentation phase (60..14400): the deck's model calls, the renderer's pictures, the visual check; past it the deck is left out or kept unchecked, partial. |
+| `ADAPTER_TASK_TEMPLATE_SECONDS` | `900` | Run time of filling a task's sample (60..14400); past it the own report is the output (`template_time_limit`), partial. |
 | `ADAPTER_TASK_SQL_TIMEOUT` | `5.0` | Seconds one SQL query may run (0.5..120). |
 | `ADAPTER_TASK_QUEUE_MAX` | `3` | Tasks one user may have waiting (1..20). |
 | `ADAPTER_TASK_SUGGEST_SECONDS` | `60` | Seconds the task classifier call may take, waits included (5..600); past it the message is uncertain. |
@@ -4471,7 +4474,17 @@ corrections have bounds of their own (`ADAPTER_TASK_STEP_SECONDS`,
 checkpoints between its queries. A cancel cuts the model call under way: the task's
 cancel event is the call's abort event (`gpu_gate.abort_on`), the slot and GPU waits end,
 and the non-streamed call's connection is hung up, so the machine gate ends the model
-server's call. With every step computed the estimate gives no band (`finishing`), nor one
+server's call. AK16 follow-up (53/6): the phases after the calculation have bounds of
+their own, the slot and GPU waits counted (`office_task.Phase`, `gpu_gate.within`): the
+report's editor or writer (`ADAPTER_TASK_REPORT_SECONDS`), the deck (its model calls, the
+renderer's slide pictures and the visual check, `ADAPTER_TASK_DECK_SECONDS`) and the sample
+fill (`ADAPTER_TASK_TEMPLATE_SECONDS`), 900 s each. A cancel ends a phase as before; the
+time ending one does not fail or hang the task: the finished result stays, now `partial`,
+with the stop code `phase_time_limit` (`task_report.phase_limited`) naming what is missing
+in the report's language (the editor's text left to the code's wording, the deck left out
+or kept without its check, the sample not filled: notice `template_time_limit`, the own
+report instead; an earlier stop keeps its reason, the phase is a note). The renderer's
+call is cut by the same event (`DeckRenderer.render(abort=, seconds=)`). With every step computed the estimate gives no band (`finishing`), nor one
 from the earlier tasks once this one ran past most of them (`longer_than_usual`). A job
 the adapter's own restart cut (an update, a new time zone) is `interrupted` with
 `error: "adapter_restart"`, worded "Interrupted by a restart" like the box's. A planner prompt the model
@@ -4888,7 +4901,7 @@ structure, constant text, form and formulas; it is **never data**.
   (`reason`: layout_unsupported, range_not_resizable,
   reference_not_rewritable, mapping_failed, too_many_rows, nothing_to_fill,
   and for a presentation no_layout, master_unsupported, master_invalid),
-  `template_fill_failed`, `input_cleared`, `column_cleared`, `range_empty`,
+  `template_fill_failed`, `template_time_limit`, `input_cleared`, `column_cleared`, `range_empty`,
   `formulas_not_computed`, `control_failed`, `slides_cut` (`count`), `rows_cut` (`count`),
   `assumed_input` (`inputs`), `period_updated`, `period_unfilled` (`cells`),
   `kept_from_sample` (`slots`),

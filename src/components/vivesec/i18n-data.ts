@@ -580,6 +580,11 @@ const M: Record<string, Tri> = {
     "Skabelonen kunne ikke udfyldes ({reason}), så opgaven lavede sin egen rapport.",
     "Die Vorlage konnte nicht ausgefüllt werden ({reason}); daher hat die Aufgabe ihren eigenen Bericht erstellt.",
   ],
+  "Filling the sample did not finish within its time limit, so the task made its own report.": [
+    "A minta kitöltése nem készült el az időkorláton belül, ezért a feladat a saját riportját készítette el.",
+    "Udfyldningen af skabelonen blev ikke færdig inden for tidsgrænsen, så opgaven lavede sin egen rapport.",
+    "Das Ausfüllen der Vorlage wurde nicht innerhalb des Zeitlimits fertig; daher hat die Aufgabe ihren eigenen Bericht erstellt.",
+  ],
   "The sample could not be filled, so the task made its own report.": [
     "A mintát nem sikerült kitölteni, ezért a feladat a saját riportját készítette el.",
     "Skabelonen kunne ikke udfyldes, så opgaven lavede sin egen rapport.",
