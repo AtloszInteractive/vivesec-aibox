@@ -86,12 +86,12 @@ class ClearRowsTest(unittest.TestCase):
         source = ("abrechnung", ["Belegnr.", "Betrag"],
                   [["B-%d" % number, 50.0] for number in range(1, 7)])
         every = [["B-%d" % number, "Ja" if number > 2 else "Nein"] for number in range(1, 7)]
-        output = {"name": "Fehlende Belege – Prüfstatus", "columns": ["Belegnr.", "Status"],
+        output = {"name": "Fehlende Belege", "columns": ["Belegnr.", "Status"],
                   "rows": every}
         self.assertEqual(uniform_checks.full_lists([output], [source]),
-                         [("Fehlende Belege – Prüfstatus", 6, "abrechnung")])
+                         [("Fehlende Belege", 6, "abrechnung")])
         some = dict(output, rows=every[:2])
-        status = dict(output, name="Prüfstatus aller Belege")
+        status = dict(output, name="Fehlende Belege – Prüfstatus jeder Position")
         self.assertEqual(uniform_checks.full_lists([some, status], [source]), [])
 
     def test_only_the_exceptions_or_a_full_check_pass(self):

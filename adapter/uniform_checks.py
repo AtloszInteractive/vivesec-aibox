@@ -34,7 +34,6 @@ Stdlib only.
 import re
 
 import company_names
-import item_checks
 import tablestore
 import value_compare
 
@@ -60,10 +59,19 @@ _CLEAR = {"ok", "okay", "in ordnung", "i.o", "i. o", "passt", "korrekt", "richti
 # A problem word anywhere in a cell: "Betragsabweichung", "hibás", "mismatch".
 _PROBLEM = re.compile(r"abweich|fehl|falsch|unrichtig|hiany|hibas|elter|differ|mismatch|missing|"
                       r"wrong|incorrect|error|mangl|afvig|fejl")
-# An output whose title says it lists only the exceptions: the missing and the faulty.
+# An output whose title says it lists only the missing or the faulty items, and not one that
+# says it covers all of them (a status, an overview, a matrix of the deviations).
 _LISTS_EXCEPTIONS = re.compile(
-    item_checks._EXCEPTIONS.pattern + r"|(?<![a-z])(?:faulty|incorrect|erroneous|wrong|feil)"
-    r"|hibas|fehlerhaft|falsch|unrichtig")
+    r"(?<![a-z])(?:missing|faulty|incorrect|erroneous|wrong|manglende|fejlbehaft)"
+    r"|fehlend|fehlerhaft|falsch|unrichtig|hianyz|hibas")
+_COVERS_ALL = re.compile(
+    r"status|allapot|prufung|prufen|check|review|ellenor|overview|summary|ubersicht|uberblick|"
+    r"matrix|(?<![a-z])(?:all|every|each|alle|jede\w*|minden\w*|osszes\w*)(?![a-z])")
+
+
+def _promises_exceptions(title):
+    title = _fold(title)
+    return bool(_LISTS_EXCEPTIONS.search(title)) and not _COVERS_ALL.search(title)
 
 
 def _fold(value):
@@ -164,7 +172,7 @@ def clear_rows(outputs):
     out = []
     for output in outputs or ():
         title = str(output.get("name") or "")
-        if not _LISTS_EXCEPTIONS.search(_fold(title)):
+        if not _promises_exceptions(title):
             continue
         headers = list(output.get("columns") or output.get("keys") or [])
         rows = [list(row) for row in output.get("rows") or []]
@@ -192,7 +200,7 @@ def full_lists(outputs, sources):
     for output in outputs or ():
         title = str(output.get("name") or "")
         rows = [list(row) for row in output.get("rows") or []]
-        if len(rows) < MIN_ROWS or not _LISTS_EXCEPTIONS.search(_fold(title)):
+        if len(rows) < MIN_ROWS or not _promises_exceptions(title):
             continue
         covered = _covered(rows, sources)
         if covered:
