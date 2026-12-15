@@ -602,6 +602,16 @@ class TableSlideTest(unittest.TestCase):
         self.assertEqual([s["title"] for s in slides], ["Summary (1/2)", "Summary (2/2)"])
         self.assertNotIn("table", slides[0])
         self.assertEqual(len(slides[1]["table"]["rows"]), 8)
+        # AL11: a slide of a deck of the asked number of slides stays one slide, its text the
+        # notes; a long text without a table is not carried over either
+        slide["fixed"] = True
+        slides = pptx_master.split_slides([slide])
+        self.assertEqual(len(slides), 1)
+        self.assertEqual(len(slides[0]["table"]["rows"]), 8)
+        self.assertEqual(slides[0]["bullets"], [])
+        self.assertIn("a line of text that is quite long.", slides[0]["notes"])
+        text = dict(slide, table=None)
+        self.assertEqual(pptx_master.split_slides([text]), [text])
 
     def test_a_table_on_a_company_master_continues_too_and_passes_the_check(self):
         raw = build([DECK[0], long_table(40), DECK[-1]])
@@ -638,6 +648,13 @@ class TableSlideTest(unittest.TestCase):
         self.assertEqual(lost[0]["cut_rows"], shown - kept)
         self.assertIn("További %d sor nem látható" % lost[0]["cut_rows"], lost[0]["note"])
         self.assertIn("Every row is in the workbook.", lost[0]["note"])
+        # AL11: the counter says what is left; one slide left has none
+        parts = [s["title"] for s in capped if s.get("chain") is not None]
+        self.assertEqual(parts, ["Summary (%d/%d)" % (n, len(parts))
+                                 for n in range(1, len(parts) + 1)])
+        capped, _ = pptx_master.cap(slides, max_slides=4, lang="hu")
+        self.assertEqual([s["title"] for s in capped],
+                         ["Q4 2026 sales", "Summary", "Next", "Sources"])
 
     def test_the_task_deck_tells_the_cut_rows_in_a_notice(self):
         report = {"title": "T", "lang": "en"}

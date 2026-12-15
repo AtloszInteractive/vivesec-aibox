@@ -165,7 +165,16 @@ def cap(slides, max_slides=None, lang="en"):
             last = slides[left[-1]]
             slides[left[-1]] = _cut_note(dict(last, note=last.get("note") or note)
                                          if last.get("table") else last, rows, lang)
+        for number, i in enumerate(left, 1):
+            # the counter of what is left: "Title (1/2)" alone is "Title"
+            title = _PART_TITLE.sub("", str(slides[i].get("title") or ""))
+            slides[i] = dict(slides[i], title=title if len(left) == 1 else
+                             "%s (%d/%d)" % (title, number, len(left)),
+                             part=(number, len(left)))
     return slides, cut
+
+
+_PART_TITLE = re.compile(r" \(\d+/\d+\)$")
 
 
 def _chunks(lines):
@@ -286,9 +295,16 @@ def split_slides(slides, area=None):
             [("p", text) for text in slide.get("body") or []]
         chunks = _chunks(lines)
         if slide.get("table"):
-            out.extend(_table_slides(slide, chunks, area, len(out)))
+            made = _table_slides(slide, chunks, area, len(out))
+            if slide.get("fixed") and len(made) > 1 and "table" not in made[0]:
+                # AL11: a deck of the asked number of slides: the text that leaves the
+                # table no room on its slide is the presenter's
+                notes = [slide.get("notes")] + [text for _, text in lines]
+                made = _table_slides(dict(slide, bullets=[], body=[], notes="\n".join(
+                    filter(None, notes))), [], area, len(out))
+            out.extend(made)
             continue
-        if len(chunks) <= 1:
+        if len(chunks) <= 1 or slide.get("fixed"):
             out.append(slide)
             continue
         for number, chunk in enumerate(chunks, 1):
@@ -1275,7 +1291,8 @@ def prepare(package, inputs, model, conf):
     template = Template(package)
     lang = report.get("lang") or "en"
     slides, cut = cap(split_slides(offered(task_report.deck_slides(report), template),
-                                   template.area(template.content)), lang=lang)
+                                   template.area(template.content)),
+                      max_slides=task_report.deck_limit(report), lang=lang)
     plan = {"slides": slides, "title": report.get("title") or "", "lang": lang}
     write(package, plan, conf)      # the deck passes the closed check now, not at the save
     notices = [{"code": "slides_cut", "count": cut}] if cut else []
