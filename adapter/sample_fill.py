@@ -32,6 +32,7 @@ Notice codes are stable (the page words them, S8):
                                  `broken`: its stored file is missing or changed)
     template_fallback            the filler gave up (`reason`, see the filler)
     template_fill_failed         an unexpected error; the own report instead
+    template_time_limit          the fill did not finish within ADAPTER_TASK_TEMPLATE_SECONDS
     assumed_input                a task with a sample went on without inputs no source holds
                                  (`inputs`: their names, as the task's questions of kind
                                  `missing_input` say); what needs them is left unfilled
@@ -71,6 +72,7 @@ UNSUPPORTED = "template_unsupported_format"
 INVALID = "template_invalid"
 GAVE_UP = "template_fallback"
 FAILED = "template_fill_failed"
+TIME_LIMIT = "template_time_limit"
 
 _ON = ("on", "true", "1", "yes")
 _OFF = ("off", "false", "0", "no")
@@ -365,6 +367,12 @@ def _record(path, raw, status, notices, fmt=None, plan=None, controls=None, summ
     return {"format": fmt or format_of(path), "status": status,
             "sample": _sample(path, raw, library), "notices": notices,
             "controls": list(controls or []), "summary": dict(summary or {}), "plan": plan}
+
+
+def timed_out(path, raw, library=None):
+    """AK16 follow-up: the record of a sample whose fill did not finish within the template
+    phase's time: not filled, the own report instead."""
+    return _record(path, raw, FALLBACK, [{"code": TIME_LIMIT}], library=library)
 
 
 def skipped(path, conf, library=None):

@@ -5663,6 +5663,45 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_TASK_REPORT_SECONDS",
+      "component": "adapter",
+      "category": "limits",
+      "type": "float",
+      "default": "900",
+      "allowed": "60..14400",
+      "fail_safe": "Out of range or not a number falls back to 900 s with a warning; past it the editor's wording of the report is left out (the code words the report from what was computed) and the task is partial, the stop naming the report phase (4 languages).",
+      "impact": "AK16 follow-up: the run time of the report phase of a task (the editor's or the writer's model calls, slot and GPU waits included). A stop of the task cuts the phase at once.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_TASK_DECK_SECONDS",
+      "component": "adapter",
+      "category": "limits",
+      "type": "float",
+      "default": "900",
+      "allowed": "60..14400",
+      "fail_safe": "Out of range or not a number falls back to 900 s with a warning; past it a deck not yet planned is left out, and a planned one is kept without its visual check (the renderer call is cut); the task is partial, the stop naming the missing output (4 languages).",
+      "impact": "AK16 follow-up: the run time of the presentation phase of a task (the deck's model calls, the slide pictures of the deck renderer, the visual check). A stop of the task cuts the phase at once.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_TASK_TEMPLATE_SECONDS",
+      "component": "adapter",
+      "category": "limits",
+      "type": "float",
+      "default": "900",
+      "allowed": "60..14400",
+      "fail_safe": "Out of range or not a number falls back to 900 s with a warning; past it the sample is not filled (notice template_time_limit), the task's own report is the output and the task is partial, the stop naming the missing file (4 languages).",
+      "impact": "AK16 follow-up: the run time of filling a sample (template) after the task, its model calls and waits included. A stop of the task cuts the phase at once.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_TASK_SQL_TIMEOUT",
       "component": "adapter",
       "category": "limits",

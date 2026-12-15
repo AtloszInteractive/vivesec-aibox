@@ -5065,26 +5065,65 @@ def _task_job(job_id, user, drive, cancel_event=None):
         on_call()
         report = None
 
+        def run_phase(seconds, work):
+            """AK16 follow-up: `work(phase)` within its own time (the report, the deck and
+            the template fill each get one): (its value, whether the time ran out). A
+            model call or wait cut by the time comes up as a cancel of the task's model
+            and is told from a real cancel here: the value is then None."""
+            with office_task.Phase(cancel_event, seconds) as phase:
+                try:
+                    return work(phase), phase.expired
+                except Exception as e:  # noqa: BLE001 -- a stop the time caused
+                    if cancel_event.is_set() or not phase.timed_out():
+                        raise
+                    if not isinstance(e, (office_agent.AgentError, gpu_gate.OutOfTime,
+                                          gpu_gate.Aborted, llm.GenerationCancelled)) and \
+                            getattr(e, "code", None) != "cancelled":
+                        sys.stderr.write("[adapter] task %s: a phase out of time stopped on "
+                                         "%s: %s\n" % (job_id, type(e).__name__, e))
+                    return None, True
+
+        def written_report(work):
+            """The report of `work(phase)`; past the report phase's time the editor's text is
+            left out (the code words the report) and the result is partial."""
+            found, expired = run_phase(conf["report_seconds"], work)
+            if found is None:
+                found = task_report.describe(result, None, store=store, texts=texts)
+            if expired:
+                task_report.phase_limited(found, result, "report")
+            return found
+
         def plan_deck(report):
             # B3: a deck follows the slides the request or an outline file lists.
-            deck = deck_outline.plan(
-                report, result, query, texts,
-                office_task.SlotModel(slot, cancel_event, inner),
-                company=company_profile.document_facts(COMPANY.facts(),
-                                                       _clearance_of(access)),
-                store=store, sample=sample)
-            if deck:
-                report["deck"] = deck
-            if deck and DECK_RENDER.enabled and deck_vision.applies(report) and \
-                    not cancel_event.is_set():
-                # item 7: the model looks at the drawn slides; the code fixes what it names
-                JOBS.stage(user, drive, job_id, "deck_check", 0, 0)
-                deck_vision.check(
-                    report,
-                    lambda checked: office_task.render(
-                        checked, "pptx", master=_schedule_master(req_scope, access),
-                        logo=_company_logo()),
-                    DECK_RENDER.render, office_task.SlotModel(slot, cancel_event, inner))
+            def work(phase):
+                model = office_task.SlotModel(slot, phase.stop, inner)
+                deck = deck_outline.plan(
+                    report, result, query, texts, model,
+                    company=company_profile.document_facts(COMPANY.facts(),
+                                                           _clearance_of(access)),
+                    store=store, sample=sample)
+                if phase.expired:
+                    # a deck the time cut short is left out, not half made
+                    return
+                if deck:
+                    report["deck"] = deck
+                if deck and DECK_RENDER.enabled and deck_vision.applies(report) and \
+                        not cancel_event.is_set():
+                    # item 7: the model looks at the drawn slides; the code fixes what it names
+                    JOBS.stage(user, drive, job_id, "deck_check", 0, 0)
+                    deck_vision.check(
+                        report,
+                        lambda checked: office_task.render(
+                            checked, "pptx", master=_schedule_master(req_scope, access),
+                            logo=_company_logo()),
+                        lambda data, width=None: DECK_RENDER.render(
+                            data, width, abort=phase.stop, seconds=phase.left()),
+                        model)
+
+            _, expired = run_phase(conf["deck_seconds"], work)
+            if expired and not cancel_event.is_set():
+                task_report.phase_limited(report, result,
+                                          "deck_check" if report.get("deck") else "deck")
 
         if mode == "inventory" and not cancel_event.is_set():
             # The inventory's tables and texts are worded by the code: no editor call.
@@ -5097,19 +5136,20 @@ def _task_job(job_id, user, drive, cancel_event=None):
             # written from the result it refines and keeps its unnamed parts. X20: so is
             # a task over documents only whose planner found nothing to compute.
             JOBS.stage(user, drive, job_id, "report", 0, 0)
-            report = prose_task.finish(result, office_task.SlotModel(slot, cancel_event, inner),
-                                       texts, store=store, background=background,
-                                       context=request.get("context"),
-                                       previous=_refined_report(user, drive, request),
-                                       sender=_letter_sender(mine, access))
+            report = written_report(lambda phase: prose_task.finish(
+                result, office_task.SlotModel(slot, phase.stop, inner),
+                texts, store=store, background=background,
+                context=request.get("context"),
+                previous=_refined_report(user, drive, request),
+                sender=_letter_sender(mine, access)))
             if result["status"] == office_agent.DONE:
                 plan_deck(report)
         elif not cancel_event.is_set() and result["status"] in (office_agent.DONE,
                                                                 office_agent.PARTIAL):
             JOBS.stage(user, drive, job_id, "report", 0, 0)
-            report = task_report.describe(result, office_task.SlotModel(slot, cancel_event,
-                                                                        inner),
-                                          store=store, texts=texts, background=background)
+            report = written_report(lambda phase: task_report.describe(
+                result, office_task.SlotModel(slot, phase.stop, inner),
+                store=store, texts=texts, background=background))
             plan_deck(report)
         elif not cancel_event.is_set() and result["status"] == office_agent.FAILED:
             # K1: nothing was computed: the panel still says why and what is missing,
@@ -5124,9 +5164,14 @@ def _task_job(job_id, user, drive, cancel_event=None):
             if problem:
                 fill = sample_fill.broken(library, sample_fill.format_of(sample), problem)
             else:
-                fill = _task_fill(sample, sample_raw, result, store, texts, request,
-                                  office_task.SlotModel(slot, cancel_event, inner),
-                                  library, report, access)
+                fill, expired = run_phase(conf["template_seconds"], lambda phase: _task_fill(
+                    sample, sample_raw, result, store, texts, request,
+                    office_task.SlotModel(slot, phase.stop, inner),
+                    library, report, access))
+                if expired and not cancel_event.is_set() and (
+                        fill is None or fill.get("status") != sample_fill.FILLED):
+                    fill = sample_fill.timed_out(sample, sample_raw, library)
+                    task_report.phase_limited(report, result, "template")
         if cancel_event.is_set():
             code, payload = 499, {"ok": False, "kind": office_task.KIND, "error": "cancelled"}
         else:
