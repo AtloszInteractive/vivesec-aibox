@@ -228,6 +228,32 @@ class GatewayTest(unittest.TestCase):
         self.adapter_status = 500
         self.assertEqual(500, self.call("/api/v1/matrix/poll", b"{}")[0])
 
+    def test_the_ask_for_errors_in_the_body_travels_in_a_json_body_too(self):
+        # The real frame socket drops the Accept parameter: the page puts the ask first
+        # in its JSON body; the adapter gets the body as the page meant it
+        self.adapter_status = 400
+        status, body, _ = self.call("/api/v1/matrix/graph/import/learn/apply",
+                                    b'{"vivesec_errors":"body","name":"x"}')
+        self.assertEqual((status, body["vivesec_http_status"]), (200, 400))
+        self.assertEqual(b'{"name":"x"}', self.adapter_calls[-1][3])
+        status, body, _ = self.call("/api/v1/matrix/poll", b'{"vivesec_errors":"body"}')
+        self.assertEqual((status, body["vivesec_http_status"]), (200, 400))
+        self.assertEqual(b"{}", self.adapter_calls[-1][3])
+        # a body that does not ask stays byte for byte, with its real status
+        plain = b'{"vivesec_errors":"bodyX","a":1}'
+        self.assertEqual(400, self.call("/api/v1/matrix/poll", plain)[0])
+        self.assertEqual(plain, self.adapter_calls[-1][3])
+        # the gateway's own refusal of an unknown identity says why
+        status, body, _ = self.call("/api/v1/matrix/query", b'{"vivesec_errors":"body"}',
+                                    user="unknown")
+        self.assertEqual((status, body["vivesec_http_status"]), (200, 403))
+        # the admin actions read the body as the page meant it
+        status, _, _ = self.call("/api/v1/matrix/auth/admin/users",
+                                 b'{"vivesec_errors":"body","q":"a"}')
+        self.assertEqual(200, status)
+        self.assertEqual("a", self.auth_calls[-1][1]["q"])
+        self.assertNotIn("vivesec_errors", self.auth_calls[-1][1])
+
     def test_status_goes_to_the_adapter_status(self):
         self.assertEqual(self.call("/api/v1/matrix/status", b"{}")[0], 200)
         self.assertEqual(self.adapter_calls[-1][1], "/api/v1/status")

@@ -43,13 +43,25 @@ export const FRAME_REFUSED_TEXT =
  */
 export const ERRORS_IN_BODY = "application/json;vivesec-errors=body";
 export const ERRORS_STATUS_KEY = "vivesec_http_status";
+/** The real frame socket does not pass the Accept parameter on (a refused save of a
+ *  learnt source still lost its reason): the same ask goes as the first member of a
+ *  JSON object body too. The adapter and the gateway take it off byte for byte. */
+export const ERRORS_FIELD = '"vivesec_errors":"body"';
 
-/** The request with ERRORS_IN_BODY added to its Accept header. */
+/** The request with ERRORS_IN_BODY added to its Accept header and ERRORS_FIELD to
+ *  its JSON object body. */
 export function withErrorsInBody(init?: RequestInit): RequestInit {
   const headers = new Headers(init?.headers);
   const accept = headers.get("Accept");
   headers.set("Accept", accept ? `${accept}, ${ERRORS_IN_BODY}` : `*/*, ${ERRORS_IN_BODY}`);
-  return { ...init, headers };
+  const body = init?.body;
+  if (typeof body !== "string" || !body.startsWith("{")) return { ...init, headers };
+  const rest = body.slice(1);
+  return {
+    ...init,
+    headers,
+    body: rest.startsWith("}") ? `{${ERRORS_FIELD}${rest}` : `{${ERRORS_FIELD},${rest}`,
+  };
 }
 
 /** A 200 that carries an error answer (ERRORS_STATUS_KEY) as the error response it

@@ -165,6 +165,22 @@ class SchedulerHttpTest(unittest.TestCase):
                              (200, 500, "internal_error"))
             code, missing = self.request("/api/v1/ui/poll", {"job_id": "nope", "timeout": 0})
             self.assertEqual((code, missing["vivesec_http_status"]), (200, 404))
+            # the real frame socket drops the Accept parameter: the ask in the body
+            del self.headers["Accept"]
+            request = urllib.request.Request(
+                self.base + "/api/v1/ui/poll", method="POST",
+                data=b'{"vivesec_errors":"body","job_id":"nope","timeout":0}')
+            for key, value in self.headers.items():
+                request.add_header(key, value)
+            with urllib.request.urlopen(request, timeout=2) as response:
+                self.assertEqual((response.status, json.loads(response.read())["vivesec_http_status"]),
+                                 (200, 404))
+            self.assertEqual(404, self.request("/api/v1/ui/poll",
+                                               {"job_id": "nope", "timeout": 0})[0])
+            self.assertEqual((True, b'{"a":1}'), service.unmark_errors(b'{"vivesec_errors":"body","a":1}'))
+            self.assertEqual((True, b"{}"), service.unmark_errors(b'{"vivesec_errors":"body"}'))
+            self.assertEqual((False, b'{"vivesec_errors":"body"x'),
+                             service.unmark_errors(b'{"vivesec_errors":"body"x'))
         finally:
             service._answer = original_answer
 

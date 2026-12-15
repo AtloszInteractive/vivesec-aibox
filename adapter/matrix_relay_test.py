@@ -124,6 +124,13 @@ class RelayHttpTest(StandaloneHttpCase):
         self.assertEqual((seen["method"], seen["body"]), ("POST", body))
         self.assertEqual(seen["headers"]["Content-Length"], str(len(body)))
 
+    def test_the_ask_for_errors_in_the_body_goes_on_to_the_gateway(self):
+        for body in (b'{"vivesec_errors":"body","q":1}', b'{"vivesec_errors":"body"}'):
+            status, _, _ = self.request("POST", "/api/v1/ui/matrix/query", body=body,
+                                        headers={"VVS-User": "24MwKCc922222",
+                                                 "Content-Type": "application/json"})
+            self.assertEqual((status, FakeGateway.seen[-1]["body"]), (201, body))
+
     def test_nowhere_but_the_paired_box_over_mutual_tls(self):
         self.mtls = False
         self.assertEqual(self.request("GET", "/api/v1/ui/matrix/init")[0], 404)
