@@ -3569,7 +3569,26 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   (`latest_records.py`): an output with one row per item whose row gives a date of an
   earlier record, not the latest record's date of the same label, fails
   (`control_item_latest`); a document naming more items of one kind (a list) is no
-  record of any of them. `item_checks.validity` keeps an item's latest validity too (a
+  record of any of them as a whole: its sections are (a line naming one of them begins
+  the section of that item: every certificate in one file, a log line). AL4 (the .69
+  test: the renewal was a document, the register the steps read still held the expired
+  date, the result "done"): an id is a source table's key value in its other forms too
+  ("ME 04", "ME04", "ME-004" for "ME-04"), and a text naming key values is a record of
+  those only (a reference standard or another certificate's number beside the device is
+  not). The items' records are a task table (`item_records`: item_id, record_file,
+  date_label, date_value, latest) every prompt lists with the facts (`ITEM RECORDS`; a
+  step takes an item's latest date with a scalar subquery, MAX(date_value) of its
+  latest = 1 rows), so a step reads the latest
+  record also when it is a document; a row that calls an item expired or due (a short
+  verdict cell, "yes" under a header asking it, or a list of due items titled so) while
+  its latest record runs past the request's last date (else today) fails
+  (`control_item_superseded`), with or without the earlier dates in the row. A request
+  asking about tolerances gets the documents' written deviations beyond their
+  tolerance as facts (`tolerance_checks.py`, `OUT OF TOLERANCE`: "+23 V" against the
+  certificate's or the item's register row's "±2 V", the same unit; a superseded
+  certificate left out; a deviation equal to the tolerance is within it), and a result
+  no row of which names such an item fails (`control_tolerance_missing`).
+  `item_checks.validity` keeps an item's latest validity too (a
   renewed certificate is not expired). A comparison table (`value_compare.py`: a
   verdict column, "eltér" / "egyezik" or yes/no under a header asking it, and two
   value columns the code reads in one form: time ranges, "8–12" = "8:00-12:00" =
@@ -3618,6 +3637,10 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   a count in a text of the rows of one value ("davon sind fünf Rot", "fünf der neun
   Ziffern ... Rot") is held to the table like any count, and a wrong one with one count
   the tables give is written by the code (54/10, AL14, `count_claims.repair`);
+  AL7 (the .69 test: "done" with no item and "all fine"): a request
+  asking for a list or a table whose result holds no row of data in any table (each is
+  empty, or its rows only say that nothing was found, or a total of 0) fails
+  (`control_empty_list`); an empty list of exceptions beside a table of data passes;
 - `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
   correct, convert, replace ... in the four languages) and the column its message
   names holds no value it did not hold in the result it refines (rows dropped or

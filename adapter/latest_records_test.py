@@ -67,6 +67,71 @@ class HistoriesTest(StoreCase):
                                "Következő: 2027-01-01")]
         self.assertEqual(latest_records.histories(self.store, texts), {})
 
+    def test_another_form_of_the_id_and_a_reference_standard_beside_it(self):
+        # AL4 (.69): the renewal writes the register's MM-103 as "MM 103" and names the
+        # laboratory's reference standard of the same kind
+        texts = TEXTS[:2] + [("/d/KT-2026-0133.pdf",
+                              "Eszköz azonosító: MM 103\nEtalon: MM-900\n"
+                              "Kalibrálás dátuma: 2026. június 20.\n"
+                              "Következő kalibrálás esedékes: 2027. június 20.")]
+        found = latest_records.histories(self.store, texts)
+        self.assertEqual(found["MM-103"]["current"]["source"], "/d/KT-2026-0133.pdf")
+        self.assertNotIn("MM-900", found)
+
+    def test_every_certificate_in_one_document(self):
+        texts = [("/d/tanusitvanyok.pdf", "\n".join(text for _, text in TEXTS))]
+        found = latest_records.histories(self.store, texts)
+        self.assertEqual(list(found), ["MM-103"])
+        self.assertEqual(found["MM-103"]["current"]["source"],
+                         "/d/tanusitvanyok.pdf, section 3")
+        self.assertEqual(found["MM-103"]["current"]["labels"][
+            ("kovetkezo kalibralas esedekes", 0)], D(2027, 6, 20))
+
+    def test_the_task_table_rows(self):
+        found = latest_records.histories(self.store, TEXTS)
+        self.assertEqual(latest_records.rows(found), [
+            ["MM-103", "KT-2026-0133.docx", "Kalibrálás dátuma", "2026-06-20", 1],
+            ["MM-103", "KT-2026-0133.docx", "Következő kalibrálás esedékes", "2027-06-20", 1],
+            ["MM-103", "KT-2025-0107.docx", "Kalibrálás dátuma", "2025-01-15", 0],
+            ["MM-103", "KT-2025-0107.docx", "Következő kalibrálás esedékes", "2026-01-15", 0]])
+
+
+class SupersededTest(StoreCase):
+    """AL4 (.69): a renewed device listed as due, its row with no date."""
+
+    def setUp(self):
+        super().setUp()
+        self.found = latest_records.histories(self.store, TEXTS)
+
+    def check(self, output, horizon=D(2027, 1, 31)):
+        return latest_records.superseded(self.found, [output], horizon)
+
+    def test_an_undated_due_row(self):
+        output = {"name": "Lista", "columns": ["Eszköz", "Állapot"],
+                  "rows": [["MM-102", "esedékes"], ["MM 103", "lejárt"]]}
+        [(title, wrong)] = self.check(output)
+        self.assertEqual(wrong, [("MM-103", "lejárt", "/d/KT-2026-0133.docx",
+                                  "Következő kalibrálás esedékes", D(2027, 6, 20))])
+
+    def test_a_list_of_due_items_and_yes_under_a_header_asking_it(self):
+        listed = {"name": "Due devices", "columns": ["Device"], "rows": [["MM-103"]]}
+        self.assertEqual(len(self.check(listed)), 1)
+        asked = {"name": "Devices", "columns": ["Device", "Due?"],
+                 "rows": [["MM-102", "yes"], ["MM-103", "yes"]]}
+        self.assertEqual(self.check(asked)[0][1][0][0], "MM-103")
+
+    def test_a_valid_row_a_history_and_a_later_horizon_pass(self):
+        valid = {"name": "Állapot", "columns": ["Eszköz", "Állapot"],
+                 "rows": [["MM-103", "érvényes"], ["MM-102", "nem esedékes"]]}
+        history = {"name": "Napló", "columns": ["Eszköz", "Állapot"],
+                   "rows": [["MM-103", "lejárt"], ["MM-103", "érvényes"]]}
+        explained = {"name": "Lista", "columns": ["Eszköz", "Megjegyzés"],
+                     "rows": [["MM-103", "a 2025-ös kalibrálás lejárt, 2026-ban "
+                                         "újrakalibrálva, érvényes"]]}
+        self.assertEqual(self.check(valid) + self.check(history) + self.check(explained), [])
+        due = {"name": "Lista", "columns": ["Eszköz", "Állapot"], "rows": [["MM-103", "due"]]}
+        self.assertEqual(self.check(due, horizon=D(2027, 7, 1)), [])
+
 
 class StaleTest(StoreCase):
     def setUp(self):
@@ -129,6 +194,29 @@ class AgentTest(StoreCase):
                                   self.store, "WORK PACK: eszkozlista.xlsx", TEXTS,
                                   model=model, lang="Hungarian", methods=False, rules=False)
         self.assertEqual(result["status"], office_agent.DONE)
+
+    def test_an_undated_due_row_of_a_renewed_device_is_partial(self):
+        # AL4 (.69): the register the step reads was not updated after the renewal, which
+        # only a document holds; the engine's table of the records is in every prompt
+        model = ScriptedModel(
+            plan(step("due", "devices due", uses=["eszkozlista"], output=True,
+                      title="Esedékes eszközök")),
+            sql("SELECT 'MM-103' AS \"Eszköz\", 'esedékes' AS \"Állapot\""),
+            json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run("Mely eszközök kalibrálása esedékes 2027-01-31-ig?",
+                                  self.store, "WORK PACK: eszkozlista.xlsx", TEXTS,
+                                  model=model, lang="Hungarian", methods=False, rules=False)
+        self.assertIn("ITEM RECORDS", model.calls[0]["user"])
+        self.assertIn("'KT-2026-0133.docx', 'Következő kalibrálás esedékes', '2027-06-20', 1",
+                      model.calls[0]["user"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        [control] = [control for control in result["controls"]
+                     if (control["wording"] or {}).get("key") == "control_item_superseded"]
+        self.assertIn("MM-103: esedékes, though KT-2026-0133.docx runs until 2027-06-20",
+                      control["wording"]["items"])
+        rule = task_report.phrase("control_item_superseded", "hu", **{
+            key: value for key, value in control["wording"].items() if key != "key"})
+        self.assertIn("még érvényes tétel", rule)
 
 
 if __name__ == "__main__":

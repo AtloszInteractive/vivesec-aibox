@@ -1,0 +1,93 @@
+import json
+import unittest
+
+import office_agent
+import task_report
+import tolerance_checks
+from office_agent_test import ScriptedModel, plan, sql, step
+from tablestore import TableStore
+
+# made up: a register and three certificates; MM-310 reads +23 V against ±2 V in a PDF
+# (its table as text, column by column), MM-306 +0,04 mm against ±0,05 mm (within)
+REGISTER = ("nyilvantartas", ["Azonosító", "Megnevezés", "Tűrés", "Jegyzőkönyv"],
+            [["MM-306", "Mérőóra", "±0,05 mm", "JK-0150"],
+             ["MM-310", "Multiméter", "±2 V", "JK-0355"],
+             ["MM-311", "Hőmérő", "±0,5 °C", "JK-0360"]])
+
+
+def pdf(device, number, tolerance, deviations):
+    return ("/d/%s_%s.pdf" % (number, device),
+            "Kalibrálási jegyzőkönyv\nJegyzőkönyv száma: %s\nEszköz azonosító: %s\n"
+            "Megengedett eltérés (tűrés): %s\nHőmérséklet: 20 ± 1 °C\nMérési tartomány: "
+            "0–600 V\nEltérés\n%s\nMegjegyzés: —" % (number, device, tolerance,
+                                                    "\n".join(deviations)))
+
+
+TEXTS = [pdf("MM-306", "JK-0150", "±0,05 mm", ["+0,01 mm", "+0,04 mm"]),
+         pdf("MM-310", "JK-0355", "±2 V", ["0,0 V", "+0,6 V", "+23 V", "+1,2 V"])]
+
+
+class StoreCase(unittest.TestCase):
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.store.load(*REGISTER, source={"file": "nyilvantartas.xlsx"})
+
+
+class PointsTest(StoreCase):
+    def test_a_written_deviation_beyond_the_documents_tolerance(self):
+        self.assertEqual(tolerance_checks.points(self.store, TEXTS), [
+            {"item": "MM-310", "file": "JK-0355_MM-310.pdf", "deviation": "+23 V",
+             "tolerance": "±2 V", "count": 1}])
+
+    def test_a_word_table_and_the_registers_tolerance(self):
+        # the certificate states no tolerance and its points are a table of its own
+        self.store.load("jk_0360", ["Névleges", "Mért", "Eltérés"],
+                        [["0 °C", "0,2 °C", "+0,2 °C"], ["100 °C", "99,1 °C", "-0,9 °C"]],
+                        source={"file": "JK-0360_MM-311.docx", "path": "/d/JK-0360_MM-311.docx"})
+        texts = [("/d/JK-0360_MM-311.docx", "Eszköz azonosító: MM-311\n[Table 1]")]
+        [point] = tolerance_checks.points(self.store, texts)
+        self.assertEqual((point["item"], point["deviation"], point["tolerance"]),
+                         ("MM-311", "-0,9 °C", "±0,5 °C"))
+
+    def test_a_superseded_certificate_and_one_naming_more_devices_are_left_out(self):
+        self.assertEqual(tolerance_checks.points(self.store, TEXTS,
+                                                 earlier={"/d/JK-0355_MM-310.pdf"}), [])
+        both = [("/d/osszesito.pdf", "MM-306, MM-310\nTűrés: ±2 V\nEltérés: +23 V")]
+        self.assertEqual(tolerance_checks.points(self.store, both), [])
+
+    def test_missing_and_asked(self):
+        found = tolerance_checks.points(self.store, TEXTS)
+        named = [{"name": "Lista", "rows": [["MM 310", "tűrésen kívül"]]}]
+        self.assertEqual(tolerance_checks.missing(found, named), [])
+        self.assertEqual(len(tolerance_checks.missing(found, [{"name": "L", "rows": []}])), 1)
+        self.assertTrue(tolerance_checks.asked("Melyik eszköznél van tűrésen kívüli pont?"))
+        self.assertTrue(tolerance_checks.asked("Which device is out of tolerance?"))
+        self.assertFalse(tolerance_checks.asked("List the features of the devices."))
+
+
+class AgentTest(StoreCase):
+    """AL4 (.69): the device out of tolerance left out of a "done" result."""
+
+    def test_the_result_without_it_is_partial(self):
+        model = ScriptedModel(
+            plan(step("out", "devices out of tolerance", uses=["nyilvantartas"], output=True,
+                      title="Tűrésen kívüli eszközök")),
+            sql("SELECT 'MM-306' AS \"Eszköz\", '+0,04 mm' AS \"Eltérés\""),
+            json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run("Melyik eszköz jegyzőkönyvében van tűrésen kívüli mérési "
+                                  "pont? Készíts listát.", self.store,
+                                  "WORK PACK: nyilvantartas.xlsx", TEXTS, model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertIn("- MM-310 (JK-0355_MM-310.pdf): +23 V against ±2 V",
+                      model.calls[0]["user"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        [control] = [control for control in result["controls"]
+                     if (control["wording"] or {}).get("key") == "control_tolerance_missing"]
+        rule = task_report.phrase("control_tolerance_missing", "hu", **{
+            key: value for key, value in control["wording"].items() if key != "key"})
+        self.assertIn("kimaradt: MM-310: +23 V against ±2 V", rule)
+
+
+if __name__ == "__main__":
+    unittest.main()
