@@ -578,7 +578,15 @@ _LANG_MARKERS = {
                   "hogy", "meg", "mikor", "hol", "miért", "vagy", "csak"),
     "English": ("the", "is", "was", "are", "what", "which", "how", "much",
                 "many", "does", "did", "and", "of", "in", "to", "for", "a",
-                "who", "when", "where"),
+                "who", "when", "where",
+                # AL15: imperative and wh-less English questions ('Show me the
+                # átvételi jegyzőkönyv for the Győr project') carried no marker, so the
+                # Hungarian terms in them made the answer Hungarian.
+                "me", "with", "about", "from", "that", "this", "it", "have", "has",
+                "had", "show", "give", "tell", "find", "summarize", "summarise",
+                "explain", "compare", "between", "there", "can", "could", "should",
+                "would", "do", "whose", "their", "its", "any", "whom", "if", "or",
+                "my", "our"),
     "Danish": ("er", "var", "og", "hvad", "hvilket", "hvilken", "hvor",
                "mange", "meget", "har", "en", "et", "på", "af", "til", "ikke",
                "med", "om", "der", "det"),
@@ -593,6 +601,7 @@ _LANG_TIEBREAK = {"Hungarian": "áíóúÁÍÓÚ"}
 # A unique letter can come from a name ('What did the Győr office report?'): the
 # function words of another language outweigh it only by at least this margin.
 _LANG_CHAR_MARGIN = 2
+_ENGLISH_OVER_TERMS = 1.5
 # Test 5 (Q1, UC26): a Hungarian question naming English terms or titles ('a chain of
 # custody és a statute of limitations követelményeit') must stay Hungarian. The words
 # inside such a phrase (articles, prepositions, 'and') weigh half; the article 'a' of
@@ -624,6 +633,12 @@ def detect_lang(text):
         scores[lang] = sum(0.5 if t in weak else 1 for t in tokens if t in marks)
     best = max(scores, key=lambda k: scores[k])
     tied = [k for k, v in scores.items() if v == scores[best]]
+    # AL15: Hungarian words inside an English question (names, terms) are not a Hungarian
+    # question: with no Hungarian function word and English ones present, it is English.
+    if (lettered == "Hungarian" or not lettered) and not scores["Hungarian"] \
+            and scores["English"] >= _ENGLISH_OVER_TERMS and best == "English" \
+            and len(tied) == 1:
+        return "English"
     if lettered:
         if (best != lettered and len(tied) == 1
                 and scores[best] >= scores[lettered] + _LANG_CHAR_MARGIN):
