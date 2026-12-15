@@ -25,7 +25,11 @@ question's words. So, for a chat question:
   MAX_ROWS rows, the best tied first;
 - each linked row goes into the context as a box context (record_pin.ORIGIN): the row
   verbatim, under its table's header, with the keys that tie it and the rule that it
-  belongs to the same case and is named in the answer where it bears on the question.
+  belongs to the same case and is named in the answer where it bears on the question;
+- a row record_pin stepped to (linked_via: the product code "VF-300" the report names, on
+  every row of that product) is not taken as given (test 22, AL12): that step says only
+  that its rows apply, not the range nor why. The rows linked here, and the rows that
+  speak against the case, leave the step; a step without a row goes.
 
 Pure stdlib, no I/O: the caller passes the lookup.
 """
@@ -222,6 +226,32 @@ def _context(path, head, row, tied, sources, chunk):
             "chunk_id": None, "score": 1.0, "origin": record_pin.ORIGIN}
 
 
+def _trim_steps(contexts, rows):
+    """`contexts` with `rows` taken out of record_pin's step contexts (linked_via): the
+    rows linked here with their tie, and those that write another code of the case's
+    kind (another lot, another fault code: another record, which the step would say
+    applies). A step left without a row goes."""
+    if not rows:
+        return contexts
+    out = []
+    for context in contexts:
+        if not context.get("linked_via"):
+            out.append(context)
+            continue
+        lines = (context.get("text") or "").split("\n")
+        kept = [line for line in lines
+                if not (line.startswith("Row: ") and line[len("Row: "):] in rows)]
+        if len(kept) == len(lines):
+            out.append(context)
+            continue
+        if not any(line.startswith("Row: ") for line in kept):
+            continue
+        shown = [line for line in (context.get("display") or "").split("\n")
+                 if line not in rows and not any(line.endswith(": " + row) for row in rows)]
+        out.append(dict(context, text="\n".join(kept), display="\n".join(shown)))
+    return out
+
+
 def link(contexts, match, max_tokens, allowed=None):
     """(contexts, info): `contexts` with the register rows their documents point to, after
     the last passage of those documents; info None when the documents write no key.
@@ -261,12 +291,20 @@ def link(contexts, match, max_tokens, allowed=None):
             written[_fold(key)] = written.get(_fold(key), 0) + 1
         scored.append((index, tied, against))
     picked = []
+    doubtful = set()
     for index, tied, against in scored:
         if (len(tied) - against >= 2
                 or (not against and written[_fold(tied[0][0])] == 1)):
             picked.append((index, tied, against))
+        elif against:
+            doubtful.add(candidates[index][2])
     picked.sort(key=lambda item: (item[2] - len(item[1]), item[0]))
-    present = "\n".join(c.get("text") or "" for c in contexts if c.get("origin"))
+    # AL12: a row a step of record_pin put in (an identifier the documents name, "VF-300",
+    # written by every row of that product) is not given yet: that step says only that
+    # the row applies, not why or with which range, and carries the other records of the
+    # same identifier along.
+    present = "\n".join(c.get("text") or "" for c in contexts
+                        if c.get("origin") and not c.get("linked_via"))
     linked = []
     for index, tied, _ in picked:
         path, head, row, chunk = candidates[index]
@@ -277,6 +315,7 @@ def link(contexts, match, max_tokens, allowed=None):
             break
     info = {"keys": found_keys, "sources": sources,
             "rows": [c["display"] for c in linked]}
+    contexts = _trim_steps(contexts, {c["display"] for c in linked} | doubtful)
     if not linked:
         return contexts, info
     last = max(i for i, c in enumerate(contexts) if c.get("source_path") in sources)

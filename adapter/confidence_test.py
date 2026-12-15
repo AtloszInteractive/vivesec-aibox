@@ -91,6 +91,20 @@ class NumberGroundingTest(unittest.TestCase):
         self.assertEqual(confidence._adherence("5. Dezember 2026: 2026-12-05",
                                                [ctx("Frist: 5. Dezember 2026")], "")[1], [])
 
+    def test_a_day_first_date_is_the_sources_date_reformatted(self):
+        # AL12 (test 22): a German answer wrote "20.01.2027" for "2027-01-20" and
+        # "24.11.2026" for "24 November 2026", and was withheld
+        sources = [ctx("due_date: 2027-01-20; alarms between 2026-11-18 and 2026-11-25"),
+                   ctx("Date received: 24 November 2026")]
+        answer = "Frist 20.01.2027; Eingang 24.11.2026; Alarme 18.11.–25.11.2026"
+        self.assertEqual(confidence._adherence(answer, sources, "")[1], [])
+        # another day, a day of another year, a clause number without a year stay ungrounded
+        self.assertEqual(confidence._adherence("Frist 21.01.2027", sources, "")[1],
+                         ["21012027"])
+        self.assertEqual(confidence._adherence("Eingang 24.11.2025", sources, "")[1],
+                         ["24112025"])
+        self.assertEqual(confidence._adherence("Ziffer 18.11. gilt", sources, "")[1], ["1811"])
+
     def test_the_fields_of_a_csv_row_are_figures_of_their_own(self):
         # Q10: the row's dates ran together into one digit string, and a day count
         # worked out by the model passed as a part of it.

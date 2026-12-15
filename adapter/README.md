@@ -2068,8 +2068,14 @@ candidate writes and nothing speaks against it; at most 3, best first. Each goes
 in after the documents' last passage as a `LINKED RECORD` context (origin
 `record-pin`, `display` the row): the file, its columns, the row verbatim, the
 keys that tie it, and the rule to name it in the answer where it bears on the
-question. A row already pinned is not repeated; the weakest search passages give
-way when the budget is short. `linked_records` in the response's debug; a failed
+question. A row already pinned as a named record is not repeated; the weakest
+search passages give way when the budget is short. A step of the named record
+(`linked_via`: a `LINKED RECORD <id>` of an identifier the record names, e.g. the
+product code `VF-300` on every row of that product) does not count as pinned
+(test 22, AL12: it said only that its rows apply, so the range and the tie were
+never given and the answer left them out): the rows linked here and the rows
+that speak against the case (another lot, another fault code) are taken out of
+it, and a step left without a row goes. `linked_records` in the response's debug; a failed
 lookup leaves the passages. Only `off` switches it off.
 
 **Proactive chat** (`proactive.py`, `ADAPTER_PROACTIVE`, default `on`): an

@@ -123,6 +123,38 @@ class LinkTest(unittest.TestCase):
                                  4000)
         self.assertEqual(info["rows"], [row])
 
+    def test_a_record_pin_step_gives_way_to_the_tied_row(self):
+        # AL12: record_pin stepped on from the report by the product code (AD-40) and put
+        # every row of that product in, saying they apply; the tie (the lot range) was not
+        # said, and the row of another lot stood beside it.
+        step = record_pin._record_context(
+            "AD-40", [(chunk(REGISTER, TABLE), [1, 2])], via="RK-2027-0114")
+        self.assertEqual(step["linked_via"], "RK-2027-0114")
+        other = dict(chunk(OTHER, "zaj"), origin=record_pin.ORIGIN,
+                     text="LINKED RECORD X\nRow: " + ROW_02)
+        contexts, info = lr.link(documents() + [step, other], lookup([chunk(REGISTER, TABLE)]),
+                                 4000)
+        self.assertEqual(info["rows"], [ROW_05])
+        texts = [c["text"] for c in contexts]
+        self.assertEqual(sum(1 for t in texts if "Row: " + ROW_05 in t), 1)
+        self.assertIn("T3315 is inside the range T3313\u2013T3317 the row writes", texts[2])
+        self.assertFalse(any("LINKED RECORD AD-40" in t for t in texts))
+        # a box context that is not a step stays as it is
+        self.assertIn(other, contexts)
+
+    def test_a_step_keeps_its_rows_the_case_does_not_speak_about(self):
+        unrelated = "azonosito: HI-2027-011; termek: AD-40; felelos: Fekete Ida"
+        table = HEAD + "\n" + ROW_02 + "\n" + unrelated
+        step = record_pin._record_context("AD-40", [(chunk(REGISTER, table), [1, 2])],
+                                          via="RK-2027-0114")
+        contexts, info = lr.link(documents() + [step], lookup([chunk(REGISTER, table)]), 4000)
+        self.assertEqual(info["rows"], [])
+        kept = [c for c in contexts if c.get("linked_via")]
+        self.assertEqual(len(kept), 1)
+        self.assertNotIn(ROW_02, kept[0]["text"])
+        self.assertNotIn(ROW_02, kept[0]["display"])
+        self.assertIn("Row: " + unrelated, kept[0]["text"])
+
     def test_a_named_record_already_pinned_is_not_repeated(self):
         pinned = {"text": "NAMED RECORD HI-2027-005\nRow: " + ROW_05, "source_path": REGISTER,
                   "origin": record_pin.ORIGIN}
