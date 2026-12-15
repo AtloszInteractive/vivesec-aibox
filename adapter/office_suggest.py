@@ -228,20 +228,51 @@ marker kontroller sammenlign beregn udarbejd grupper
 # folder of an item list ("tetelazonosito_lista.csv") and of a "rendezve" note over the
 # drivers' folder, whose files write "okmány" in their text only. Folded word starts.
 _FRAME = ("lista", "listat", "listab", "listak", "excel", "tablazat", "rendez", "sorrend",
-          "sorba", "kovetkezo", "elkovetkezo", "valamelyik", "kinek", "kiknek", "valaki",
-          "prezentaci", "diasor", "miert", "hogyan", "milyen", "melyik", "mennyi", "mennyit",
+          "sorba", "kovetkezo", "elkovetkezo", "valamelyik", "prezentaci", "diasor",
           "list", "lists", "spreadsheet", "sorted", "sorting", "order", "ordered", "next",
-          "coming", "following", "whose", "someone", "anyone", "presentation", "slides",
+          "coming", "following", "presentation", "slides",
           "liste", "listen", "tabelle", "sortiert", "sortier", "reihenfolge", "nachsten",
-          "kommenden", "folgenden", "wessen", "jemand", "praesentation", "prasentation",
-          "warum", "wieso", "wann", "hvorfor", "hvordan", "hvornar",
-          "sorteret", "sorter", "raekkefolge", "naeste", "kommende", "regneark", "nogen")
+          "kommenden", "folgenden", "praesentation", "prasentation",
+          "sorteret", "sorter", "raekkefolge", "naeste", "kommende", "regneark",
+          # the unit of a period counted from now ("a következő 90 napban", "next 3 months")
+          "napban", "napon", "napig", "napra", "nappal", "napos", "hetben", "heten", "hetre",
+          "honap", "days", "weeks", "months", "years", "evben", "tagen", "wochen", "monate",
+          "jahren", "dage", "dagen", "uger", "ugen", "maned")
+# Question words: the word itself only ("mennyi" is not "mennyiségeket").
+_FRAME_EXACT = frozenset((
+    "kinek", "kiknek", "valaki", "miert", "hogyan", "milyen", "milyenek", "melyik", "melyek",
+    "mennyi", "mennyit", "mennyiben", "whose", "someone", "anyone", "wessen", "jemand",
+    "warum", "wieso", "wann", "hvorfor", "hvordan", "hvornar", "nogen"))
+_NOT_FRAME = ("rendezveny", "listaar")
 FRAME_SHARE = 0.25
 
 
 def frame_word(word):
-    """Whether a folded keyword belongs to the request's frame (_FRAME)."""
+    """Whether a folded keyword belongs to the request's frame (_FRAME, _FRAME_EXACT)."""
+    if word in _FRAME_EXACT:
+        return True
+    if word.startswith(_NOT_FRAME):
+        return False
     return any(word == stem or (len(stem) >= 5 and word.startswith(stem)) for stem in _FRAME)
+
+
+def subject_query(query):
+    """AL9: the request's subject words as written (no frame, task or function word), for
+    a content search of their own, or None when they are the request itself or there is
+    none: "Kinek jár le valamelyik okmánya a következő 90 napban?" -> "okmánya napban".
+    The full request's passages missed the drivers' sheets, which write "okmányok" in
+    their text, on a drive of 360 files; the words alone find them."""
+    keep = set(w for w in keywords(query) if w not in _TASK_VERBS and not frame_word(w))
+    words, seen = [], set()
+    for word in re.split(r"[\W_]+", unicodedata.normalize("NFC", query or "")):
+        key = fold(word)
+        if key in keep and key not in seen:
+            seen.add(key)
+            words.append(word)
+    text = " ".join(words)
+    if not words or fold(text) == " ".join(keywords(query)):
+        return None
+    return text
 
 _TEXT = {
     "proposal": {
@@ -1117,27 +1148,68 @@ def nearness(content_paths, scores=None, foreign=None, known=None):
 
 TEXT_WORD_WEIGHT = 1.0
 TEXT_CHARS = 4000
+# Words of a frequency are no subject in a passage's text: "havi gyökérok-vizsgálati
+# csomag" is not about a contract's "havi díj" (harness select, v1-UC43). Folded.
+_TEXT_SKIP = frozenset((
+    "havi", "heti", "napi", "eves", "negyedeves", "monthly", "weekly", "daily", "yearly",
+    "annual", "quarterly", "monatlich", "monatliche", "wochentlich", "taglich", "jahrlich",
+    "maanedlig", "manedlig", "ugentlig", "daglig", "arlig",
+    # words any text writes ("által", "hozzá", "belső"): no subject either (v1-UC33)
+    "altal", "hozza", "szerinti", "kozott", "belso", "kulso", "internal", "external",
+    "interne", "externe", "intern", "ekstern"))
 
 
-def _text_words(words, family, content_paths, content_texts, near, known, add):
+def _text_words(words, family, content_paths, content_texts, near, known, add,
+                subject_passages=None, held=None):
     """AL9 (test 22): a subject word of the request (no frame word) that a near passage
     writes in its text is a word of its unit, weighed by how few units of the content
     search write it: the drivers' sheets write "okmány" in their text, never in their
     names ("Kinek jár le valamelyik okmánya…?"), and the units the passages of a general
-    word ("lejárat", a contract list's column) brought write it too. Without the texts
-    (an older caller) nothing changes."""
-    if not content_texts or len(content_texts) != len(content_paths):
+    word ("lejárat", a contract list's column) brought write it too. The passages of the
+    search for the subject words alone (`subject_passages`, [(path, text)],
+    subject_query) count as near ones, for a word placed nowhere else only (no name,
+    folder, header or near passage of the request's own search writes it). Only a unit
+    whose names, folder and headers write
+    none of the request's words (`held`, {unit: words}) is given words by its text: the
+    names speak first, and a look-alike file named after some of the request's words
+    gains the rest from its text no more (X22: "INJ1_targyalasi_jegyzokonyv.md" writing
+    "ajánlat" and "szállító"). Without the texts (an older caller) nothing changes."""
+    paths, texts, close, extra = [], [], [], []
+    if content_texts and len(content_texts) == len(content_paths):
+        paths, texts = list(content_paths), list(content_texts)
+        close = [near is None or near[i] for i in range(len(paths))]
+        extra = [False] * len(paths)
+    for path, text in subject_passages or ():
+        paths.append(path)
+        texts.append(text)
+        close.append(True)
+        extra.append(True)
+    subject = [w for w in words if not frame_word(w) and w not in _TEXT_SKIP]
+    if not subject or not paths:
         return
-    subject = [w for w in words if not frame_word(w)]
-    if not subject:
-        return
+    # the words the names or the near passages of the request's own search place
+    # somewhere: the subject search adds only a word placed nowhere ("okmány")
+    placed = set()
+    for words_ in (held or {}).values():
+        placed |= set(words_)
+    named = set(placed)
+    found_at = []
+    for index, path in enumerate(paths):
+        found = set()
+        if path in known and _readable(path):
+            found = _matched(subject, set(_tokens(str(texts[index] or "")[:TEXT_CHARS])))
+        found_at.append(found)
+        if close[index] and not extra[index]:
+            placed |= {family[word] for word in found}
     hits, said = {}, {}
-    for index, path in enumerate(content_paths):
-        if path not in known or not _readable(path):
+    for index, path in enumerate(paths):
+        found = found_at[index]
+        if not found:
             continue
-        found = _matched(subject, set(_tokens(str(content_texts[index] or "")[:TEXT_CHARS])))
+        if extra[index]:
+            found = {word for word in found if family[word] not in placed}
         hits.setdefault(unit(path), set()).update(found)
-        if near is None or near[index]:
+        if close[index] and not (held or {}).get(unit(path)):
             for word in found:
                 said.setdefault((unit(path), family[word]), (path, word))
     rare = _rarity(hits, set(hits))
@@ -1148,7 +1220,7 @@ def _text_words(words, family, content_paths, content_texts, near, known, add):
 
 
 def _weights(query, words, roots, files, content_paths, anchors, headers, ided=(),
-             evidence=None, near=None, content_texts=None):
+             evidence=None, near=None, content_texts=None, subject_passages=None):
     """{path: weight} of the evidence for each file of `files`; `evidence`
     ({path: set}), when given, gets what each file's weight stands on. `near`
     (nearness()) says which content passages are near the request; `content_texts`
@@ -1213,7 +1285,12 @@ def _weights(query, words, roots, files, content_paths, anchors, headers, ided=(
                  if rare_name[w] > 0 and not frame_word(w)]
                 + ["word:" + family[w] for w in under[parent(path)]
                    if rare[w] > 0 and not frame_word(w)])
-    _text_words(words, family, content_paths, content_texts, near, known, add)
+    held = {}
+    for path, why in proof.items():
+        held.setdefault(unit(path), set()).update(
+            item[5:] for item in why if item.startswith("word:"))
+    _text_words(words, family, content_paths, content_texts, near, known, add,
+                subject_passages, held)
     for item in anchors:
         base = item.rstrip("/")
         for path in files:
@@ -1288,7 +1365,7 @@ def _group_of(folder, inside, weight):
 
 def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, within=(),
             max_total=None, headers=None, identified=None, content_scores=None,
-            content_foreign=None, content_texts=None):
+            content_foreign=None, content_texts=None, subject_passages=None):
     """The proposal from the search results, all of them already inside the
     caller's scope and visible to them: `files` every file of the scope,
     `content_paths` the content search's passages (one source path each, best
@@ -1302,7 +1379,9 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, wi
     and `content_foreign` (True for a passage written in another language than the
     request) weigh the passages by how near they are to the request (AK13);
     `content_texts` (each passage's text) let a near passage that writes a subject word
-    of the request count it for its unit (AL9, _text_words).
+    of the request count it for its unit (AL9, _text_words), as do the passages of a
+    search for the request's subject words alone (`subject_passages`, [(path, text)],
+    subject_query).
     A folder the weight points to is proposed whole up to `max_total` files (what
     the batches can read, R-K3); the files picked one by one stay within
     `max_files`.
@@ -1333,10 +1412,12 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, wi
             if content_foreign and len(content_foreign) == count else None
         content_texts = [content_texts[i] for i in kept] \
             if content_texts and len(content_texts) == count else None
+        subject_passages = [(path, text) for path, text in subject_passages or ()
+                            if inside_named(path)]
     near = nearness(content_paths, content_scores, content_foreign, set(files))
     ided = _id_files(query, roots, files, identified)
     out = _choose(query, roots, files, content_paths, anchors, max_files, bases,
-                  max_total, headers, ided, near, content_texts)
+                  max_total, headers, ided, near, content_texts, subject_passages)
     return _complete_kinds(_force(out, ided, max_files), query, roots, files, content_paths,
                            max_files)
 
@@ -1472,11 +1553,11 @@ def _content_lead(best, pool, found, by_unit, passages, scored=False):
 
 
 def _choose(query, roots, files, content_paths, anchors, max_files, bases, max_total,
-            headers, ided, near=None, content_texts=None):
+            headers, ided, near=None, content_texts=None, subject_passages=None):
     words = [w for w in keywords(query) if w not in _TASK_VERBS]
     evidence = {}
     weight = _weights(query, words, roots, files, content_paths, anchors, headers, ided,
-                      evidence, near, content_texts)
+                      evidence, near, content_texts, subject_passages)
     out = _empty(words, max_files, anchors, FROM_FOLDER if bases else FROM_SEARCH)
     if not weight:
         if bases:

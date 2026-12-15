@@ -226,10 +226,11 @@ def _searched_in(search, question, top_k, max_tokens, paths):
     return _cut(found, top_k, max_tokens)
 
 
-def proposed(question, pool, files, roots, headers=None, lang_of=None):
+def proposed(question, pool, files, roots, headers=None, lang_of=None, subject=None):
     """The files the task proposal's weighing (office_suggest.propose: names,
     folders, table headers, period, the pool's passages, their scores and, with
-    `lang_of`, their language against the question's, AK13) picks for the question."""
+    `lang_of`, their language against the question's, AK13) picks for the question;
+    `subject` the passages of the search for its subject words alone (AL9)."""
     pool = [c for c in pool if c.get("source_path")]
     return office_suggest.propose(question, roots, files,
                                   [c.get("source_path") for c in pool],
@@ -237,7 +238,10 @@ def proposed(question, pool, files, roots, headers=None, lang_of=None):
                                   max_total=BATCH * MAX_BATCHES, headers=headers,
                                   content_scores=scores_of(pool),
                                   content_foreign=foreign(question, pool, lang_of),
-                                  content_texts=[c.get("text") or "" for c in pool]
+                                  content_texts=[c.get("text") or "" for c in pool],
+                                  subject_passages=[(c.get("source_path"), c.get("text") or "")
+                                                    for c in subject or ()
+                                                    if c.get("source_path")]
                                   ).get("files") or []
 
 
@@ -400,7 +404,18 @@ def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=N
     # terms), and a focus doubtful in either gives way. The pick itself stays the
     # question's.
     weighing = "\n".join([naming] + also)
-    picked = proposed(naming, pool, files, roots, headers, lang_of)
+    # AL9: the question's subject words searched alone, their passages' words weighed
+    subject_text = office_suggest.subject_query(naming)
+    subject = []
+    if subject_text:
+        try:
+            subject = [c for c in search(subject_text, POOL_K, POOL_TOKENS, None)
+                       if keep(c.get("source_path"))]
+        except TimeoutError:
+            raise
+        except Exception:  # noqa: BLE001 -- the weighing goes on without them
+            subject = []
+    picked = proposed(naming, pool, files, roots, headers, lang_of, subject)
     if picked:
         found = [c for c in _within(search, question, top_k, max_tokens, picked, wide)
                  if keep(c.get("source_path"))]
@@ -661,10 +676,11 @@ def other_language(contexts, group_of, lang, lang_of):
 
 def question_terms(question):
     """The terms a passage can share with the question: its words that can name
-    something (office_suggest.keywords), each word once whatever its forms ("changed",
-    "changes", AK13), and its codes ("d207")."""
+    something (office_suggest.keywords; AL9: no word of its frame, "listát", "napban",
+    "Kinek"), each word once whatever its forms ("changed", "changes", AK13), and its
+    codes ("d207")."""
     words = [w for w in office_suggest.keywords(question)
-             if w not in office_suggest._TASK_VERBS]
+             if w not in office_suggest._TASK_VERBS and not office_suggest.frame_word(w)]
     family = office_suggest._families(words)
     return [w for w in words if family[w] == w], question_codes(question)
 

@@ -5538,11 +5538,21 @@ lejárat szerint rendezve." went to an item list named "…_lista.csv" and a con
 list, never to the drivers' folder, whose files write "okmány" only in their text):
 the words of the request's frame (`_FRAME`: the result's form "lista", "Excel",
 "presentation"; its order "rendezve", "sorted"; "következő", "next", "nächsten"; the
-question word "kinek", "miért", "whose", "warum") weigh `FRAME_SHARE` (0.25) of a word
-in a name, folder or header and are no evidence of a unit's breadth; and the callers
-give `propose` the passages' texts (`content_texts`): a subject word of the request a
-near passage writes in its text counts for its unit, weighed by how few units of the
-content search write it (`_text_words`). A unit whose words hold every other
+question word "kinek", "miért", "whose", "warum", exact; the unit of a period counted
+from now, "napban", "months") weigh `FRAME_SHARE` (0.25) of a word in a name, folder or
+header and are no evidence of a unit's breadth; and the callers give `propose` the
+passages' texts (`content_texts`): a subject word of the request a near passage writes
+in its text counts for its unit, weighed by how few units of the content search write
+it (`_text_words`), but only for a unit whose names, folder and headers write none of
+the request's words (the names speak first: X22's look-alike "INJ1_targyalasi_
+jegyzokonyv.md" gains nothing from its text), and never a word of a frequency or a
+word any text writes (`_TEXT_SKIP`: "havi", "által", "belső"); the task proposal,
+the chat's focus and the full review's anchors also search the request's subject words
+alone (`subject_query`: "okmánya" of the question above; the full question's 20
+passages on a drive of 360 files held no driver sheet) and count the words those
+passages write (`subject_passages`, word evidence only, for a word no name, header or
+near passage of the request's own search places). The chat's doubt over a weighed focus (`chat_focus.uncertain`, `weak`)
+counts the question's subject terms only, no frame word. A unit whose words hold every other
 candidate's words and more ("lejárat" and "okmány" against "lejárat") is the best one
 (`_word_lead`), before the content search decides. A record
 identifier the request writes ("TVK-2026-118", `record_pin`) proposes the files that

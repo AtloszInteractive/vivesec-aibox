@@ -6423,7 +6423,7 @@ def _suggest_passages(query, req_scope, access, within=None):
     passages kept to the files of `within` when given. A search that fails gives
     none (the proposal goes by the file names)."""
     out = {"content_paths": [], "content_scores": None, "content_foreign": None,
-           "content_texts": None}
+           "content_texts": None, "subject_passages": []}
     try:
         res = rag_post_json("/rag/search_context",
                             {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
@@ -6441,7 +6441,31 @@ def _suggest_passages(query, req_scope, access, within=None):
     out["content_scores"] = chat_focus.scores_of(contexts)
     out["content_foreign"] = chat_focus.foreign(query, contexts, llm.detect_lang)
     out["content_texts"] = [c.get("text") or "" for c in contexts]
+    out["subject_passages"] = _subject_passages(query, req_scope, access, within)
     return out
+
+
+def _subject_passages(query, req_scope, access, within=None):
+    """AL9: [(path, text)] of a content search for the request's subject words alone
+    (office_suggest.subject_query), inside the caller's scope and access, for the
+    proposal's word evidence; [] when there are none or the search fails."""
+    subject = office_suggest.subject_query(query)
+    if not subject:
+        return []
+    try:
+        res = rag_post_json("/rag/search_context",
+                            {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
+                             "corpus_ids": list(req_scope.corpus_ids), "question": subject,
+                             "top_k": office_suggest.CONTENT_TOP_K,
+                             "max_context_tokens": office_suggest.CONTENT_TOKENS,
+                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS})
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] task proposal: subject search failed: %s\n" % e)
+        return []
+    return [(c["source_path"], c.get("text") or "")
+            for c in _visible_contexts(res.get("contexts") or [], access)
+            if c.get("source_path") and req_scope.contains_path(c["source_path"])
+            and (within is None or c["source_path"] in within)]
 
 
 def _suggest_identified(query, req_scope, access):
