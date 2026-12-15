@@ -641,10 +641,10 @@ steps). An "agenda" slide only for a deck of more than 7 slides; "section" slide
 only between larger parts.
 - Each content slide's title is its message, one statement under 70 characters ("Budapest brings \
 half of the Q4 revenue"), not a topic label ("Revenue by region").
-- The deck answers every question of the REQUEST, each with its key figure where the tables or \
-the sources hold one (an amount asked for is on a slide); a cause or finding taken from a document \
-names its evidence in a few words (the values it compares). With a fixed number of slides, put \
-two answers on one slide rather than leave one out.
+- The deck answers every question of the REQUEST (which, how many, how much, why, what next), \
+each in a bullet with its figures: "how much" the amount of the tables, "why" from a document the \
+values it compares ("limit 50 kg, measured 62 kg"). With a fixed number of slides, put two \
+answers on one slide rather than leave one out.
 - At most 5 bullets a slide, each a short phrase under 15 words, no paragraphs. Open a bullet with \
 its key words and a colon where that helps the reader ("Budapest: half of the Q4 revenue"); the \
 slide shows the key words bold. Do not write on a \

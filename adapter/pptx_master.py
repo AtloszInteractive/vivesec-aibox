@@ -165,7 +165,16 @@ def cap(slides, max_slides=None, lang="en"):
             last = slides[left[-1]]
             slides[left[-1]] = _cut_note(dict(last, note=last.get("note") or note)
                                          if last.get("table") else last, rows, lang)
+        for number, i in enumerate(left, 1):
+            # the counter of what is left: "Title (1/2)" alone is "Title"
+            title = _PART_TITLE.sub("", str(slides[i].get("title") or ""))
+            slides[i] = dict(slides[i], title=title if len(left) == 1 else
+                             "%s (%d/%d)" % (title, number, len(left)),
+                             part=(number, len(left)))
     return slides, cut
+
+
+_PART_TITLE = re.compile(r" \(\d+/\d+\)$")
 
 
 def _chunks(lines):
