@@ -127,6 +127,28 @@ def clean_name(text, fallback="col"):
     return name
 
 
+def _sheet_letter(position):
+    letters = ""
+    while position > 0:
+        position, rest = divmod(position - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+
+def _original_note(column):
+    """The schema's note of a column's header. 54/12 (AL16): a source column with no header
+    says so, with its place in the file, so that no name of the model's own stands for it."""
+    original = str(column["original"] or "")
+    if original == column["name"]:
+        return ""
+    if not original.strip():
+        found = re.fullmatch(r"col_(\d+)", column["name"])
+        if found:
+            return " (no header in the file, column %s)" % _sheet_letter(int(found.group(1)))
+        return ""
+    return " (%s)" % original
+
+
 def _table_name(hint, fallback):
     name = clean_name(hint, fallback)
     # SQLite reserves sqlite_* for its own objects
@@ -1296,9 +1318,7 @@ class TableStore:
                     continue
                 columns = ([ROW_COLUMN + " number (source row)"] if entry["kind"] == "source"
                            else []) + [
-                    "%s %s%s" % (column["name"], column["type"],
-                                 "" if column["original"] == column["name"]
-                                 else " (%s)" % column["original"])
+                    "%s %s%s" % (column["name"], column["type"], _original_note(column))
                     for column in entry["columns"]]
                 origin = entry.get("source") or {}
                 label = ", ".join(str(origin[key]) for key in ("file", "sheet") if origin.get(key))

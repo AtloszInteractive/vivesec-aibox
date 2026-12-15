@@ -439,6 +439,18 @@ class ServiceTest(StandaloneHttpCase):
         self.assertTrue(result["office_general"])
         self.assertNotIn("office_source_bound", result)
 
+    def test_the_sources_of_a_grounded_office_answer_are_the_ones_it_cites(self):
+        # 54/12 (AL17, demo 02): the reseller pack's files stood under a correct answer
+        self.ranked = [POLICY, FEE]
+        self.reply = "A dokumentumok nem tartalmaznak diagnózist [#1]."
+        result = self.ask("Milyen diagnózis szerepel az MR elrendelésénél?")
+        self.assertIn("reply EXACTLY", self.chats[0]["system"])
+        self.assertEqual([c["path"] for c in result["citations"]], [POLICY])
+        # an answer that cites nothing keeps the whole list
+        self.reply = "A dokumentumok nem tartalmaznak diagnózist."
+        result = self.ask("Milyen diagnózis szerepel az MR elrendelésénél?")
+        self.assertEqual([c["path"] for c in result["citations"]], [POLICY, FEE])
+
     def test_a_product_question_takes_the_grounded_path(self):
         result = self.ask("Milyen titkosítással dolgozik a vivesecbox?")
         system = self.chats[0]["system"]

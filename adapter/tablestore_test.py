@@ -76,6 +76,13 @@ class TableStoreTest(unittest.TestCase):
         self.store.query("SELECT statusz, count(*) AS n FROM napi GROUP BY 1", name="r")
         self.assertNotIn("values of", self.store.schema_text(["r"], sample_rows=1))
 
+    def test_a_source_column_without_a_header_says_so(self):
+        # 54/12 (AL16): the planner named such a column after a meaning of its own
+        self.store.load("lap", ["kod", None, "osszeg"], [["A", 1, 2], ["B", 3, 4]])
+        text = self.store.schema_text(["lap"], sample_rows=0)
+        self.assertIn("col_2 number (no header in the file, column B)", text)
+        self.assertIn("kod text", text)
+
     def test_a_table_shown_by_its_first_rows_says_it_holds_them_all(self):
         """X21 (test 8): the planner saw 3 of the 12 requirements and asked whether the
         whole list could be had; the description says the sample is not the table."""

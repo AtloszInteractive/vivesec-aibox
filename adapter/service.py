@@ -3844,6 +3844,19 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                 answer, [context.get("text") for context in contexts or []], used_refs))
         citations = [citation for citation in citations
                      if str(citation["ref"]) in used_refs & valid_refs]
+    elif answer and office_arg is not None and gen_profile == "grounded":
+        # 54/12 (AL17, demo 02): the Office answer's source list holds the passages it cites,
+        # not every file the search brought (the reseller pack beside the demo folder);
+        # an answer citing none keeps the whole list; a profile is no file and stays, a
+        # figure of an uncited passage keeps that passage.
+        used_refs = {number for group in re.findall(r"\[[^\]\n]*#\d+[^\]\n]*\]", answer)
+                     for number in re.findall(r"#(\d+)", group)} & valid_refs
+        if used_refs:
+            used_refs |= set(office_grounding.figure_refs(
+                answer, [context.get("text") for context in contexts or []], used_refs))
+            citations = [citation for citation in citations
+                         if str(citation["ref"]) in used_refs
+                         or citation.get("origin") in llm.PROFILE_ORIGINS]
     # Only completed exchanges go into the conversation memory (an empty answer
     # from a disabled/unreachable model is not a turn worth remembering). The
     # history stays footer-free so audit blocks never leak into later prompts.
