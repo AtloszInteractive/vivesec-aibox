@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -573,6 +574,44 @@ class RecordRowsTest(unittest.TestCase):
         [src] = self.records()["sources"]
         self.assertEqual((0, TICKET_HEADER), (src["from_text"], src["columns"]))
         self.assertEqual(0, self.run_import()["updated"])
+
+    def test_the_revision_names_the_data_read_and_every_write_ends_it(self):
+        self.run_import()
+        first = self.records(rows=False)
+        self.assertTrue(first["revision"])
+        self.assertEqual(first["revision"], self.records()["revision"])
+        # the summary of every chat question comes from the kept one at that revision
+        with mock.patch.object(service.structured_import, "record_rows",
+                               side_effect=AssertionError("read again")):
+            self.assertEqual(first["sources"], self.records(rows=False)["sources"])
+        [doc_id] = list(self.state.store.documents)[:1]
+        self.state.store.set_acl(doc_id, {"allow": ["group:other"], "restricted": True,
+                                          "classification": 0})
+        after_acl = self.records(rows=False)
+        self.assertNotEqual(first["revision"], after_acl["revision"])
+        self.assertEqual(2, after_acl["sources"][0]["count"])
+        self.state.store.drop_document(doc_id)
+        self.assertNotEqual(after_acl["revision"], self.records(rows=False)["revision"])
+
+    def test_a_write_while_the_rows_are_read_leaves_them_without_a_revision(self):
+        self.run_import()
+        real = service.structured_import.record_rows
+
+        def read_while_writing(*args, **kwargs):
+            out = real(*args, **kwargs)
+            self.state.store.drop_document(next(iter(self.state.store.documents)))
+            return out
+        with mock.patch.object(service.structured_import, "record_rows",
+                               side_effect=read_while_writing):
+            self.assertIsNone(self.records(rows=False)["revision"])
+            self.assertIsNone(self.records()["revision"])
+        self.assertEqual(1, self.records(rows=False)["sources"][0]["count"])
+
+    def test_a_store_that_counts_no_writes_gives_no_revision(self):
+        self.run_import()
+        with mock.patch.object(self.state.store, "revision", None):
+            self.assertIsNone(self.records(rows=False)["revision"])
+            self.assertIsNone(self.records(rows=False)["revision"])
 
 
 if __name__ == "__main__":

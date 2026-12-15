@@ -10,6 +10,7 @@ visible mentions, so a name seen only in a hidden document never leaks.
 """
 from __future__ import annotations
 
+import contextlib
 import threading
 import unicodedata
 from collections import Counter
@@ -58,7 +59,18 @@ def with_subtype_attribute(doc_id: str, entities: list[Entity]) -> list[Entity]:
 class MemoryGraphStore:
     def __init__(self):
         self._lock = threading.RLock()
+        # Grows at the end of every write (also a failed one): what was read while it
+        # stayed the same was read whole (the cache of the records' rows, service.py).
+        self.revision = 0
         self._reset()
+
+    @contextlib.contextmanager
+    def _write(self):
+        with self._lock:
+            try:
+                yield
+            finally:
+                self.revision += 1
 
     def _reset(self) -> None:
         self.documents: dict[str, Document] = {}
@@ -106,7 +118,7 @@ class MemoryGraphStore:
 
     def load_snapshot(self, documents, entities, mentions, relations) -> None:
         """Replace the whole content (used to mirror a persistent store)."""
-        with self._lock:
+        with self._write():
             self._reset()
             for d in documents:
                 self.documents[d.doc_id] = d
@@ -134,7 +146,7 @@ class MemoryGraphStore:
                      relations: list[Relation]) -> dict:
         """Replace everything previously derived from this document."""
         entities = with_subtype_attribute(doc.doc_id, entities)
-        with self._lock:
+        with self._write():
             self.drop_document(doc.doc_id)
             self.documents[doc.doc_id] = doc
             self._by_path[(doc.corpus_id, doc.source_path)] = doc.doc_id
@@ -204,7 +216,7 @@ class MemoryGraphStore:
             self._rels_of.setdefault(node, set()).add(r.id)
 
     def drop_document(self, doc_id: str) -> bool:
-        with self._lock:
+        with self._write():
             gone = self.documents.pop(doc_id, None)
             existed = gone is not None
             if gone is not None and self._by_path.get((gone.corpus_id, gone.source_path)) == doc_id:
@@ -245,7 +257,7 @@ class MemoryGraphStore:
             self._rels_of.get(node, set()).discard(rid)
 
     def set_acl(self, doc_id: str, acl: dict | None) -> bool:
-        with self._lock:
+        with self._write():
             doc = self.documents.get(doc_id)
             if doc is None:
                 return False
@@ -255,7 +267,7 @@ class MemoryGraphStore:
     def merge_entities(self, keep: str, drop: str) -> None:
         """Fold `drop` into `keep` (entity resolution). The dropped id stays as a
         tombstone pointing to the survivor so the merge can be audited and undone."""
-        with self._lock:
+        with self._write():
             if keep == drop or keep not in self.entities or drop not in self.entities:
                 raise StoreError("merge needs two different known entities")
             k, d = self.entities[keep], self.entities[drop]
@@ -286,7 +298,7 @@ class MemoryGraphStore:
     def revive_entity(self, eid: str) -> None:
         """Turn a merge tombstone back into an active (still empty) entity; undoing
         a merge then re-puts its documents onto it."""
-        with self._lock:
+        with self._write():
             e = self.entities.get(eid)
             if e is None or e.status != "merged":
                 raise StoreError("%s is not a merged entity" % eid)

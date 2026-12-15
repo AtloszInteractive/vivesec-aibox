@@ -383,6 +383,11 @@ class CachedNeo4jStore:
     def view(self, scope, include_weak: bool = False):
         return self.mirror.view(scope, include_weak)
 
+    @property
+    def revision(self) -> int:
+        """The mirror's: every write and reload ends on it."""
+        return self.mirror.revision
+
     def doc_ids_by_path(self, corpus_id: str, path: str, tree: bool = False,
                         keep_exact: bool = False) -> list[str]:
         return self.mirror.doc_ids_by_path(corpus_id, path, tree, keep_exact)

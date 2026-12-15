@@ -28,7 +28,8 @@ request and sends it with every query (corpus_ids + access).
            POST /query/neighborhood  /query/communities  /query/ranking
            POST /query/match  /query/aggregate  /query/sequence
            POST /query/investigate (level by level from a person or identifier)
-           POST /query/records (the rows of the visible structured records, per source)
+           POST /query/records (the rows of the visible structured records, per source;
+           `revision`: the data they were read at, null when a write ran meanwhile)
 
 Env: GRAPH_HOST (127.0.0.1), GRAPH_PORT (8095), GRAPH_API_KEY (unset = open,
 loopback only), GRAPH_PROFILE (template id or file, default "generic"),
@@ -44,9 +45,11 @@ from __future__ import annotations
 
 import base64
 import binascii
+import collections
 import json
 import os
 import re
+import secrets
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,6 +74,11 @@ PORT = int(os.environ.get("GRAPH_PORT", "8095"))
 API_KEY = os.environ.get("GRAPH_API_KEY", "")
 PROFILE_PATH = os.environ.get("GRAPH_PROFILE_PATH", "")
 MAX_BODY = 64 * 1024 * 1024
+# A revision names the data of this process only: a restart starts a new one.
+BOOT = secrets.token_hex(6)
+# The summaries (/query/records, rows: false) the adapter asks for with every
+# chat question, kept per revision and request.
+RECORD_SUMMARIES = 64
 
 
 class HttpError(Exception):
@@ -91,6 +99,19 @@ class State:
         self.profile = profile
         self.lock = threading.Lock()
         self.worker = None  # ingest_jobs.IngestWorker when extraction is enabled
+        self.record_summaries = collections.OrderedDict()
+        self.summaries_lock = threading.Lock()
+
+    def revision(self) -> str | None:
+        """The data a read sees: the store's write count and the profile (its
+        sources say which records keep rows); None when the store counts no writes
+        (Neo4j read directly), so nothing read is kept."""
+        count = getattr(self.store, "revision", None)
+        if not isinstance(count, int) or isinstance(count, bool):
+            return None
+        profile = self.profile
+        return "%s.%d.%s.%s.%s" % (BOOT, count, profile.get("id"), profile.get("version"),
+                                   profile.get("extraction_version"))
 
     def presence_types(self):
         return [r["id"] for r in self.profile["relation_types"] if r["presence"]]
@@ -338,9 +359,27 @@ def _run_query(state: State, view, name: str, body: dict) -> dict:
         rows = body.get("rows", True)
         if not isinstance(rows, bool):
             raise HttpError(400, "rows must be true or false")
-        return structured_import.record_rows(
-            view, state.profile, source or None,
-            _int(body, "limit", 5000, 1, structured_import.MAX_RECORD_ROWS), rows)
+        limit = _int(body, "limit", 5000, 1, structured_import.MAX_RECORD_ROWS)
+        before = state.revision()
+        key = None
+        if before is not None and not rows:
+            key = (before, json.dumps(body, sort_keys=True, default=str))
+            with state.summaries_lock:
+                kept = state.record_summaries.get(key)
+                if kept is not None:
+                    state.record_summaries.move_to_end(key)
+                    return dict(kept)
+        out = structured_import.record_rows(view, state.profile, source or None, limit, rows)
+        # Read whole only when no write ended meanwhile: the adapter keeps the rows
+        # under this revision and reads them again once it changes.
+        out["revision"] = before if before is not None and state.revision() == before \
+            else None
+        if key is not None and out["revision"] is not None:
+            with state.summaries_lock:
+                state.record_summaries[key] = dict(out)
+                while len(state.record_summaries) > RECORD_SUMMARIES:
+                    state.record_summaries.popitem(last=False)
+        return out
     if name == "find":
         text = body.get("text")
         if not isinstance(text, str) or not text.strip():

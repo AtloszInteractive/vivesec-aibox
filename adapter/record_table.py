@@ -32,10 +32,20 @@ multiplied by a constant is asked again once with what is wrong; a figure still 
 left out of the result, and the answer is told not to state it.
 
 The model never writes into the tables and sees only what the caller may see.
+
+A register of 200000 records takes seconds to fetch and load, so the rows and the
+loaded tables are kept (Cache): the rows under the graph's revision of them and
+the exact request (the caller's scope and access in it), the tables also under
+the records this caller's own check let through on this question; a question
+works on its own copy of them (TableStore.clone), so nothing of one shows in
+another. A write in the graph gives a new revision and the rows are read again.
 Stdlib only.
 """
+import collections
+import hashlib
 import json
 import re
+import threading
 import unicodedata
 
 import group_checks
@@ -44,7 +54,10 @@ import sql_repair
 import tablestore
 
 ORIGIN = "record-table"
-DEFAULT_MAX_ROWS = 5000
+MAX_ROWS = 200000
+DEFAULT_MAX_ROWS = MAX_ROWS
+DEFAULT_CACHE = 4
+MAX_CACHE = 32
 MAX_SOURCES = 4
 MAX_LISTED_SOURCES = 6
 MAX_LISTED_COLUMNS = 30
@@ -55,7 +68,30 @@ MAX_IDS_PER_ROW = 12
 MAX_CITED = 30
 ROWS_COLUMN = "record_rows"
 NUM_PREDICT = 900
-SQL_TIMEOUT = 5.0
+SQL_TIMEOUT = 15.0
+MAX_SQL_TIMEOUT = 120.0
+# Above this many records a self-join for "follows within N days" runs for
+# minutes (each record paired with every other of its group): the prompt asks
+# for a window function instead.
+LARGE_TABLE_ROWS = 20000
+
+PAIRING_JOIN = (
+    "- records that follow or repeat each other: join the table to itself (FROM t a JOIN t b "
+    "ON a._row <> b._row AND ...), pair the records the question pairs (the same thing, the "
+    "same code ...), keep b after a, and for \"within N days\" days_between(a.date, b.date) "
+    "BETWEEN 0 AND N (a gap of N+1 days is outside); a value the question attributes to the "
+    "first event (who did it, what it was) comes from a, one attributed to the later one "
+    "from b;\n")
+PAIRING_WINDOW = (
+    "- records that follow or repeat each other: the tables are large, so never join a table "
+    "to itself; take each record's next one with a window function over the records the "
+    "question pairs (the same thing, the same code ...): WITH s AS (SELECT *, LEAD(_row) "
+    "OVER w AS next_row, LEAD(date) OVER w AS next_date FROM t WINDOW w AS (PARTITION BY "
+    "thing, code ORDER BY date, _row)) SELECT ... FROM s WHERE next_row IS NOT NULL, and for "
+    "\"within N days\" days_between(date, next_date) BETWEEN 0 AND N (a gap of N+1 days is "
+    "outside); a value the question attributes to the first event (who did it, what it was) "
+    "comes from the record itself, one attributed to the later one from LEAD(column) OVER w; "
+    "the records of a pair: _row || ',' || next_row;\n")
 
 PROMPT = (
     "You answer a question about a register of records by writing ONE SQLite query. The "
@@ -64,12 +100,7 @@ PROMPT = (
     "The query computes the whole answer:\n"
     "- grouping and counting: GROUP BY, COUNT(*), COUNT(DISTINCT column), SUM, HAVING (\"which "
     "X appears with more than one Y\" = GROUP BY X HAVING COUNT(DISTINCT Y) > 1);\n"
-    "- records that follow or repeat each other: join the table to itself (FROM t a JOIN t b "
-    "ON a._row <> b._row AND ...), pair the records the question pairs (the same thing, the "
-    "same code ...), keep b after a, and for \"within N days\" days_between(a.date, b.date) "
-    "BETWEEN 0 AND N (a gap of N+1 days is outside); a value the question attributes to the "
-    "first event (who did it, what it was) comes from a, one attributed to the later one "
-    "from b;\n"
+    "{pairing}"
     "- a record with an empty value stays out of a grouping or pairing by that column "
     "(column IS NOT NULL AND column <> ''), never out of a count or sum by another "
     "column;\n"
@@ -123,14 +154,91 @@ def max_rows(raw):
         value = int(str(raw or "").strip())
     except ValueError:
         return DEFAULT_MAX_ROWS
-    return max(1, min(value, 20000))
+    return max(1, min(value, MAX_ROWS))
+
+
+def cache_size(raw):
+    """How many requests' rows (and as many loaded tables) are kept; 0 keeps none.
+    Unset or invalid: DEFAULT_CACHE."""
+    try:
+        value = int(str(raw if raw is not None else "").strip())
+    except ValueError:
+        return DEFAULT_CACHE
+    return max(0, min(value, MAX_CACHE))
+
+
+def sql_timeout(raw):
+    """Seconds one query may run; unset or invalid: SQL_TIMEOUT."""
+    try:
+        value = float(str(raw or "").strip())
+    except ValueError:
+        return SQL_TIMEOUT
+    if value != value:
+        return SQL_TIMEOUT
+    return max(1.0, min(value, MAX_SQL_TIMEOUT))
 
 
 def visible_sources(res, visible):
     """The sources of a /query/records answer (rows: false) with a folder the
-    caller may see (`visible(path)`)."""
-    return [s for s in (res or {}).get("sources") or []
+    caller may see (`visible(path)`), each with the answer's `revision` (None:
+    its rows are read again on every question)."""
+    revision = (res or {}).get("revision")
+    return [dict(s, revision=revision) for s in (res or {}).get("sources") or []
             if any(visible(f) for f in s.get("folders") or [])]
+
+
+class Cache:
+    """The rows of the last /query/records requests and the tables loaded of them.
+
+    rows(request, revision, fetch): the answer of `request` (the whole body: the
+    caller's scope and access are in it), kept while the graph's revision of the
+    data is `revision`; a None revision is never kept. The loaded tables are kept
+    under those rows and the records the caller's own check let through, so a
+    question never sees a row its check hides. Thread-safe."""
+
+    def __init__(self, size=DEFAULT_CACHE):
+        self.size = max(0, min(int(size), MAX_CACHE))
+        self._lock = threading.Lock()
+        self._rows = collections.OrderedDict()    # request -> (revision, answer)
+        self._tables = collections.OrderedDict()  # (sources, visible rows) -> _Loaded
+        self.hits = self.misses = 0
+
+    def rows(self, request, revision, fetch):
+        if not self.size or revision is None:
+            return fetch()
+        key = json.dumps(request, sort_keys=True, default=str)
+        with self._lock:
+            kept = self._rows.get(key)
+            if kept is not None and kept[0] == revision:
+                self._rows.move_to_end(key)
+                self.hits += 1
+                return kept[1]
+            self.misses += 1
+        res = fetch()
+        with self._lock:
+            if res.get("revision") is not None:
+                self._rows[key] = (res["revision"], res)
+                self._rows.move_to_end(key)
+            else:
+                self._rows.pop(key, None)
+            while len(self._rows) > self.size:
+                self._rows.popitem(last=False)
+        return res
+
+    def table(self, key, build):
+        """The tables loaded under `key`, built once; the caller clones them."""
+        with self._lock:
+            kept = self._tables.get(key)
+            if kept is not None:
+                self._tables.move_to_end(key)
+                return kept
+        built = build()
+        with self._lock:
+            self._tables[key] = built
+            self._tables.move_to_end(key)
+            while len(self._tables) > self.size:
+                self._tables.popitem(last=False)
+        return built
 
 
 def planner_line(sources):
@@ -205,17 +313,42 @@ def _shown(value):
 
 
 class _Loaded:
-    def __init__(self):
-        self.store = tablestore.TableStore(sql_timeout=SQL_TIMEOUT)
+    def __init__(self, timeout=SQL_TIMEOUT, store=None):
+        self.store = store or tablestore.TableStore(sql_timeout=timeout)
         self.records = {}  # (table, _row) -> (source, row)
         self.by_row = {}   # _row -> [(table, source, row)], for a result naming no table
         self.tables = []
+        # every source it was loaded of: kept alive while it is cached (its key holds
+        # their id())
+        self.sources = []
+
+    def copy(self):
+        """These tables in a store of their own (the records, never written, shared)."""
+        other = _Loaded(store=self.store.clone())
+        other.records, other.by_row, other.tables = self.records, self.by_row, self.tables
+        other.sources = self.sources
+        return other
 
 
-def _load(sources, visible):
-    loaded = _Loaded()
+def _load(sources, visible, timeout=SQL_TIMEOUT, cache=None):
+    shown, digest = [], hashlib.sha256()
+    keep = cache is not None and cache.size > 0
     for source in sources:
-        rows = [r for r in source.get("rows") or [] if visible(r.get("path") or "")]
+        rows = source.get("rows") or []
+        kept = [n for n, r in enumerate(rows) if visible(r.get("path") or "")]
+        shown.append((source, [rows[n] for n in kept]))
+        if keep:
+            digest.update(("%d:%d:%s;" % (id(source), len(rows), ",".join(map(str, kept))))
+                          .encode())
+    if not keep:
+        return _fill(_Loaded(timeout), shown)
+    return cache.table((timeout, digest.hexdigest()),
+                       lambda: _fill(_Loaded(timeout), shown)).copy()
+
+
+def _fill(loaded, shown):
+    for source, rows in shown:
+        loaded.sources.append(source)
         if not rows or not source.get("columns"):
             continue
         entry = loaded.store.load(source.get("id") or source.get("title") or "records",
@@ -441,21 +574,38 @@ def _without(result, drop):
                 rows=[[row[i] for i in keep] for row in result["rows"]])
 
 
-def compute(question, standalone, sources, visible, model, truncated=False):
+def compute(question, standalone, sources, visible, model, truncated=False, cache=None,
+            timeout=SQL_TIMEOUT):
     """The contexts and notes of one table question.
 
     question    the user's message; standalone: the planner's wording ("" when same)
     sources     /query/records sources with rows
     visible     path -> bool, the adapter's own check of every row
     model       (system, user) -> reply text
+    cache       a Cache: the tables loaded of these same rows are reused
+    timeout     seconds one query may run
     Returns {"contexts", "notes", "info", "labels"}."""
-    loaded = _load(sources, visible)
+    loaded = _load(sources, visible, timeout, cache)
+    try:
+        return _compute(loaded, question, standalone, model, truncated)
+    finally:
+        loaded.store.close()
+
+
+def prompt(records):
+    """The query writer's instructions for tables of `records` records in all."""
+    pairing = PAIRING_WINDOW if records > LARGE_TABLE_ROWS else PAIRING_JOIN
+    return PROMPT.replace("{pairing}", pairing).replace("{functions}",
+                                                         tablestore.FUNCTION_HELP)
+
+
+def _compute(loaded, question, standalone, model, truncated):
     info = {"sources": [s.get("id") for _, s, _ in loaded.tables],
             "records": sum(n for _, _, n in loaded.tables), "tries": 0}
     if not loaded.tables:
         info["error"] = "no visible records"
         return {"contexts": [], "notes": [], "info": info, "labels": []}
-    system = PROMPT.replace("{functions}", tablestore.FUNCTION_HELP)
+    system = prompt(info["records"])
     asked = "QUESTION: %s" % question
     if standalone and _fold(standalone) != _fold(question):
         asked += "\n(as a standalone question: %s; where the two differ, the QUESTION " \

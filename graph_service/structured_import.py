@@ -730,7 +730,7 @@ def rag_text(source: dict, rec: Record, protected: bool = False) -> str:
 # identifiers of a row; a fault code, a date or a downtime may be no entity at all).
 # The adapter loads these rows into its table engine and queries them.
 
-MAX_RECORD_ROWS = 20000
+MAX_RECORD_ROWS = MAX_ROWS
 
 
 def _source_of_tag(tag: str) -> str:
