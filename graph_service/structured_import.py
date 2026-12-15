@@ -151,10 +151,23 @@ def read_table(raw: bytes, filename: str, sheet: str | None = None, expected=Non
     if not rows:
         raise StructuredImportError("the file is empty")
     header = rows[0][1]
-    folded = [fold(h) for h in header if h]
-    if len(set(folded)) != len(folded):
-        raise StructuredImportError("the header repeats a column name")
+    check_unique_header(header)
     return header, rows[1:]
+
+
+def check_unique_header(header) -> None:
+    """Refuse a header that names a column twice, naming the repeated ones."""
+    seen, repeated = {}, []
+    for h in header:
+        name = str(h or "").strip()
+        key = fold(name)
+        if not key:
+            continue
+        if key in seen and seen[key] not in repeated:
+            repeated.append(seen[key])
+        seen.setdefault(key, name)
+    if repeated:
+        raise StructuredImportError("the header repeats a column name: %s" % ", ".join(repeated))
 
 
 # -- one record ----------------------------------------------------------------------
