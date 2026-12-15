@@ -78,7 +78,8 @@ import { FolderPicker } from "./FolderPicker";
 import { ProfileSuggestions } from "./ProfileSuggestions";
 import { ProfileEditor } from "./ProfileEditor";
 import { AssignColumns, LearnSource } from "./SourceLearning";
-import { importHead, importParts } from "./import-parts";
+import { IMPORT_PART_BYTES, importHead, importParts } from "./import-parts";
+import { isWorkbook, workbookAsCsv } from "./xlsx-csv";
 
 const PANEL = "var(--surface-3)";
 const BG = "var(--surface-2)";
@@ -2640,11 +2641,23 @@ function ImportSection({
       setError(tm("The file is larger than 50 MB."));
       return;
     }
-    const bytes = new Uint8Array(await next.arrayBuffer());
+    let bytes = new Uint8Array(await next.arrayBuffer());
+    let filename = next.name;
+    // A workbook too large for one request goes as the CSV of its sheet: the
+    // column check gets its head, the import its parts.
+    if (bytes.length > IMPORT_PART_BYTES && isWorkbook(next.name)) {
+      setInspecting(true);
+      try {
+        const csv = await workbookAsCsv(next.name, bytes);
+        if (csv) ({ filename, bytes } = csv);
+      } finally {
+        setInspecting(false);
+      }
+    }
     fileBytes.current = bytes;
     const chosen = {
-      filename: next.name,
-      contentB64: toBase64(importHead(next.name, bytes)),
+      filename,
+      contentB64: toBase64(importHead(filename, bytes)),
     };
     setSample(chosen);
     await check(chosen);
@@ -2684,7 +2697,7 @@ function ImportSection({
       setError(tm("Choose a source, a target folder and a file."));
       return;
     }
-    const parts = importParts(file.name, whole);
+    const parts = importParts(sample.filename, whole);
     if (parts.length > 1 && effectiveMode === "full") {
       // Each part would be a whole register of its own: the first would remove the rest.
       setError(
@@ -2706,7 +2719,7 @@ function ImportSection({
           source: source.id,
           asOf,
           folder: folder.trim(),
-          filename: file.name,
+          filename: sample.filename,
           contentB64: toBase64(parts[i].bytes),
           mode: mode || undefined,
           force,

@@ -139,8 +139,7 @@ def _main_table(tables: list, sheet: str | None):
 def _header(rows) -> list[str]:
     header = [str(h or "").strip() for h in rows[0][1]]
     folded = [fold(h) for h in header if h]
-    if len(set(folded)) != len(folded):
-        raise StructuredImportError("the header repeats a column name")
+    structured_import.check_unique_header(header)
     if not folded:
         raise StructuredImportError("the file has no header row")
     if len(header) > MAX_COLUMNS:
