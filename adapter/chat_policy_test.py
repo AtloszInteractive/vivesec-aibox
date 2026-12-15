@@ -194,6 +194,16 @@ class ChatPolicyTest(unittest.TestCase):
             "Mennyi volt a gyori iroda bevetele a masodik negyedevben?"))
         self.assertEqual("Danish", llm.detect_lang("Hvilket anlæg havde flest indgreb?"))
 
+    def test_an_english_question_with_hungarian_terms_stays_english(self):
+        # AL15 (v3 E09): imperative English with Hungarian terms was answered in Hungarian
+        for question in (
+                "Show me the átvételi jegyzőkönyv for the Győr project",
+                "Summarize the Kékes Építő Kft. ajánlat",
+                "Which employees have a munkaszerződés with a 60 napos felmondási idő?",
+                "List the szállítási határidő and the fizetési feltételek of the contract"):
+            self.assertEqual("English", llm.detect_lang(question), question)
+        self.assertEqual("Hungarian", llm.detect_lang("Mennyi a kötbér?"))
+
     def test_a_hungarian_question_with_english_terms_stays_hungarian(self):
         # test 5 (Q1, UC26 Q4): English titles and terms inside a Hungarian question
         for question in (
