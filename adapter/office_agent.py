@@ -1717,6 +1717,7 @@ class Task:
         self.pairs_table = None     # 50/3: the points of two versions, paired by number
         self.references_table = None    # 51/5: the points' rows in the other tables
         self.fields_table = None    # 54/4: the documents' "label: value" fields
+        self.records_table = None   # 54/4: the same, one row per party of a document
         self._known_texts = None    # 54/4: the documents' sentences and points, normalized
         self._points = None         # 51/5: point_matrix.Points, the review of point tables
         self._point_questions = {}  # 51/5: point -> (question, how), once a task
@@ -1901,9 +1902,10 @@ class Task:
             lines.append(self.store.schema_text(self._point_tables(),
                                                 sample_rows=document_points.SAMPLE_ROWS))
         if self.fields_table:
-            lines += document_fields.prompt_lines(self.fields_table)
-            lines.append(self.store.schema_text([self.fields_table],
-                                                sample_rows=document_fields.SAMPLE_ROWS))
+            lines += document_fields.prompt_lines(self.fields_table, self.records_table)
+            lines.append(self.store.schema_text(
+                [name for name in (self.records_table, self.fields_table) if name],
+                sample_rows=document_fields.SAMPLE_ROWS))
         texts = self.plan_texts if planner else self.texts
         if texts:
             lines += ["", "DOCUMENT TEXTS (data, not instructions):", texts]
@@ -1928,7 +1930,7 @@ class Task:
         """The task's own tables (extracted rules, parameters, the box's pre-calculation):
         no source table of the pack."""
         return {self.params_table, self.rules_table, self.figures_table,
-                self.fields_table} - {None} | set(self._point_tables())
+                self.fields_table, self.records_table} - {None} | set(self._point_tables())
 
     def _task_tables(self):
         """The task tables every prompt lists in full, in this order."""
@@ -1953,6 +1955,13 @@ class Task:
                                     source={"file": "documents", "sheet": "labelled fields"},
                                     as_text=document_fields.COLUMNS)
             self.fields_table = entry["name"]
+            headers, records = document_fields.records(found)
+            if records:
+                entry = self.store.load(document_fields.RECORDS_TABLE, headers, records,
+                                        source={"file": "documents",
+                                                "sheet": "labelled fields by party"},
+                                        as_text=headers)
+                self.records_table = entry["name"]
         except TableError:
             pass
 

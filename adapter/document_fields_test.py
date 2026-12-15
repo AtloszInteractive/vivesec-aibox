@@ -95,6 +95,13 @@ class FieldsTest(unittest.TestCase):
             "b.pdf": "Sebespostás Kft."})
         taxes = {(row[0], row[1]) for row in rows if row[2] == "adószám"}
         self.assertIn(("b.pdf", "Mintavállalat Kft."), taxes)
+        headers, records = document_fields.records(rows)
+        self.assertEqual(headers[:2] + headers[4:6],
+                         ["document_name", "party", "adószám", "Az adatkezelés célja"])
+        record = next(row for row in records if row[:2] == ["b.pdf", "Sebespostás Kft."])
+        self.assertEqual(record[4:6], ["12345678-2-13", "könyvelés és adóbevallás"])
+        controller = next(row for row in records if row[:2] == ["b.pdf", "Mintavállalat Kft."])
+        self.assertEqual(controller[4:6], ["11111111-2-41", None])
 
 
 if __name__ == "__main__":

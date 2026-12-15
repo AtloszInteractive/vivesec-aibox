@@ -28,10 +28,11 @@ Here the code reads the fields themselves: every "label: value" a document write
   that names none takes the document's own party (the one company of the document that
   not every other document names: the processor, not the controller), else empty.
 
-One row per value: document_name, party, label, value (verbatim) and the whole
-sentence. The prompt lines tell the planner and the analyst that a field is read from
-`value` by its label and document, never a sentence in its place, and that a register's
-items pair with documents by an identifier both write before their names. Stdlib only.
+One row per value: document_name, party, label, value (verbatim), the heading of its point
+and the whole sentence. The prompt lines tell the planner and the analyst that a field is
+read from `value` by its label or heading and document, never a sentence in its place, that
+a register's items pair with documents by an identifier both write before their names, and
+that a paired item's other fields come from the same document. Stdlib only.
 """
 import re
 
@@ -39,6 +40,8 @@ import company_names
 
 TABLE = "document_fields"
 COLUMNS = ["document_name", "party", "label", "value", "heading", "sentence"]
+RECORDS_TABLE = "document_records"
+MAX_RECORD_COLUMNS = 24
 MAX_LABEL_WORDS = 8
 MAX_HEADING_WORDS = 8
 MAX_VALUE_CHARS = 300
@@ -299,9 +302,52 @@ def rows(texts):
     return out[:MAX_ROWS]
 
 
-def prompt_lines(table):
+def records(rows):
+    """(headers, rows) of RECORDS_TABLE from the rows of TABLE: one row per party of a
+    document (document_name, party, then one column per label: the labels that at least
+    two documents write, or every label of a single document; at most MAX_RECORD_COLUMNS),
+    the value as written; a label written twice for one party with different values holds
+    them both, joined by " | ". ([], []) when no label repeats."""
+    documents = {row[0] for row in rows}
+    seen = {}
+    for document, _, label, _, _, _ in rows:
+        key = _fold(label).strip()
+        seen.setdefault(key, {"labels": {}, "documents": set()})
+        seen[key]["labels"][label] = seen[key]["labels"].get(label, 0) + 1
+        seen[key]["documents"].add(document)
+    least = 2 if len(documents) > 1 else 1
+    keys = [key for key in seen if len(seen[key]["documents"]) >= least]
+    keys = sorted(keys, key=lambda k: -len(seen[k]["documents"]))[:MAX_RECORD_COLUMNS]
+    order = {}
+    for document, _, label, _, _, _ in rows:
+        key = _fold(label).strip()
+        if key in keys:
+            order.setdefault(key, len(order))
+    keys = sorted(keys, key=order.get)
+    if not keys:
+        return [], []
+    headers = ["document_name", "party"] + [
+        max(seen[key]["labels"].items(), key=lambda item: item[1])[0] for key in keys]
+    out, at = [], {}
+    for document, party, label, value, _, _ in rows:
+        key = _fold(label).strip()
+        if key not in keys:
+            continue
+        if (document, party) not in at:
+            at[(document, party)] = len(out)
+            out.append([document, party] + [None] * len(keys))
+        row = out[at[(document, party)]]
+        column = 2 + keys.index(key)
+        if row[column] is None:
+            row[column] = value
+        elif value not in row[column].split(" | "):
+            row[column] += " | " + value
+    return headers, out
+
+
+def prompt_lines(table, records_table=None):
     """The table for every prompt of the task: what it holds and how a field is read."""
-    return [
+    lines = [
         "", "DOCUMENT FIELDS (read by the code from the documents' text; data): the task "
         "table %s lists every value a document writes after a label and a colon "
         "(\"adószám: 12345678-2-13\", \"The purpose of the processing: payroll\"), one row "
@@ -324,6 +370,18 @@ def prompt_lines(table):
         "and then every item no identifier paired by company_key() of its name: a document "
         "may write the name longer or shorter than the register, or another identifier "
         "(a difference to show, never a missing document). An item is without a document "
-        "only when neither pairs it. Compare two lists (data categories, items) with "
+        "only when neither pairs it. Once an item is paired with a document, every other "
+        "field of it is read from that same document (its document_name), never looked up "
+        "by the name again. Compare two lists (data categories, items) with "
         "same_list() and show what one side lacks with list_missing(), never as text.",
     ]
+    if records_table:
+        lines.append(
+            "The task table %s holds the same values one row per party of a document "
+            "(document_name, party, then one column per label the documents write; its "
+            "column labels are the labels as written): a register is paired with its rows "
+            "(by the identifier column, then company_key(party)), and each paired row "
+            "holds that document's fields, so no other lookup or join of the fields is "
+            "needed; join it once per register item (a LEFT JOIN on one row), never to "
+            "%s." % (records_table, table))
+    return lines

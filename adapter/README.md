@@ -4758,14 +4758,19 @@ categories (HU), or the categories from point 2 under a GROUP BY that kept anoth
 (EN: NULL everywhere, the health data lost). The extracted rules hold what a calculation
 needs, not such fields, and a numbered point is no field. `document_fields.py` reads every
 "label: value" of the documents into the task table `document_fields` (document_name,
-party, label, value, sentence): a PDF's broken lines (a blank line after each) are joined
+party, label, value, heading, sentence): a PDF's broken lines (a blank line after each) are joined
 back into paragraphs, a label is the words before a colon back to the sentence,
 parenthesis or comma it starts at, its value runs to the end of its clause (a list and
-its parenthesis stay whole), the party is the company the sentence names last before the
+its parenthesis stay whole), the heading is the title of its point or section ("A kezelt
+adatok köre": the label alone often does not name the field), the party is the company
+the sentence names last before the
 label, else the document's own party (the one company of it the other documents do not
-all name). Every prompt shows a few rows and says that a field is read from `value` by
-its label and document, never a sentence in its place, and that a register's items pair
-with documents by an identifier both write, then by `company_key`. `document_points`
+all name). The same values one row per party of a document are the task table
+`document_records` (document_name, party, a column per label at least two documents
+write): a register pairs with its rows in one join. Every prompt shows a few rows and says that a field is read from `value` by
+its label or heading and document, never a sentence in its place, that a register's items
+pair with documents by an identifier both write, then by `company_key`, and that a paired
+item's other fields come from the same document. `document_points`
 runs a point cut inside a sentence on across a PDF's blank line to a line going on in
 lower case. Lists are compared with `same_list(a, b)` and `list_missing(a, b)` (items,
 whatever their separators, order and case). A rule extraction reply cut at its budget
