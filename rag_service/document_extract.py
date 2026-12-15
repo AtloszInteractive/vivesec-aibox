@@ -84,7 +84,7 @@ def _env_int(name, default):
 
 
 MAX_BYTES = _env_int("RAG_EXTRACT_MAX_BYTES", 25 * 1024 * 1024)
-MAX_ROWS = _env_int("RAG_EXTRACT_MAX_ROWS", 100000)
+MAX_ROWS = _env_int("RAG_EXTRACT_MAX_ROWS", 200000)
 CONCURRENCY = _env_int("RAG_EXTRACT_CONCURRENCY", 2)
 MAX_COLUMNS = 200            # the table engine's column limit
 MAX_TEXT_CHARS = 5000000
