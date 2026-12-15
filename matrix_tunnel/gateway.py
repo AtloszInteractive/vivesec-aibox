@@ -127,6 +127,9 @@ REQUEST_HEADERS = ("content-type", "accept", "accept-language", "x-store-path",
 # parameter in Accept, which the frame socket carries) gets a JSON error answer as a
 # 200 with its status in STATUS_KEY; the page turns it back into the error it was.
 ERRORS_IN_BODY = "vivesec-errors=body"
+# The real frame socket does not pass that Accept parameter on: the page also puts
+# this member first in a JSON body, taken off here before the body goes on.
+ERRORS_FIELD = b'"vivesec_errors":"body"'
 STATUS_KEY = "vivesec_http_status"
 MAX_ERROR_BODY = 1024 * 1024
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
@@ -482,7 +485,39 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("[tunnel] %s\n" % (fmt % args))
 
     def _errors_in_body(self):
-        return ERRORS_IN_BODY in (self.headers.get("Accept") or "").replace(" ", "").lower()
+        return getattr(self, "_errors_asked", False) or \
+            ERRORS_IN_BODY in (self.headers.get("Accept") or "").replace(" ", "").lower()
+
+    def _take_errors_field(self):
+        """Read the head of a POST body: when it starts with ERRORS_FIELD (the page
+        asks for its errors in the body there too, the frame socket drops the
+        Accept parameter), take that off; the rest of the body stays unread."""
+        self._errors_asked, self._head = False, b""
+        if self.command != "POST" or self.headers.get("Transfer-Encoding"):
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return
+        size = len(ERRORS_FIELD) + 2
+        if length < size:
+            return
+        head = self.rfile.read(size)
+        self._head = head
+        if head[:1] == b"{" and head[1:-1] == ERRORS_FIELD and head[-1:] in (b",", b"}"):
+            self._errors_asked = True
+            self._head = b"{" if head[-1:] == b"," else b"{}"
+
+    def _body_length(self):
+        """The length of the body as the page meant it, or None when it is no number."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None
+        return length - self._taken()
+
+    def _taken(self):
+        return len(ERRORS_FIELD) + 2 - len(self._head) if self._errors_asked else 0
 
     def _json(self, status, payload):
         if status >= 400 and isinstance(payload, dict) and self._errors_in_body():
@@ -511,6 +546,7 @@ class Handler(BaseHTTPRequestHandler):
             # ViVeSecBox client certificate check must never carry an identity.
             self._json(403, {"ok": False, "error": "forbidden"})
             return
+        self._take_errors_field()
         routed = route(self.path)
         settings = self.server.settings
         if routed is None or routed[0] not in settings.adapters:
@@ -602,15 +638,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "POST":
             self._json(405, {"ok": False, "error": "method_not_allowed"})
             return
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
+        length = self._body_length()
+        if length is None:
             length = -1
         if length < 0 or length > MAX_ADMIN_BODY or self.headers.get("Transfer-Encoding"):
             self._json(413 if length > MAX_ADMIN_BODY else 400, {"ok": False, "error": "bad_request"})
             return
         try:
-            body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            raw = self._head + self.rfile.read(length - len(self._head))
+            body = json.loads(raw.decode("utf-8")) if length else {}
         except (ValueError, UnicodeDecodeError):
             body = None
         if not isinstance(body, dict):
@@ -665,9 +701,8 @@ class Handler(BaseHTTPRequestHandler):
             headers.update({"VVS-Identity": identity["token"], "VVS-User": identity["username"]})
             if room:
                 headers["VVS-Drive"] = encode_drive(room)
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
+        length = self._body_length()
+        if length is None:
             self._json(400, {"ok": False, "error": "bad length"})
             return
         if self.headers.get("Transfer-Encoding"):
@@ -682,7 +717,9 @@ class Handler(BaseHTTPRequestHandler):
                 upstream.putheader(name, value)
             upstream.putheader("Content-Length", str(length))
             upstream.endheaders()
-            remaining = length
+            if self._head:
+                upstream.send(self._head)
+            remaining = length - len(self._head)
             while remaining > 0:
                 chunk = self.rfile.read(min(CHUNK, remaining))
                 if not chunk:

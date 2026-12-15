@@ -7468,6 +7468,24 @@ def _errors_in_body(headers):
     return ERRORS_IN_BODY in (headers.get("Accept") or "").replace(" ", "").lower()
 
 
+# The real ViVeSecBox frame socket does not pass the Accept parameter on (a 400 of a
+# learnt source's save lost its reason through it), so the page also asks in the JSON
+# body: its first member is ERRORS_FIELD, taken off here before the body is read.
+ERRORS_FIELD = b'"vivesec_errors":"body"'
+
+
+def unmark_errors(raw):
+    """(asked, the body as the page meant it): the ERRORS_FIELD the page put first
+    in a JSON object body is taken off byte for byte."""
+    if raw[:1] == b"{" and raw[1:1 + len(ERRORS_FIELD)] == ERRORS_FIELD:
+        rest = raw[1 + len(ERRORS_FIELD):]
+        if rest[:1] == b",":
+            return True, b"{" + rest[1:]
+        if rest[:1] == b"}":
+            return True, b"{" + rest
+    return False, raw
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ViVeSecAIBox/1.0"
 
@@ -7478,7 +7496,8 @@ class Handler(BaseHTTPRequestHandler):
             # The number a new case was given (casenum.py) goes back with any
             # reply, a refusal after it included: the next request then names it.
             obj = dict(obj, case_ref_issued=issued)
-        if code >= 400 and isinstance(obj, dict) and _errors_in_body(self.headers):
+        if code >= 400 and isinstance(obj, dict) and (
+                getattr(self, "_errors_asked", False) or _errors_in_body(self.headers)):
             # AL1: the tile's frame socket drops an error answer's body; the page asked
             # for the error as a 200 with its status (ERRORS_IN_BODY)
             obj, code = dict(obj, **{ERRORS_STATUS_KEY: code}), 200
@@ -7536,11 +7555,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise BodyTooLarge()
                 parts.append(self.rfile.read(n))
                 self.rfile.read(2)  # trailing CRLF of the chunk
-            return b"".join(parts)
+            return self._unmark(b"".join(parts))
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length > MAX_BODY_BYTES:
             raise BodyTooLarge()
-        return self.rfile.read(length) if length else b""
+        return self._unmark(self.rfile.read(length) if length else b"")
+
+    def _unmark(self, raw):
+        asked, raw = unmark_errors(raw)
+        if asked:
+            self._errors_asked = True
+        return raw
 
     def _read_json(self):
         raw = self._read_body()
@@ -7570,6 +7595,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def parse_request(self):
         self._began = time.monotonic()
+        self._errors_asked = False
         return super().parse_request()
 
     def log_request(self, code="-", size="-"):
@@ -8092,6 +8118,9 @@ class Handler(BaseHTTPRequestHandler):
         if len(body) > matrix_relay.MAX_BODY:
             self._send(413, {"ok": False, "error": "request body too large"})
             return
+        if self._errors_asked:
+            # The gateway behind answers the page: it reads the same request.
+            body = b"{" + ERRORS_FIELD + (b"," + body[1:] if body[1:2] != b"}" else body[1:])
         MATRIX_RELAY.forward(self, body)
 
     def _ui_init(self):
@@ -12511,7 +12540,8 @@ class Handler(BaseHTTPRequestHandler):
                        {"ok": False, "error": "bad_request"})
             return
         try:
-            body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            body = json.loads(self._unmark(self.rfile.read(length)).decode("utf-8")) \
+                if length else {}
         except (ValueError, UnicodeDecodeError):
             body = None
         if not isinstance(body, dict):
@@ -13244,6 +13274,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 self._send(400, {"ok": False, "error": "incomplete"})
                 return None
+        raw = self._unmark(raw)
         try:
             payload = json.loads(raw.decode("utf-8")) if raw else {}
         except (UnicodeDecodeError, ValueError):

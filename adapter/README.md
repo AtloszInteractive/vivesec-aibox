@@ -2026,11 +2026,13 @@ call itself ran out of its time, `orchestrator.plan_timed_out`). The answer's ow
 **An error answer through the tile's frame socket** (54/1, AL1): the ViVeSecBox frame
 socket rejects an HTTP error answer without its body, so the page could only say "the
 box refused, the ViVeSecBox did not pass on the reason". A request whose `Accept`
-holds `application/json;vivesec-errors=body` (the UI's frame path sends it; the frame
-socket carries `Accept`) gets a JSON error answer as a 200 with its status under
-`vivesec_http_status`; the page turns it back into the error it was. The tunnel
-gateway does the same for the Matrix (it asks the adapter for the real status, so a
-401 still drops the token). A chat job that fails on an unexpected error answers
+holds `application/json;vivesec-errors=body` (the UI's frame path sends it) gets a
+JSON error answer as a 200 with its status under `vivesec_http_status`; the page turns
+it back into the error it was. The real frame socket drops the `Accept` parameter, so
+the UI also puts `"vivesec_errors":"body"` first in a JSON request body; the adapter
+and the gateway take it out before reading the body (the adapter puts it back when it
+relays to the Matrix). The tunnel gateway does the same for the Matrix (it asks the
+adapter for the real status, so a 401 still drops the token). A chat job that fails on an unexpected error answers
 `internal_error` (the details go to the log, as for a task), worded by the UI.
 
 **A named record in the context** (`record_pin.py`, `ADAPTER_RECORD_PIN`, default
