@@ -389,10 +389,13 @@ class LanguageCopyTest(unittest.TestCase):
                 self.HU + "/Keretszerzodes_v1.docx", self.HU + "/Keretszerzodes_v2.docx"]
 
     def ranked(self, hu_score):
-        return [ctx(self.HU + "/Keretszerzodes_v2.docx", hu_score, "hu 4.3 15 000 000 Ft"),
-                ctx(self.DE + "/Rahmenvertrag_v2.docx", 0.53, "de 4.3 50.000 EUR"),
-                ctx(self.DE + "/Rahmenvertrag_v1.docx", 0.52, "de 4.3 40.000 EUR"),
-                ctx(self.HU + "/Keretszerzodes_v1.docx", hu_score - 0.02, "hu 4.3 12 000 000 Ft")]
+        return [ctx(self.HU + "/Keretszerzodes_v2.docx", hu_score,
+                    "hu 1.4 60 nap; 3.1 12 hónap; 4.3 15 000 000 Ft"),
+                ctx(self.DE + "/Rahmenvertrag_v2.docx", 0.53, "de 1.4 60 Tage; 4.3 50.000 EUR"),
+                ctx(self.DE + "/Rahmenvertrag_v1.docx", 0.52,
+                    "de 1.4 30 Tage; 3.1 24 Monate; 4.3 40.000 EUR"),
+                ctx(self.HU + "/Keretszerzodes_v1.docx", hu_score - 0.02,
+                    "hu 1.4 30 nap; 4.3 12 000 000 Ft")]
 
     def test_the_copy_in_the_answer_s_language_is_kept_alone(self):
         info = {}
@@ -415,13 +418,38 @@ class LanguageCopyTest(unittest.TestCase):
 
     def test_a_passage_s_language_is_its_folder_s(self):
         # a policy of terms alone reads as Hungarian; its folder is German
-        found = [ctx(self.DE + "/Rahmenvertrag_v1.docx", text="de Vertrag"),
-                 ctx(self.DE + "/Rahmenvertrag_v2.docx", text="de Vertrag"),
+        found = [ctx(self.DE + "/Rahmenvertrag_v1.docx", text="de Vertrag 1.4 3.1"),
+                 ctx(self.DE + "/Rahmenvertrag_v2.docx", text="de Vertrag 4.3"),
                  ctx(self.DE + "/Einkaufsrichtlinie.docx", text="hu höchstens 45 Tage"),
-                 ctx(self.HU + "/Keretszerzodes_v1.docx", text="hu szerződés")]
+                 ctx(self.HU + "/Keretszerzodes_v1.docx", text="hu szerződés 1.4 4.3")]
         self.assertEqual(cf.foreign("de Was hat sich geändert?", found, self.lang_of),
                          [False, False, False, True])
         self.assertIsNone(cf.foreign("?? x", found, self.lang_of))
+
+    def test_a_matter_only_another_language_holds_is_no_copy(self):
+        # AL2 (test 22): an English question on the reseller pack held in Hungarian only,
+        # an English test folder of another matter beside it within FOREIGN_PENALTY
+        pack, test = D + "/TUDASCSOMAG_v3", D + "/UC20_HR_EN"
+        files = [pack + "/Licenc_HU.md", pack + "/GYIK_HU.md", test + "/onboarding.txt"]
+        found = [ctx(pack + "/Licenc_HU.md", 0.58, "hu éves licenc 2.0 2026-12-06 3.6"),
+                 ctx(pack + "/GYIK_HU.md", 0.55, "hu leadvédelem 90 nap 80%"),
+                 ctx(test + "/onboarding.txt", 0.52, "en licences per user 90 days 12")]
+        self.assertEqual(cf.foreign("en What does the annual licence include?", found,
+                                    self.lang_of), [False, False, False])
+        # matching only weakly, a folder of another language stands lower all the same
+        weak = [dict(c, score=c["score"] - 0.1) for c in found]
+        self.assertEqual(cf.foreign("en What does the annual licence include?", weak,
+                                    self.lang_of), [True, True, False])
+        info = {}
+        contexts = cf.coherent(found, 3, 4000, cf.grouping(files, [D]),
+                               "What does the annual licence include?", info, "English",
+                               self.lang_of)
+        self.assertIn(pack + "/Licenc_HU.md", [c["source_path"] for c in contexts])
+        self.assertNotIn("other_language", info)
+        # an English copy of the same file (its name but for the mark) is one
+        found.append(ctx(D + "/Pack_EN/Licenc_EN.md", 0.5, "en annual licence"))
+        self.assertEqual(cf.foreign("en What does the annual licence include?", found,
+                                    self.lang_of), [True, True, False, False])
 
     def test_a_translation_s_terms_no_passage_writes_say_nothing(self):
         # the English translation of the German question: the German contracts write none

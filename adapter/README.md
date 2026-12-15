@@ -4308,9 +4308,20 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
   touched. `office_focus.strays` counts the passages that gave way.
 - **One language** (AK13, `chat_focus.other_language`): a folder of the passages
   written mostly in another language than the answer's gives way to a folder written
-  in it that stands no more than `FOREIGN_PENALTY` (0.10) below it by score (a German
-  question got the German contract versions and the drive's Hungarian copy of the case,
-  EUR and Ft mixed); a matter only another language holds, clearly nearer, stays.
+  in it that is its copy and stands no more than `FOREIGN_PENALTY` (0.10) below it by
+  score (a German question got the German contract versions and the drive's Hungarian
+  copy of the case, EUR and Ft mixed); a matter only another language holds, or one
+  clearly nearer, stays. AL2 (test 22: English questions on the reseller pack held in
+  Hungarian only were "not found" 8 times of 14, any English test folder outranked the
+  pack): a folder is a copy (`chat_focus.counterparts`) when the two share
+  `COUNTERPART_FIGURES` (2) distinctive figures (a date, a clause number "4.3", a
+  decimal, a figure of three digits or more) or a file name but for its language mark;
+  only a copy gives way here. In the task proposal (`chat_focus.foreign`) a copy stands
+  `FOREIGN_PENALTY` lower, and any other unit in another language only while it matches
+  the question weakly (its best passage below `CLEAR_SCORE`, 0.55, the bge-m3
+  calibration of `SIM_MID`: a short German question scoring every folder 0.37-0.45 still
+  goes to the German contracts); a matter only another language holds and clearly
+  matches keeps its score.
   `office_focus.other_language` counts the passages that gave way. The focus's check
   with the translation's terms (`weak`) no longer counts a best passage that writes none
   of them, and the forms of one word ("changed", "changes") count once.
@@ -4424,6 +4435,13 @@ accent-folded):
   for figures, a removed sentence holds an amount (Ft, EUR, $ …), a calculation is
   wrong, a figure is not tied to one sentence, or less than half the answer would be
   left (`PRUNE_MIN_KEPT`).
+- AL3 (test 22, knowledge pack K08 user count, K19 margin: a short answer withheld whole):
+  the sources' figures count in the forms an answer writes them otherwise too
+  (`confidence._source_forms`): a range with a dash ("25–30", "18 – 22%" for the
+  answer's "25-30", "18-22 %"), thousands apart by a no-break space ("1 500"), and a
+  magnitude word or mark ("480 ezer Ft", "1,2 M Ft", "2,4 millió", "3 Mio." for
+  "480 000 Ft", "1 200 000 Ft"; a bare "M", "k" or "e" only beside a currency). Only the
+  sources gain these forms; a figure no source writes still withholds the answer.
 - The grounded profile and the Matrix AI are unchanged.
 
 ### Follow-ups that reshape the previous answer (Q10)
@@ -5502,7 +5520,9 @@ it by meaning; a request in one language counted the passages of the case's copy
 another): the task proposal, the chat's focus and the full review's anchors give
 `propose` each passage's vector score (`content_scores`) and whether its unit is written
 in another language than the request (`content_foreign`, `chat_focus.foreign`: the
-language most of the unit's passages are written in). A passage within `NEAR_SCORE`
+language most of the unit's passages are written in, and only for a copy of a unit in the
+request's language among the passages or a unit matching the request weakly, see AL2
+under the chat's one-language rule). A passage within `NEAR_SCORE`
 (0.05) of the best one is near the request, one further below weighs `FAR_SHARE` (0.25)
 of a passage, and a passage of another language stands `FOREIGN_PENALTY` (0.10) lower;
 the content search then decides by the near passages (one is enough when no other unit
