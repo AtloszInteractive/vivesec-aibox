@@ -2092,6 +2092,12 @@ const M: Record<string, Tri> = {
       "Denne fil er for stor til at blive sendt som ét samlet register. Importér den som “Kun ændringerne”, eller send et mindre udtræk.",
       "Diese Datei ist zu groß, um als ein ganzes Register gesendet zu werden. Importieren Sie sie als „Nur die Änderungen“ oder senden Sie einen kleineren Export.",
     ],
+  "This file is large, so it is sent in parts and can only be imported as “Only the changes”. Records the file does not list stay.":
+    [
+      "Ez a fájl nagy, ezért részletekben megy át, és csak „Csak a változások” módban tölthető be. A fájlban nem szereplő rekordok megmaradnak.",
+      "Denne fil er stor, så den sendes i dele og kan kun importeres som “Kun ændringerne”. Poster, som filen ikke indeholder, bliver bevaret.",
+      "Diese Datei ist groß, daher wird sie in Teilen gesendet und kann nur als „Nur die Änderungen“ importiert werden. Datensätze, die die Datei nicht enthält, bleiben erhalten.",
+    ],
   "Import anyway": ["Betöltés mégis", "Importér alligevel", "Trotzdem importieren"],
   "This full export would remove many records of this folder. Import it anyway only if that is right.":
     [
