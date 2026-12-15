@@ -215,6 +215,42 @@ def _iso_written(digits, written, have):
     return any(h == year or (len(h) == 8 and h.startswith(year)) for h in have)
 
 
+# AL12 (test 22): a German or Danish answer writes the day first with dots ("20.01.2027",
+# "18.11."), the sources "2027-01-20" or "18 November 2026": the same day reformatted.
+_DMY = re.compile(r"(?<![\d.,])(\d{1,2})\.[ \u00a0]?(\d{1,2})\.(?:[ \u00a0]?(\d{4}))?(?![\d,])"
+                  r"(?!\.\d)")
+_YMD = re.compile(r"(?<!\d)(\d{4})(?:-|\.[ \u00a0]?)(\d{1,2})(?:-|\.[ \u00a0]?)(\d{1,2})(?!\d)")
+
+
+def _dmy_reformatted(answer, sources, written, have):
+    """{digits} of the day-first dates of `answer` whose day the sources write: as a
+    year-first date ("2027-01-20", "2027. 01. 20."), or with the month's name and the
+    year among the sources' figures. A date without its year counts only as the start of a
+    range that ends in one."""
+    days = set()
+    for text in sources:
+        for m in _YMD.finditer(text or ""):
+            days.add((m.group(1), int(m.group(2)), int(m.group(3))))
+    out = set()
+    for m in _DMY.finditer(answer or ""):
+        day, month, year = int(m.group(1)), int(m.group(2)), m.group(3)
+        if not (1 <= day <= 31 and 1 <= month <= 12):
+            continue
+        if year:
+            ok = (year, month, day) in days or (
+                (month, day) in written
+                and any(h == year or (len(h) == 8 and h.startswith(year)) for h in have))
+        else:
+            # only the start of a range ("18.11.–25.11.2026"): "7.1." is a clause too
+            rest = (answer or "")[m.end():]
+            ok = bool(re.match(r"[ \u00a0]?[-\u2010-\u2015][ \u00a0]?\d{1,2}\.[ \u00a0]?"
+                               r"\d{1,2}\.[ \u00a0]?\d{4}", rest)) and (
+                (month, day) in written or any(d[1:] == (month, day) for d in days))
+        if ok:
+            out.add(re.sub(r"\D", "", m.group(0)))
+    return out
+
+
 # AK12 (test 21): a number of hours or days a source writes in words, right before its unit
 # ("huszonnégy órán belül", "seventy-two hours", "dreißig Tage").
 _WORDED_COUNT = re.compile(
@@ -388,6 +424,9 @@ def _grounding(answer, contexts, question, history=None):
     if bad:
         written = _written_days(sources)
         bad = [n for n in bad if not _iso_written(n, written, have)]
+    if bad:
+        reformatted = _dmy_reformatted(cleaned, sources, written, have)
+        bad = [n for n in bad if n not in reformatted]
     # V1 (test 6): a number of days is held to arithmetic, not to digits found anywhere:
     # the difference of two dates the answer writes, or a figure a source writes.
     proven = date_check.proven(cleaned) | arithmetic.proven
