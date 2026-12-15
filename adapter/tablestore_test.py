@@ -339,6 +339,20 @@ class TableStoreTest(unittest.TestCase):
         self.assertIn("no such column", trace[1]["error"])
         self.assertGreaterEqual(trace[0]["seconds"], 0)
 
+    def test_a_clone_holds_the_tables_and_keeps_its_results_to_itself(self):
+        self.store.query("SELECT cikk FROM szamlaexport_2026_10")
+        copy = self.store.clone()
+        self.addCleanup(copy.close)
+        self.assertEqual(copy.table(self.entry["name"])["rows"],
+                         self.store.table(self.entry["name"])["rows"])
+        self.assertEqual([], copy.trace())
+        found = copy.query("SELECT SUM(netto_devizaban) s, days_between(MIN(datum), "
+                           "MAX(datum)) d FROM szamlaexport_2026_10")
+        self.assertEqual([[26079105.86, 2]], found["rows"])
+        self.assertEqual("r2", found["name"])
+        self.assertNotIn("r2", [entry["name"] for entry in self.store.catalog()])
+        self.assertEqual("r2", self.store.query("SELECT 1 x")["name"])
+
 
 class SummaryRowsTest(unittest.TestCase):
     """R-K2: a pack table's subtotal and total rows stay out of its data."""

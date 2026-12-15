@@ -1551,6 +1551,20 @@ class TableStore:
         with self._lock:
             return [dict(entry, sources=list(entry["sources"])) for entry in self._trace]
 
+    def clone(self):
+        """A store of its own holding these tables as they are now (SQLite's
+        backup: no row is typed or inserted again), without the query trace; what
+        is queried or added in one never shows in the other."""
+        with self._lock:
+            other = TableStore(self.sql_timeout, self.max_result_rows, self.max_total_rows,
+                               self.max_columns)
+            self._con.set_authorizer(None)
+            self._con.backup(other._con)
+            other._tables = copy.deepcopy(self._tables)
+            other._order = list(self._order)
+            other._total_rows = self._total_rows
+            return other
+
     def close(self):
         with self._lock:
             self._con.close()

@@ -1950,7 +1950,8 @@ below) carry `display`, the verbatim rows of their file: the source card's snipp
 (X31); the card still cites the table's path.
 
 **Questions over an imported register** (`record_table.py`, `ADAPTER_RECORD_TABLE`,
-default `on`, `ADAPTER_RECORD_TABLE_ROWS`, default 5000; 52/10, AJ10): "Melyik
+default `on`, `ADAPTER_RECORD_TABLE_ROWS`, default and most 200000, earlier 5000;
+52/10, AJ10): "Melyik
 karbantartó javítása után tér vissza ugyanaz a hiba 7 napon belül?" over 120 fault
 tickets imported into the Matrix named the trap or said there was none: the import
 (E28) makes people and identifiers of a row, so a time window between two tickets of
@@ -1975,6 +1976,20 @@ graph info carries the query. A query that never runs gives a note instead (no
 count, ranking or "none" as if every record had been checked). Records imported
 before their row was kept are read back from their text (their mapped columns only,
 said in the result) until the source is imported again. Only `off` switches it off.
+Large registers (a BV export of more than 100000 rows): 5000 rows were read and the
+rest dropped with only a note to the model. Up to 200000 rows are now read; fetching
+and loading so many takes seconds (about 10 s for 200000 on a laptop), so the rows
+are kept per request (the caller's scope and access in it) under the graph's
+`revision` of them (`/query/records` returns it, null when a write ended during the
+read; the planner's summary carries it), and the loaded tables per those rows and
+the records this caller's own check let through on this question
+(`ADAPTER_RECORD_TABLE_CACHE`, default 4 requests, 0 keeps none). Each question
+queries a copy of the tables of its own (`TableStore.clone`, SQLite's backup), so its
+result tables never show in another. Only the first question after an import (or any
+graph write) waits for the rows. A query may run `ADAPTER_RECORD_TABLE_SQL_TIMEOUT`
+seconds (default 15, earlier 5); above 20000 records in all the prompt pairs records
+that follow each other with `LEAD ... OVER (PARTITION BY ... ORDER BY date, _row)`
+instead of a self-join (which ran for over 20 s on 200000 rows).
 53/2 (AK7): "Melyik beszállító alkatrésze hibázik több soron?" came back with 7-15
 times the tickets (Fertő 296 of 120 tickets in all) and a downtime of tickets × 10.
 Every result is now held to the records: over a join (a self-join, or a second

@@ -1173,7 +1173,8 @@ class Run:
 
     def __init__(self, client, scope_body, visible, lang=None, max_facts=40, prof=None,
                  name_join=False, message="", investigate=None, doc_refs=(),
-                 record_sources=None, table_model=None, table_rows=None, followup=False):
+                 record_sources=None, table_model=None, table_rows=None, followup=False,
+                 table_cache=None, table_timeout=None):
         self.client = client
         self.scope = scope_body
         self.visible = visible
@@ -1184,6 +1185,10 @@ class Run:
         self.record_sources = list(record_sources or [])
         self.table_model = table_model or _table_model
         self.table_rows = table_rows or record_table.DEFAULT_MAX_ROWS
+        # record_table.Cache shared by the questions (None: rows read on each), and the
+        # seconds one of its queries may run.
+        self.table_cache = table_cache
+        self.table_timeout = table_timeout or record_table.SQL_TIMEOUT
         self.record_tables = []
         # A message that continues the conversation (the planner's wording resolves it).
         self.followup = bool(followup)
@@ -2226,19 +2231,34 @@ class Run:
             return 0
         sources, truncated = [], False
         for chosen in record_table.pick(self.record_sources, args.get("source")):
-            res = self.query("records", source=chosen["id"], limit=self.table_rows)
+            res = self._record_rows(chosen)
             sources += res.get("sources") or []
             truncated = truncated or bool(res.get("truncated"))
         question = self.message or args.get("question") or ""
         # The planner's standalone wording resolves a follow-up; on a first question it
         # only adds its own reading ("több gyártósoron (különböző gépeken)").
         out = record_table.compute(question, (args.get("question") or "") if self.followup
-                                   else "", sources, self.visible, self.table_model, truncated)
+                                   else "", sources, self.visible, self.table_model, truncated,
+                                   cache=self.table_cache, timeout=self.table_timeout)
         self.record_tables.append(out["info"])
         self.notes.extend(out["notes"])
         self.table.extend(out["contexts"])
         self._call_labels = set(out["labels"])
         return len(out["contexts"])
+
+    def _record_rows(self, chosen):
+        """The rows of one register (/query/records), from the table cache while the
+        graph's revision of them is the one this question's summary was read at."""
+        params = {"source": chosen["id"], "limit": self.table_rows}
+        if self.table_cache is None:
+            return self.query("records", **params)
+        request = dict(self.scope, **params)
+        if self.doc_refs:
+            request["doc_refs"] = list(self.doc_refs)
+        res = self.table_cache.rows(request, chosen.get("revision"),
+                                    lambda: self.query("records", **params))
+        self.documents.update(res.get("documents") or {})
+        return res
 
     def investigate(self, args):
         """The level-by-level investigation table of one starting point: one row

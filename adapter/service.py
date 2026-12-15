@@ -1168,6 +1168,13 @@ RECORD_PIN = (os.environ.get("ADAPTER_RECORD_PIN", "on") or "on").strip().lower(
 # windows, distinct counts. Only "off" switches it off.
 RECORD_TABLE = record_table.enabled(os.environ.get("ADAPTER_RECORD_TABLE"))
 RECORD_TABLE_ROWS = record_table.max_rows(os.environ.get("ADAPTER_RECORD_TABLE_ROWS"))
+# The rows and loaded tables of the last registers asked (per request and graph
+# revision): only the first question after an import waits for them. 0 keeps none.
+RECORD_TABLE_CACHE = record_table.Cache(
+    record_table.cache_size(os.environ.get("ADAPTER_RECORD_TABLE_CACHE")))
+# Seconds one query of the table tool may run (a time window over 200000 records).
+RECORD_TABLE_SQL_TIMEOUT = record_table.sql_timeout(
+    os.environ.get("ADAPTER_RECORD_TABLE_SQL_TIMEOUT"))
 # 54/1 (AL1): seconds the analyst planning rounds and tools of one question share
 # (orchestrator.analyst_budget); the answer is then made from what was worked out.
 ANALYST_BUDGET = orchestrator.analyst_budget(os.environ.get("ADAPTER_ANALYST_BUDGET"))
@@ -3201,7 +3208,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             lambda path: req_scope.contains_path(path) and check(path), lang,
             ORCHESTRATOR_MAX_FACTS, domain, name_join=GRAPH_NAME_JOIN, message=query,
             investigate=investigate, doc_refs=DOCUMENT_REFS, record_sources=record_sources,
-            table_rows=RECORD_TABLE_ROWS, followup=bool(history))
+            table_rows=RECORD_TABLE_ROWS, followup=bool(history),
+            table_cache=RECORD_TABLE_CACHE, table_timeout=RECORD_TABLE_SQL_TIMEOUT)
         if planned["action"] == "clarify":
             question = planned["question"]
             try:

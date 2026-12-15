@@ -331,14 +331,89 @@ class PlannerTest(unittest.TestCase):
 
 
 class FakeGraph:
-    def __init__(self):
+    def __init__(self, revision=None):
         self.posts = []
+        self.revision = revision
 
     def post(self, path, body):
         self.posts.append((path, body))
         if path == "/query/records":
-            return {"sources": [source()], "truncated": False}
+            return {"sources": [source()], "truncated": False, "revision": self.revision}
         return {}
+
+
+WINDOW_SQL = (
+    "WITH s AS (SELECT *, LEAD(_row) OVER w AS next_row, LEAD(datum) OVER w AS next_date "
+    "FROM hibajegyek WINDOW w AS (PARTITION BY gep, hibakod ORDER BY datum, _row)) "
+    "SELECT karbantarto, count(*) AS esetek, group_concat(_row || ',' || next_row) "
+    "AS record_rows FROM s WHERE next_row IS NOT NULL "
+    "AND days_between(datum, next_date) BETWEEN 0 AND 7 GROUP BY karbantarto "
+    "ORDER BY karbantarto")
+
+
+class CacheTest(unittest.TestCase):
+    """A large register is read and loaded once per graph revision, never past the
+    caller's own check."""
+
+    def run_question(self, client, cache, revision):
+        run = orchestrator.Run(client, {"corpus_ids": ["c1"], "access": None}, everything,
+                               "Hungarian", message="Melyik karbantartó után tér vissza a "
+                                                    "hiba 7 napon belül?",
+                               record_sources=[dict(source(), rows=None, revision=revision)],
+                               table_model=Script(reply(REPEAT_SQL)), table_cache=cache)
+        run.run([{"tool": "records", "args": {"source": "Hibajegyek"}}])
+        return run
+
+    @staticmethod
+    def reads(client):
+        return sum(path == "/query/records" for path, _ in client.posts)
+
+    def test_rows_are_read_again_only_when_the_revision_changes(self):
+        cache, client = record_table.Cache(2), FakeGraph("b.1")
+        first = self.run_question(client, cache, "b.1")
+        second = self.run_question(client, cache, "b.1")
+        self.assertEqual(1, self.reads(client))
+        self.assertEqual(first.summary(), second.summary())
+        self.assertEqual(2, second.info()["record_tables"][0]["rows"])
+        client.revision = "b.2"
+        self.run_question(client, cache, "b.2")
+        self.assertEqual(2, self.reads(client))
+        # a read the graph could not name a revision for is never kept
+        client.revision = None
+        self.run_question(client, cache, None)
+        self.run_question(client, cache, None)
+        self.assertEqual(4, self.reads(client))
+
+    def test_kept_tables_follow_the_callers_check_and_each_question_has_its_own(self):
+        cache, rows = record_table.Cache(2), source()
+        hidden = {rows["rows"][0]["path"]}  # Kovács's first repair
+        for _ in range(2):
+            out = record_table.compute("?", "", [rows], everything, Script(reply(REPEAT_SQL)),
+                                       cache=cache)
+            self.assertEqual(120, out["info"]["records"])
+            self.assertIn("Kovács Béla", out["contexts"][0]["text"])
+        out = record_table.compute("?", "", [rows], lambda p: p not in hidden,
+                                   Script(reply(REPEAT_SQL)), cache=cache)
+        self.assertEqual(119, out["info"]["records"])
+        self.assertNotIn("Kovács Béla", out["contexts"][0]["text"])
+        self.assertEqual(2, len(cache._tables))
+
+    def test_a_large_register_pairs_records_with_a_window_function(self):
+        self.assertIn("never join a table to itself", record_table.prompt(
+            record_table.LARGE_TABLE_ROWS + 1))
+        self.assertIn("join the table to itself (FROM", record_table.prompt(120))
+        out = record_table.compute("?", "", [source()], everything, Script(reply(WINDOW_SQL)))
+        self.assertNotIn("error", out["info"])
+        self.assertIn("Kovács Béla", out["contexts"][0]["text"])
+        self.assertIn("Tóth Gergely", out["contexts"][0]["text"])
+
+    def test_settings_fall_back_safely(self):
+        self.assertEqual((4, 0, 32, 4), tuple(record_table.cache_size(v) for v in (
+            None, "0", "999", "sok")))
+        self.assertEqual((15.0, 1.0, 120.0, 15.0), tuple(record_table.sql_timeout(v) for v in (
+            None, "0", "1e9", "nan")))
+        self.assertEqual((200000, 200000), (record_table.max_rows(None),
+                                            record_table.max_rows("999999")))
 
 
 class RunTest(unittest.TestCase):
@@ -354,7 +429,7 @@ class RunTest(unittest.TestCase):
         contexts = run.output()
         self.assertEqual(record_table.ORIGIN, contexts[0]["origin"])
         self.assertEqual(5, len(contexts))
-        self.assertEqual(("/query/records", "hibajegyek", 5000),
+        self.assertEqual(("/query/records", "hibajegyek", 200000),
                          (client.posts[0][0], client.posts[0][1]["source"],
                           client.posts[0][1]["limit"]))
         info = run.info()
