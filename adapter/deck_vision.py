@@ -298,9 +298,11 @@ def _rank(slide):
     return 1 if slide.get("kpis") or slide.get("columns") else 0
 
 
-def _fix(slides, issues, index):
+def _fix(slides, issues, index, floor=None):
     """The fixes of `issues` on the deck record's `slides` (changed in place, the dropped
-    ones left out): (slides, [{"slide", "problem"}])."""
+    ones left out): (slides, [{"slide", "problem"}]). `floor`: the slides the deck keeps
+    (deck_outline.MIN_DESIGN_SLIDES, the count the request asks for when it is more)."""
+    floor = max(floor or 0, deck_outline.MIN_DESIGN_SLIDES)
     done, gone = [], {}           # a dropped slide -> the slide its text went to
 
     def at(number):
@@ -337,7 +339,7 @@ def _fix(slides, issues, index):
 
     for issue in issues:
         where = at(issue["slide"])
-        if where is None or left() <= deck_outline.MIN_DESIGN_SLIDES or (
+        if where is None or left() <= floor or (
                 where in gone and issue["problem"] != "duplicate"):
             continue
         slide = slides[where]
@@ -446,7 +448,7 @@ def _check(report, write, pictures, model):
         _warn("deck check reply not used: %s" % e)
         return None
     issues = _spelled(issues_of(found, len(titles)), report)
-    fixed_slides, done = _fix(slides, issues, index)
+    fixed_slides, done = _fix(slides, issues, index, deck.get("count"))
     if done:
         deck["slides"] = fixed_slides
     deck["vision"] = {"slides": len(titles), "issues": issues, "fixed": done}

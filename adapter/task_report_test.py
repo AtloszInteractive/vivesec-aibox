@@ -1459,30 +1459,38 @@ class DeckOutlineTest(unittest.TestCase):
     DESIGNED = (
         {"kind": "cover", "title": "Az L1 sor hozza a célt"},
         {"kind": "kpi", "title": "Az L1 sor OEE-je 84,6%",
-         "kpis": [{"value": "84,6%", "label": "OEE, L1"}, {"value": "99 999 db", "label": "Jó"}],
+         "kpis": [{"value": "84,6%", "label": "OEE, L1"}, {"value": "70,6%", "label": "OEE, L2"}],
          "notes": "A cél 85%. A műszak 480 perc, ez feltételezés."},
         {"kind": "chart", "title": "Az over limit gép a jobb",
          "chart": {"table": "t1", "label": "Machine", "values": ["OEE"], "type": "bar"},
-         "bullets": ["A különbség 14 pont."]},
+         "bullets": ["A különbség jelentős."]},
         {"kind": "comparison", "title": "Két gép, két kép",
          "columns": [{"heading": "L1", "bullets": ["stabil"]},
                      {"heading": "L2", "bullets": ["lassabb"]}]},
         {"kind": "closing", "title": "Következő lépés: az L2 sor", "bullets": ["Mérjük újra."]})
+    # AL11: figures no table, source or request holds
+    INVENTED = DESIGNED[:1] + (
+        dict(DESIGNED[1], kpis=DESIGNED[1]["kpis"] + [{"value": "99 999 db", "label": "Jó"}]),
+        dict(DESIGNED[2], bullets=["A különbség 14 pont."])) + DESIGNED[3:]
 
     def test_without_an_outline_the_model_designs_the_deck_as_a_presentation(self):
+        # AL11: a figure no source holds is asked again once, then its point left out
         report, deck, model = self.plan("Készíts prezentációt a Q4 értékesítésről.",
-                                        self.design(*self.DESIGNED))
-        self.assertEqual(len(model.calls), 1)
+                                        self.design(*self.INVENTED), self.design(*self.INVENTED))
+        self.assertEqual(len(model.calls), 2)
         self.assertIn("You design a presentation", model.calls[0]["system"])
+        self.assertNotIn("[KITÖLTENDŐ]", model.calls[0]["system"])
         self.assertIn("numeric columns: Availability", model.calls[0]["user"])
         self.assertIn("A műszak 480 perc.", model.calls[0]["user"])
+        self.assertIn("slide 3: \"A különbség [KITÖLTENDŐ] pont.\" needs a figure",
+                      model.calls[1]["user"])
         self.assertEqual((deck["version"], deck["source"]), (2, "design"))
         self.assertEqual([s["kind"] for s in deck["slides"]],
                          ["cover", "kpi", "chart", "comparison", "closing"])
-        self.assertEqual(deck["slides"][1]["kpis"],
-                         [{"value": "84,6%", "label": "OEE, L1"},
-                          {"value": "[KITÖLTENDŐ] db", "label": "Jó"}])
-        self.assertEqual(deck["slides"][2]["bullets"], ["A különbség [KITÖLTENDŐ] pont."])
+        self.assertEqual(deck["slides"][1]["kpis"], [{"value": "84,6%", "label": "OEE, L1"},
+                                                     {"value": "70,6%", "label": "OEE, L2"}])
+        self.assertEqual(deck["slides"][2]["bullets"], [])
+        self.assertNotIn("[KITÖLTENDŐ]", json.dumps(deck, ensure_ascii=False))
         report["deck"] = deck
         slides = tr.deck_slides(report)
         self.assertEqual([s["title"] for s in slides],
@@ -1492,7 +1500,9 @@ class DeckOutlineTest(unittest.TestCase):
         self.assertTrue(slides[0]["cover"] and slides[-1]["final"])
         self.assertEqual(slides[1]["bullets"], [])
         self.assertEqual(slides[1]["kpis"], deck["slides"][1]["kpis"])
-        self.assertEqual(slides[1]["notes"], "A cél 85%. A műszak 480 perc, ez feltételezés.")
+        self.assertEqual(slides[1]["notes"], "A cél 85%. A műszak 480 perc, ez feltételezés. "
+                         "A diáról 1 pont kimaradt: a számuk egyik táblában és forrásban "
+                         "sincs meg.")
         chart = slides[2]["chart"]
         self.assertEqual(chart["categories"], ["over limit", "within limit"])
         self.assertEqual(chart["series"][0]["values"], [0.84645, 0.7056])
@@ -1539,6 +1549,50 @@ class DeckOutlineTest(unittest.TestCase):
         text = json.dumps(deck, ensure_ascii=False)
         self.assertNotIn("thassalasság", text)
         self.assertNotIn("vártpontelt", text)
+
+    def test_the_asked_number_of_slides_is_read_from_the_request(self):
+        count = deck_outline.asked_count
+        self.assertEqual(count("Készíts egy 4 diás prezentációt a visszárukról."), 4)
+        self.assertEqual(count("Négy diából álló prezentáció kell."), 4)
+        self.assertEqual(count("Make a 4-slide deck."), 4)
+        self.assertEqual(count("Make a presentation of five slides."), 5)
+        self.assertEqual(count("Erstelle eine Präsentation mit 6 Folien."), 6)
+        self.assertEqual(count("Lav en præsentation på 3 slides."), 3)
+        self.assertIsNone(count("1. dia: Áttekintés, 2. dia: Régiók"))     # an outline
+        self.assertIsNone(count("Készíts prezentációt, az összefoglaló egy dián legyen."))
+        self.assertIsNone(count("Készíts prezentációt a Q4 értékesítésről."))
+        self.assertIsNone(count("4 diás vagy 6 diás prezentáció"))         # two counts
+
+    def test_a_deck_of_an_asked_number_of_slides_has_that_many_and_no_extra(self):
+        """AL11 (O3 .69): a "4 diás" deck came out of 5 slides (the sources slide), the
+        cover showed the status line."""
+        five = self.design(*self.DESIGNED, subtitle="OEE 2025, két gép")
+        query = "Készíts egy 4 diás prezentációt a Q4 értékesítésről."
+        report, deck, model = self.plan(query, five, five)
+        self.assertEqual(len(model.calls), 2)
+        self.assertIn("Exactly 4 slides, the cover and the closing included",
+                      model.calls[0]["system"])
+        self.assertIn("the request asks for exactly 4 slides", model.calls[1]["user"])
+        self.assertEqual(deck["count"], 4)
+        self.assertEqual([s["kind"] for s in deck["slides"]],      # the closing is kept
+                         ["cover", "kpi", "chart", "closing"])
+        report["deck"] = deck
+        report["status"] = "partial"
+        slides = tr.deck_slides(report)
+        self.assertEqual(len(slides), 4)
+        self.assertEqual(slides[0]["body"], ["OEE 2025, két gép"])
+        self.assertEqual(slides[0]["notes"], report["status_line"])
+        self.assertIn("Források:\noee.xlsx, Data: 40 sor", slides[-1]["notes"])
+        shown, _ = PptxReportTest.slides(tr.render_pptx(report, now=0))
+        self.assertEqual(len(shown), 4)
+        self.assertNotIn(report["status_line"], shown[0])
+        # the report's own deck (no usable design) keeps the count as well
+        report, deck, _ = self.plan(query, "nem JSON", "nem JSON")
+        self.assertIsNone(deck)
+        self.assertEqual(report["deck_count"], 4)
+        slides = tr.deck_slides(report)
+        self.assertEqual(len(slides), 4)
+        self.assertFalse(any(slide.get("final") for slide in slides))
 
     def test_a_dictionary_that_cannot_tell_leaves_the_text_and_cuts_stay_on_word_boundaries(self):
         with patch.object(tr.spelling, "rejected", lambda words, lang: None):
@@ -1773,9 +1827,10 @@ class PptxReportTest(unittest.TestCase):
         # the section's text and its table are one slide
         self.assertEqual(slides[2]["bullets"], ["A tábla 2 gépet mutat."])
         table = slides[2]["table"]
-        self.assertEqual(table["header"], ["Machine", "Plant", "Line", "Good units",
+        # AL11: the column of one value in every row ("Plant": P1) goes first
+        self.assertEqual(table["header"], ["Machine", "Line", "Shift", "Good units",
                                            "Planned min", "Excluded"])
-        self.assertEqual(table["rows"][0], ["over limit", "P1", "L1", "12\u00a0345", "480,50",
+        self.assertEqual(table["rows"][0], ["over limit", "L1", "A", "12\u00a0345", "480,50",
                                             "igen"])
         self.assertEqual(table["align"], [None, None, None, "r", "r", None])
         self.assertIn("11 oszlopból 6 látható", slides[2]["note"])
@@ -1787,6 +1842,36 @@ class PptxReportTest(unittest.TestCase):
         last = tr.deck_slides(report)[-1]
         self.assertEqual(last["bullets"][0], "oee.xlsx, Data: 40 sor")
         self.assertIn("/storage/drives/d1/adat/oee.xlsx, Data: 40 sor", last["notes"])
+
+    def test_a_wide_table_of_counts_keeps_the_column_that_carries_a_rows_value(self):
+        """AL11 (O3 .69): "7 oszlopból 6 látható" left out the colour count, so the beanie's
+        row showed zeros beside its total of 1."""
+        columns = ["Termék", "Méret", "Minőség/hiba", "Szín", "Egyéb", "Visszáru db",
+                   "Visszatérített összeg (Ft)"]
+        rows = [["Gerecse softshell kabát", 7, 1, 0, 1, 9, 708760],
+                ["Pilis túranadrág", 3, 3, 0, 2, 8, 263920],
+                ["Kékes sapka", 0, 0, 1, 0, 1, 6990]]
+        table = {"id": "t1", "name": "Visszáru okcsoportonként", "columns": columns,
+                 "rows": rows, "formats": ["text"] + ["auto"] * 6}
+        report = {"lang": "hu", "codes": None}
+        grid, note = tr._deck_table(table, report, tr.FULL, "Visszáru")
+        self.assertEqual(grid["header"][3], "Szín")
+        self.assertEqual(grid["rows"][2][3], "1")
+        self.assertEqual(note, "")
+        # a column of one value in every row goes before a column with a value
+        table["columns"] = columns[:1] + ["Pénznem"] + columns[1:]
+        table["rows"] = [row[:1] + ["HUF"] + row[1:] for row in rows]
+        table["formats"] = ["text"] * 2 + ["auto"] * 6
+        grid, note = tr._deck_table(table, report, tr.FULL, "Visszáru")
+        self.assertNotIn("Pénznem", grid["header"])
+        self.assertIn("Szín", grid["header"])
+        self.assertIn("8 oszlopból 7 látható", note)
+        # long cells: the first and the last columns stay, as before
+        table["columns"], table["formats"] = columns, ["text"] * 7
+        table["rows"] = [[str(cell) * 6 for cell in row] for row in rows]
+        grid, _ = tr._deck_table(table, report, tr.FULL, "Visszáru")
+        self.assertEqual(len(grid["header"]), tr.DECK_COLUMNS)
+        self.assertEqual(grid["header"][-1], "Visszatérített összeg (Ft)")
 
     def test_a_letters_paragraphs_are_slides_of_one_message_each(self):
         # AH2 (H4, .62 08_feladat.pptx): 9 "Eredmény" slides, each a ~900 character paragraph
@@ -1994,6 +2079,7 @@ class DeckFitTest(unittest.TestCase):
                     {"heading": "Újra", "text": "Második.", "tables": ["t1"]}]
         result = fake_result()
         result["tables"][0]["columns"][1] = "plant_code"
+        result["tables"][0]["rows"][1][1] = "P2"    # AL11: a constant column would go first
         report = tr.describe(result, agent_test.ScriptedModel(editor(sections=sections)))
         slides = tr.deck_slides(report)
         machines = [s for s in slides if s.get("table") and s["table"]["header"][0] == "Machine"]

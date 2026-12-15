@@ -4771,19 +4771,43 @@ def _fit_slide(slide):
     return slide
 
 
+DECK_WIDE_COLUMNS = 8       # AL11: a table of short cells may show this many on a slide
+DECK_NARROW_CHARS = 14      # ... when no cell but the first column's is longer
+
+
+def _deck_columns(table, shown):
+    """The columns of a table's slide (AL11): every filled column (word_columns) up to
+    DECK_COLUMNS. A wider table first leaves out the columns that hold one and the same
+    value in every row (an all-zero count, a currency), from the middle; a table whose
+    cells are short (a count per reason) then shows up to DECK_WIDE_COLUMNS, so no column
+    that carries a row's value goes; only then the middle columns go (the first and the
+    last stay: a query lists its keys first and its result last). `shown`: the displayed
+    rows (every column)."""
+    columns = list(word_columns(table)[0])
+    if len(columns) <= DECK_COLUMNS:
+        return columns
+    for index in constant_columns(table, columns[1:-1]):
+        if len(columns) <= DECK_COLUMNS:
+            break
+        columns.remove(index)
+    if len(columns) <= DECK_COLUMNS:
+        return columns
+    if len(columns) <= DECK_WIDE_COLUMNS and all(
+            len(str(row[c])) <= DECK_NARROW_CHARS for row in shown for c in columns[1:]):
+        return columns
+    head = (DECK_COLUMNS + 1) // 2
+    return columns[:head] + columns[len(columns) - (DECK_COLUMNS - head):]
+
+
 def _deck_table(table, report, place, sheet, whole=False):
-    """(table, note) of a table's slide: at most DECK_COLUMNS columns (the first and the
-    last ones stay) and the rows the DOCX shows (`place`): every row of a FULL table, the
+    """(table, note) of a table's slide: the columns of _deck_columns and the rows the DOCX
+    shows (`place`): every row of a FULL table, the
     EXTRACT_ROWS rows of an EXTRACT (the extract order of the method, else the first
     rows); the values as the DOCX shows them; the note says what is left out. `whole`
     (a table the deck outline names): every row up to DECK_OUTLINE_ROWS. pptx_master
     puts the rows on as many slides as they need."""
     lang = report["lang"]
     formats = column_formats(table, report["codes"])
-    columns = word_columns(table)[0]
-    if len(columns) > DECK_COLUMNS:
-        head = (DECK_COLUMNS + 1) // 2
-        columns = columns[:head] + columns[len(columns) - (DECK_COLUMNS - head):]
     rows = table["rows"]
     spec = None
     indexes = list(range(len(rows)))
@@ -4791,6 +4815,10 @@ def _deck_table(table, report, place, sheet, whole=False):
         indexes = indexes[:DECK_OUTLINE_ROWS]
     elif not whole and place == EXTRACT:
         indexes, spec = extract_rows(table)
+    columns = _deck_columns(table, [[display(rows[index][c] if c < len(rows[index]) else None,
+                                             formats[c], lang, report["codes"])
+                                     for c in range(len(table["columns"]))]
+                                    for index in indexes])
     shown = [[display(rows[index][c] if c < len(rows[index]) else None, formats[c], lang,
                       report["codes"]) for c in columns] for index in indexes]
     notes = []
@@ -4889,10 +4917,12 @@ def _outline_slides(report):
     for item in deck.get("slides") or []:
         title = str(item.get("title") or "")
         if item.get("cover"):
-            body = [deck["company"]] if deck.get("company") else []
+            # AL11: the cover shows the title and a subtitle, never the status (its notes do)
+            body = [line for line in (deck.get("subtitle"), deck.get("company")) if line]
+            cover = {"cover": True, "title": title or report["title"], "body": body}
             if report["status"] != DONE:
-                body.append(report["status_line"])
-            slides.append({"cover": True, "title": title or report["title"], "body": body})
+                cover["notes"] = report["status_line"]
+            slides.append(cover)
             continue
         kind = item.get("kind")
         extra = {"kind": kind} if kind else {}
@@ -4927,9 +4957,26 @@ def _outline_slides(report):
             slides.append(dict(extra, title=title, bullets=lines))
     if deck.get("source") == "design" and slides:
         sources = _sources_slide(report)
-        if sources:
+        if sources and deck.get("count"):
+            # AL11: a deck of the asked number of slides: the sources are the presenter's
+            _add_notes(slides[-1], [sources["title"] + ":"] + list(sources["bullets"]))
+        elif sources:
             slides.append(sources)
+    if deck.get("count"):
+        for slide in slides:
+            slide["fixed"] = True
     return slides
+
+
+def deck_limit(report):
+    """AL11: the slides the request asks for (deck_outline.asked_count), the cover included,
+    or None: the deck the writer caps to (pptx_master.cap). A deck the request or an
+    outline file lists has the outline's slides; no count then."""
+    deck = report.get("deck")
+    deck = deck if isinstance(deck, dict) else {}
+    if deck and deck.get("source") != "design":
+        return None
+    return deck.get("count") or report.get("deck_count") or None
 
 
 DECK_CHARTS = 1             # AH2: charts the report's own deck adds (on a master with a chart layout)
@@ -5179,8 +5226,7 @@ def deck_slides(report):
     place = placements(report)
     sheets = sheet_names(report)
     slides = [{"cover": True, "title": report["title"],
-               "body": ([report["notice"]] if report.get("notice") else [])
-               + ([report["status_line"]] if report["status"] != DONE else [])}]
+               "body": [report["notice"]] if report.get("notice") else []}]
     if report["summary"]:
         summary = _deck_lines(report["summary"])
         slides.append({"title": phrase("summary", lang), "spread": True,
@@ -5235,8 +5281,18 @@ def deck_slides(report):
     # the assumptions and open questions are the presenter's, on the summary (else the
     # first slide after the cover); so are a letter's address, salutation and closing
     _add_notes(slides[1 if len(slides) > 1 else 0], furniture + _bullet_notes(report))
+    if report["status"] != DONE:
+        _add_notes(slides[0], [report["status_line"]])
     sources = _sources_slide(report)
-    if sources:
+    count = deck_limit(report)
+    if count:
+        # AL11: the asked number of slides, the cover included; the sources are the notes
+        slides = [slide for slide in slides if not slide.get("needs")][:count]
+        for slide in slides:
+            slide["fixed"] = True
+        if sources:
+            _add_notes(slides[-1], [sources["title"] + ":"] + list(sources["bullets"]))
+    elif sources:
         slides.append(sources)
     return slides
 
@@ -5249,13 +5305,15 @@ def render_pptx(report, master=None, now=None, offset=None, logo=None):
     (minutes) when given."""
     slides = deck_slides(report)
     slides[0]["body"] = slides[0]["body"] + [time.strftime("%Y-%m-%d", local_time(now, offset))]
+    limit = deck_limit(report)
     if master is not None:
         try:
-            return pptx_master.build(master, slides, report["title"], lang=report["lang"])
+            return pptx_master.build(master, slides, report["title"], lang=report["lang"],
+                                     max_slides=limit)
         except pptx_master.FillError as e:
             sys.stderr.write("[adapter] slide master not used: %s\n" % e)
     # the built-in look has no chart layout: the slides that need one stay out
     slides = [slide for slide in slides if not slide.get("needs")]
     return docgen.render_pptx("", report["title"], slides=pptx_master.cap(
-        pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo,
+        pptx_master.split_slides(slides), max_slides=limit, lang=report["lang"])[0], logo=logo,
         lang=report["lang"])

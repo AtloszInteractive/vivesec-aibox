@@ -5120,10 +5120,38 @@ sample's old one.
   again once, then left out; a table or chart slide left without it is a
   bullet slide when it has 2 bullets or more, else it goes (its notes to the
   slide before). Titles, bullets, key figures and notes are
-  number-checked like the outline's bullets (`[KITÖLTENDŐ]`). The sources go
+  number-checked like the outline's bullets; unlike an outline's slide, a
+  designed slide never shows the placeholder (AL11): a line with a figure no
+  table, source or request holds is asked again in the correction, then left
+  out (a key figure goes, a title keeps its words before the figure), the
+  slide's notes say how many points went, and a slide left with nothing goes.
+  The cover shows the title and a `subtitle` the model writes (the subject and
+  the period) with the company; a partial task's status line is the cover's
+  notes, not its text (the report's own deck too). The sources go
   on a last slide, by file name (the full paths in its notes); the bullets are
   fitted like the report's own deck's (at most
   5 short ones, the rest in the notes). `ADAPTER_DECK_DESIGN=off` keeps the report's own deck.
+- **The asked number of slides** (AL11, `deck_outline.asked_count`). A request
+  that says how many slides ("4 diás", "négy diából álló", "a 4-slide deck",
+  "five slides", "6 Folien", "3 slides"; 2 to `ADAPTER_PPTX_MAX_SLIDES`; a
+  numbered outline, "egy dián" and two different counts are none) gets a deck
+  of that many slides in the file, **the cover included**: the design is asked
+  for exactly that many (one correction), a longer reply keeps the cover, the
+  first slides and the closing, and no chart slide is added. The sources are
+  the last slide's notes instead of a slide of their own; a slide's text is not
+  carried over to a `(2/2)` slide, the text above a table that leaves the table
+  no room goes to the notes, and the writer caps the deck to the count (a long
+  table's continuation slides go first, the last slide saying how many rows are
+  not shown). The visual check drops no slide of such a deck. The report's own
+  deck (design off, an unusable reply) is cut to the count the same way
+  (`report.deck_count`). A deck the request or an outline file lists keeps the
+  outline's slides.
+- **Columns of a slide's table** (AL11). A table of more than 6 columns first
+  leaves out the columns with one value in every row (an all-zero count, a
+  currency) from the middle; a table whose cells are short (14 characters, the
+  first column aside) shows up to 8 columns, so no column that carries a row's
+  value goes; only then do the middle columns go, the first and the last ones
+  staying ("7 oszlopból 6 látható" in the note).
 - **The built-in look is a template** (`docgen.builtin_template`). Every deck
   without a company master goes on a generated slide master through the same
   renderer as a master (`pptx_master.build`): its layouts are a dark cover, a
