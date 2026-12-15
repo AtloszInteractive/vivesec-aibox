@@ -135,9 +135,23 @@ class AppAccessTest(AppsTestCase):
                                        (self.auth.unlock, (actor, "anna"), {}),
                                        (self.auth.delete_user, (actor, "anna"), {})):
             self.assertRefused("account_level", 403, function, *args, app="office", **kwargs)
+        # The edit form sends the name and the groups unchanged with a room edit: no account change.
+        anna = self.auth.store.get_user("anna")
+        self.auth.update_user(actor, "anna", display_name=anna["display_name"], groups=anna["groups"],
+                              drives=[OFFICE_DRIVE], app="office")
+        self.auth.update_user(actor, "anna", groups=[g.upper() for g in anna["groups"]],
+                              app="office")
+        self.assertRefused("account_level", 403, self.auth.update_user, actor, "anna",
+                           groups=["bv-orszagos"], app="office")
+        # The list tells the page beforehand where the administrator is missing.
+        listed = {u["username"]: u["account_admin_missing"]
+                  for u in self.auth.list_users("office", actor)}
+        self.assertEqual((listed["anna"], listed["otto"]), (["main"], []))
         self.assertRefused("user_not_found", 404, self.auth.update_user, actor, "admin",
                            roles=["viewer"], app="office")
-        # An office-only account is all the office's.
+        # An office-only account is all the office's; its groups are kept in lower case.
+        self.assertEqual(self.auth.update_user(actor, "otto", groups=["BV-FEFO", "bv-fefo"],
+                                               app="office")["groups"], ["bv-fefo"])
         self.auth.update_user(actor, "otto", status="suspended", app="office")
         self.auth.delete_user(actor, "otto", app="office")
         self.assertIsNone(self.auth.store.get_user("otto"))

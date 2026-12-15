@@ -86,7 +86,8 @@ function powerErrorText(err: unknown, tm: Tm): string {
 }
 
 const lostConnection = (err: unknown) =>
-  err instanceof AdminError && (err.code === "network" || err.status >= 500);
+  err instanceof AdminError &&
+  (err.code === "network" || err.code === "refused" || err.status >= 500);
 
 export function PowerTab() {
   const { tm, lang } = useLang();

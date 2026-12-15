@@ -16,7 +16,7 @@
 
 import { appTunnelPrefix } from "@/lib/app-switch";
 import { channelFetch, FrameCallError, isChannelDown } from "@/lib/rag/frame-channel";
-import { frameRejection } from "@/lib/rag/frame-rejection";
+import { frameRejection, FrameRefusedError } from "@/lib/rag/frame-rejection";
 import { isEmbedded, isMatrixEmbed, tunnelPath } from "@/lib/rag/adapter-client";
 import { followAuthSignal, gatePath, withCsrf } from "./client";
 
@@ -51,7 +51,13 @@ async function call<T>(url: string, init: RequestInit): Promise<T> {
       const seconds = (reason.ms / 1000).toFixed(1);
       throw new AdminError("no_answer", 0, `(${reason.path}, ${seconds} s: ${reason.detail})`);
     }
-    throw new AdminError(isChannelDown(reason) ? "channel_lost" : "network", 0);
+    if (isChannelDown(reason)) throw new AdminError("channel_lost", 0);
+    // The ViVeSecBox frame socket may reject the AI Box's refusal (a 403, a 409)
+    // without its body: the box did answer, so it is not "unreachable".
+    if (reason instanceof FrameRefusedError) throw new AdminError("refused", 0);
+    const refusedStatus = /\bHTTP (4\d\d)\b/.exec(reason instanceof Error ? reason.message : "");
+    if (refusedStatus) throw new AdminError("refused", Number(refusedStatus[1]));
+    throw new AdminError("network", 0);
   }
   followAuthSignal(res);
   let data: Record<string, unknown> = {};
@@ -184,6 +190,9 @@ export type AdminUser = {
   sessions: number;
   /** The ViVeSecBox users that sign in as this account (the box's tunnel map). */
   vvs_users?: string[];
+  /** The account's apps where the signed-in administrator is none: its name,
+   *  groups, status, password and 2FA cannot be changed here. */
+  account_admin_missing?: string[];
 };
 
 export type AuthEvent = {

@@ -71,7 +71,12 @@ export function UpdatesTab() {
     } catch (err) {
       // While the new version starts, the adapter itself is replaced.
       const during = last.current && (ACTIVE.has(last.current.status) || last.current.pending);
-      if (during && err instanceof AdminError && (err.code === "network" || err.status >= 500)) {
+      // The frame socket may drop the body of the restarting box's refusal (refused).
+      if (
+        during &&
+        err instanceof AdminError &&
+        (err.code === "network" || err.code === "refused" || err.status >= 500)
+      ) {
         setRestarting(true);
       } else {
         setError(errorText(err, tm));

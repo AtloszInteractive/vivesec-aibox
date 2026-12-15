@@ -2011,6 +2011,17 @@ const M: Record<string, Tri> = {
       "Uden en gruppe ser denne bruger ikke relationsanalysens beskyttede poster: de deles pr. gruppe (domæneprofil).",
       "Ohne Gruppe sieht dieser Benutzer die geschützten Datensätze der Beziehungsanalyse nicht: Sie werden gruppenweise freigegeben (Fachprofil).",
     ],
+  "This account also belongs to another app of this AI Box. Its name, groups, status, password and two-factor authentication can be changed only by an administrator of each of its apps.":
+    [
+      "Ez a fiók az AI Box egy másik alkalmazásához is tartozik. A nevét, csoportjait, állapotát, jelszavát és kétlépcsős azonosítását csak az az adminisztrátor módosíthatja, aki minden alkalmazásában adminisztrátor.",
+      "Denne konto hører også til en anden app på denne AI Box. Dens navn, grupper, status, adgangskode og totrinsgodkendelse kan kun ændres af en administrator i alle dens apps.",
+      "Dieses Konto gehört auch zu einer anderen App dieser AI Box. Name, Gruppen, Status, Passwort und Zwei-Faktor-Authentifizierung kann nur ein Administrator aller seiner Apps ändern.",
+    ],
+  "Apps where you are not an administrator: {apps}": [
+    "Alkalmazások, ahol Ön nem adminisztrátor: {apps}",
+    "Apps, hvor du ikke er administrator: {apps}",
+    "Apps, in denen Sie kein Administrator sind: {apps}",
+  ],
   "Whoever may see this folder sees its records too.": [
     "Aki ezt a mappát láthatja, a rekordjait is látja.",
     "Den, der må se denne mappe, ser også dens poster.",
