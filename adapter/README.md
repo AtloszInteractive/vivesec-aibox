@@ -59,6 +59,7 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_TENANT_ID`          | `default`               | pinned tenant                    |
 | `ADAPTER_DRIVE_PREFIX`       | `/storage/drives`       | virtual drive root prefix        |
 | `ADAPTER_META_PATH`          | *(in-memory)*           | mirror JSON path (persist)       |
+| `ADAPTER_META_SAVE_DELAY`    | `2`                     | seconds to coalesce mirror saves (0 = every change; flushed at shutdown) |
 | `ADAPTER_WATCHDOG_SECONDS`   | `90`                    | status watchdog window           |
 | `ADAPTER_MAX_CONTEXT_TOKENS` | `4000`                  | query context budget             |
 | `ADAPTER_CHAT_TOP_K`         | *(unset: the request's)* | passages of an Office chat question (1..20; Spark qwen4: `10`) |
