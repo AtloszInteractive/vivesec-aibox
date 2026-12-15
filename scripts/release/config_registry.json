@@ -1312,6 +1312,20 @@
       "image_default": "/data/adapter_meta.json"
     },
     {
+      "name": "ADAPTER_META_SAVE_DELAY",
+      "component": "adapter",
+      "category": "storage",
+      "type": "float",
+      "default": "2",
+      "allowed": "seconds >= 0; 0 saves after every change",
+      "fail_safe": "Invalid values fall back to 0 (synchronous save); negative values count as 0.",
+      "impact": "Coalesces metadata mirror saves: changes within this window are written in one save; shutdown always flushes.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "image_default": null
+    },
+    {
       "name": "ADAPTER_NUM_CTX",
       "component": "adapter",
       "category": "generation",

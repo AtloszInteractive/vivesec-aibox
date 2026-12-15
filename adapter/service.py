@@ -206,6 +206,8 @@ The RAG service is reached over the loopback/host network and is never exposed
 externally; this adapter is the only thing in front of it.
 """
 import json
+import atexit
+import signal
 import base64
 import binascii
 import datetime
@@ -523,7 +525,12 @@ _WD_ARMED = [False]
 
 CONTENT_PREFIX = "/api/v1/index/upsert/file/content/"
 
-MIRROR = MetaMirror(persist_path=META_PATH)
+try:
+    META_SAVE_DELAY = max(0.0, float(os.environ.get("ADAPTER_META_SAVE_DELAY", "2") or 0))
+except ValueError:
+    META_SAVE_DELAY = 0.0  # invalid: save synchronously, the safest
+MIRROR = MetaMirror(persist_path=META_PATH, save_delay=META_SAVE_DELAY)
+atexit.register(MIRROR.flush)
 _LAST_STATUS_TS = [time.time()]
 # Maps a pending RAG upload token -> the path it belongs to, so the mirror can
 # be finalized when the content is committed.
@@ -14380,6 +14387,13 @@ def main():
     print("  GPU broker  :", "127.0.0.1:%d (background model calls wait for chat)"
           % broker_port if broker_port else "off")
     print("  Graph       :", GRAPH.url or "off")
+    def _on_sigterm(signum, frame):
+        raise KeyboardInterrupt
+
+    try:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    except (ValueError, OSError):
+        pass
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -14387,6 +14401,7 @@ def main():
         httpd.shutdown()
     finally:
         httpd.server_close()
+        MIRROR.flush()
 
 
 if __name__ == "__main__":
