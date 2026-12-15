@@ -3544,8 +3544,10 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   date, the result "done"): an id is a source table's key value in its other forms too
   ("ME 04", "ME04", "ME-004" for "ME-04"), and a text naming key values is a record of
   those only (a reference standard or another certificate's number beside the device is
-  not). The items' records are a task table (`item_records`: item, record, label, date,
-  latest) every prompt lists with the facts (`ITEM RECORDS`), so a step joins the latest
+  not). The items' records are a task table (`item_records`: item_id, record_file,
+  date_label, date_value, latest) every prompt lists with the facts (`ITEM RECORDS`; a
+  step takes an item's latest date with a scalar subquery, MAX(date_value) of its
+  latest = 1 rows), so a step reads the latest
   record also when it is a document; a row that calls an item expired or due (a short
   verdict cell, "yes" under a header asking it, or a list of due items titled so) while
   its latest record runs past the request's last date (else today) fails

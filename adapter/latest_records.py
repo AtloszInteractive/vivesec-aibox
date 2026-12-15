@@ -37,8 +37,9 @@ the steps read still held its expired date, and the result listed it as due ("do
                                     [(title, [(id, verdict, current source, its last
                                     date)])]: the rows calling an item expired or due whose
                                     current record runs past `horizon`
-    rows(found)                     [item, record, label, date, latest] of every dated
-                                    label of the items' records (TABLE, COLUMNS)
+    rows(found)                     [item_id, record_file, date_label, date_value, latest]
+                                    of every dated label of the items' records (TABLE,
+                                    COLUMNS)
 
 An output that lists an item in more rows (a history, every certificate) is not checked.
 
@@ -57,7 +58,7 @@ VERDICT_CHARS = 40      # a longer cell is an explanation, not a row's verdict
 LABEL_CHARS = 60        # the label of a dated line kept for the task table
 
 TABLE = "item_records"
-COLUMNS = ["item", "record", "label", "date", "latest"]
+COLUMNS = ["item_id", "record_file", "date_label", "date_value", "latest"]
 
 # An id written as letters and a number ("ME-04", "Mérleg 7"): the form a document may
 # write with another separator or none ("ME 04", "ME04") or with more leading zeros.
@@ -454,8 +455,9 @@ def prompt_lines(found, table):
                  "for it. %s has a row per dated line (the labels name the dates as each "
                  "record writes them), so never join it row to row; take the latest "
                  "record's validity or next due date (its last date) with a scalar "
-                 "subquery over the source table's: COALESCE((SELECT MAX(r.date) FROM %s r "
-                 "WHERE r.item = t.<item id> AND r.latest = 1), t.<date>)." % (table, table, table)]
+                 "subquery over the source table's: COALESCE((SELECT MAX(r.date_value) "
+                 "FROM %s r WHERE r.item_id = t.<item id> AND r.latest = 1), t.<date>)." % (
+                     table, table, table)]
     for token in sorted(found)[:MAX_ITEMS]:
         history = found[token]
         label, day = _last(history["current"])
