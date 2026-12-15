@@ -451,10 +451,11 @@ def prompt_lines(found, table):
                  "certificate, a register row not updated). Judge each by its latest "
                  "record only (latest = 1): never call it expired or due by an earlier "
                  "one. A source table holding an earlier date of the item is superseded "
-                 "for it: LEFT JOIN %s r ON r.item = <the item id> AND r.latest = 1 (the "
-                 "labels name the dates as each record writes them; the latest record's "
-                 "last date is its validity or next due date) and take its dates over the "
-                 "source table's (COALESCE)." % (table, table)]
+                 "for it. %s has a row per dated line (the labels name the dates as each "
+                 "record writes them), so never join it row to row; take the latest "
+                 "record's validity or next due date (its last date) with a scalar "
+                 "subquery over the source table's: COALESCE((SELECT MAX(r.date) FROM %s r "
+                 "WHERE r.item = t.<item id> AND r.latest = 1), t.<date>)." % (table, table, table)]
     for token in sorted(found)[:MAX_ITEMS]:
         history = found[token]
         label, day = _last(history["current"])

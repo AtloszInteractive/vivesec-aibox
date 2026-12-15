@@ -4196,8 +4196,10 @@ class Task:
                 "dates from the record with the latest dates (MAX of the date per item id), " \
                 "never from an earlier one, and judge the row again from them." + (
                     " The task table %s holds every record's dates (latest = 1: the latest "
-                    "record, a document as well): LEFT JOIN it on the item id and take its "
-                    "date (COALESCE) over the source table's." % self.latest_table
+                    "record, a document as well), a row per dated line: take the item's "
+                    "latest date with COALESCE((SELECT MAX(r.date) FROM %s r WHERE r.item = "
+                    "<item id> AND r.latest = 1), <the source table's date>)." % (
+                        self.latest_table, self.latest_table)
                     if self.latest_table else "")
         # AL4 (.69, calibration): a renewed device still called due, its row undated
         for title, wrong in latest_records.superseded(self._histories(), outputs,
@@ -4212,8 +4214,10 @@ class Task:
             findings[-1]["hint"] = "These items were renewed (calibrated again, a new " \
                 "certificate): their latest record runs past the request's date, so they " \
                 "are neither expired nor due. Judge them by their latest record (" + (
-                    "the task table %s, latest = 1, LEFT JOIN on the item id" %
-                    self.latest_table if self.latest_table else "its document") + \
+                    "the task table %s: COALESCE((SELECT MAX(r.date) FROM %s r WHERE r.item = "
+                    "<item id> AND r.latest = 1), <the source table's date>)" % (
+                        self.latest_table, self.latest_table)
+                    if self.latest_table else "its document") + \
                 "): drop them from a list of due items, or set their row's status and dates " \
                 "to the latest record's."
         # AL4 (.69, calibration): ME-10's "+23 V" against "±2 V" left out of the result
