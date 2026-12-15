@@ -223,6 +223,56 @@ _WORDED_COUNT = re.compile(
     r"(?![^\W\d_]))", re.IGNORECASE)
 
 
+# AL3 (test 22, pack v3 K08, K19): the source writes a figure in a form the answer writes
+# otherwise, and a short answer with one such figure was withheld whole:
+# - a range with a dash ("25–30", "18 – 22%"): the answer's "25-30" is one digit run;
+# - thousands apart by a no-break space ("1 500", digits of their own for _NUM_RE);
+# - a magnitude word or mark ("480 ezer Ft", "1,2 M Ft", "2,4 millió", "EUR 3 Mio."): the
+#   answer's "480 000 Ft", "1 200 000 Ft", "3,000,000".
+# Only the source side gains these forms: a figure the answer writes still has to be one of
+# the sources'.
+_DASH_RANGE = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)[ \t\u00a0\u202f]*[\u2012\u2013\u2014\u2212]"
+                         r"[ \t\u00a0\u202f]*(\d+(?:[.,]\d+)?)(?![\d])")
+_SPACED_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:[\u00a0\u202f]\d{3})+(?![\d])")
+_MAGNITUDE = {
+    "ezer": 3, "e": 3, "eft": 3, "thousand": 3, "thousands": 3, "k": 3, "tsd": 3,
+    "tausend": 3, "tusind": 3,
+    "millió": 6, "millio": 6, "milliós": 6, "m": 6, "mio": 6, "mill": 6, "million": 6,
+    "millions": 6, "millionen": 6, "mn": 6, "mft": 6,
+    "milliárd": 9, "milliard": 9, "mrd": 9, "billion": 9, "billions": 9, "bn": 9,
+    "milliarden": 9, "mia": 9,
+}
+# "M", "k", "e" alone are a magnitude only beside a currency ("1,2 M Ft", "€ 3 M"): "5 m" is
+# a length, "3e" a code.
+_BARE_MARKS = frozenset(("m", "k", "e"))
+_CURRENCY = r"(?:ft|huf|eur|euro?|usd|\$|€|£|chf|dkk|kr)"
+_MAGNITUDE_RE = re.compile(
+    r"(?<![\d.,])(?P<cur>%s\.?[ \t\u00a0\u202f]*)?(?P<num>\d{1,3}(?:[.,]\d{1,3})?)[ \t\u00a0\u202f]*"
+    r"(?P<word>[^\W\d_]+)\.?(?P<after>[ \t\u00a0\u202f]*%s(?![^\W\d_]))?"
+    % (_CURRENCY, _CURRENCY), re.IGNORECASE)
+
+
+def _source_forms(text):
+    """AL3: the digit forms of a source's figures as an answer writes them otherwise (see
+    _DASH_RANGE above)."""
+    out = set()
+    text = text or ""
+    for m in _DASH_RANGE.finditer(text):
+        out.add(re.sub(r"\D", "", m.group(1)) + re.sub(r"\D", "", m.group(2)))
+    for m in _SPACED_THOUSANDS.finditer(text):
+        out.add(re.sub(r"\D", "", m.group(0)))
+    for m in _MAGNITUDE_RE.finditer(text):
+        word = m.group("word").lower()
+        power = _MAGNITUDE.get(word)
+        if power is None or (word in _BARE_MARKS and not (m.group("cur") or m.group("after"))):
+            continue
+        whole, _, part = m.group("num").replace(",", ".").partition(".")
+        if len(part) > power:
+            continue
+        out.add(str(int(whole + part.ljust(power, "0"))))
+    return out
+
+
 def _worded_counts(texts):
     """{value} of the hour and day counts the texts write as number words."""
     out = set()
@@ -383,6 +433,8 @@ def _grounding(answer, contexts, question, history=None):
         sources.append(c.get("text") or "")
     # X1: "tizenkét havi díj" holds 12
     have |= {str(int(value)) for value in arith_check.word_values(sources)}
+    for text in sources:
+        have |= _source_forms(text)
     bad = sorted(n for n in need
                  if not any(n == h or n in h for h in have))
     if bad:

@@ -534,5 +534,40 @@ class PruneTest(unittest.TestCase):
         self.assertIsNone(confidence.prune(answer, [self.SOURCE], self.QUESTION))
 
 
+class SourceFormsTest(unittest.TestCase):
+    """AL3 (test 22, pack v3 K08, K19): a short answer to a count or margin question wrote the
+    source's figures in another form and was withheld whole."""
+
+    SOURCE = {"text": "Az AI Box egyszerre 25–30 aktív kérdezőt szolgál ki. Fiókok: legfeljebb "
+                      "1\u00a0500. Árrés a hardveren 18 – 22%, a licencen 30%. Listaár: 1,2 M "
+                      "Ft, az Üzleti 2,4 millió Ft, a licenc 480 ezer Ft. Partnerek: több mint "
+                      "2 ezer felhasználó. Hossz: 5 m.",
+              "source_path": "/d/pack/kapacitas.md", "score": 0.66}
+
+    def check(self, answer, question):
+        return confidence.score([self.SOURCE], answer, question=question, now=NOW)
+
+    def test_the_sources_figures_in_another_form_are_backed(self):
+        for question, answer in (
+                ("Hány felhasználó használhatja egyszerre?",
+                 "Egyszerre 25-30 kérdező [#1], legfeljebb 1 500 fiók [#1], több mint 2000 "
+                 "felhasználó [#1]."),
+                ("Mekkora árrést kap a viszonteladó?",
+                 "A hardveren 18-22 %, a licencen 30 % [#1]. Listaár 1 200 000 Ft [#1]."),
+                ("What does a reseller earn and pay?",
+                 "18-22% on hardware [#1]; HUF 2,400,000 and HUF 480,000 a year [#1].")):
+            result = self.check(answer, question)
+            self.assertFalse(result["suppress"], answer)
+            self.assertNotIn("ungrounded", result["components"]["context_adherence"], answer)
+
+    def test_a_figure_the_sources_do_not_write_is_still_withheld(self):
+        for question, answer in (
+                ("Mekkora árrést kap a viszonteladó?", "A hardveren 18-25 % [#1]."),
+                ("Mennyi a licenc?", "A licenc 490 000 Ft [#1]."),
+                ("Mennyi a listaár?", "A listaár 1 300 000 Ft [#1]."),
+                ("How long is it?", "It is 5 000 000 long [#1].")):
+            self.assertTrue(self.check(answer, question)["suppress"], answer)
+
+
 if __name__ == "__main__":
     unittest.main()
