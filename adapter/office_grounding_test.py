@@ -511,10 +511,12 @@ class ServiceTest(StandaloneHttpCase):
                       "munkanapon belül bírálják el [#1, #2].")
         result = self.ask(query)
         self.assertEqual(result["profile"], "hybrid")
-        self.assertIn("bírálják el [#1][#2].", result["answer"])
+        # AL9: the chat's focus is the programme's rules alone (the "Kezdje itt" guide no
+        # longer comes with it), so the grouped markers name one passage
+        self.assertIn("bírálják el [#1].", result["answer"])
         self.assertNotIn("Általános tudásból", result["answer"])
         self.assertNotIn("office_general", result)
-        self.assertEqual({str(c["ref"]) for c in result["citations"]}, {"1", "2"})
+        self.assertEqual({str(c["ref"]) for c in result["citations"]}, {"1"})
         self.reply = ("A partner a Leadek menüben rögzíti az ügyfelet, a kérelmet két "
                       "munkanapon belül bírálják el, a védelem kilencven napig érvényes.")
         result = self.ask(query)

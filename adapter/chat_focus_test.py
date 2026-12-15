@@ -250,13 +250,16 @@ class RetrieveTest(unittest.TestCase):
                 "A partnerportálon érhető el a leadvédelem, az árlista és a marketinganyagok."),
             ctx(start + "/Olvass_el.md", 0.5, "Kezdje itt: a csomag felépítése.")])
         question = "Hogyan kérek leadvédelmet a partnerportálon?"
-        self.assertTrue(all("/00_Kezdje-itt/" in p for p in
+        # AL9: the programme's rules write "leadvédelem" and "partnerportál" in the near
+        # passage's text, the weighing itself picks them now (it picked 00_Kezdje-itt
+        # by its name before, and the wide search had to set it right)
+        self.assertTrue(all("/03_Partnerprogram/" in p for p in
                             cf.proposed(question, search(question, cf.POOL_K, cf.POOL_TOKENS),
                                         files, [D])))
         contexts, info = cf.retrieve(question, search, 5, 4000, files, [D])
         self.assertEqual(contexts[0]["source_path"], program + "/Partnerprogram_szabalyzat.pdf")
-        self.assertEqual((info["basis"], info["folders"], info.get("fallback")),
-                         (cf.BASIS_SEARCH, [], cf.FALLBACK_WEAK))
+        self.assertEqual((info["basis"], info["folders"]),
+                         (cf.BASIS_FOCUS, ["Vivesec/03_Partnerprogram"]))
         self.assertTrue({c["source_path"] for c in contexts} <= set(files))
         # The same files with the rules ranked under the start folder: the focus holds.
         search.ranked[0]["score"] = 0.4

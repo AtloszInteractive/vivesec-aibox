@@ -286,6 +286,35 @@ class ProposeTest(unittest.TestCase):
                         content_foreign=foreign)
         self.assertEqual(out["files"], files[6:])
 
+    def test_a_subject_word_in_the_text_over_frame_words_in_names(self):
+        # AL9 (test 22, drive B measured with bge-m3): the drivers' sheets write "okmány"
+        # in their text only; an item list ("…_lista.csv") and a "rendezve" note matched
+        # the request's frame words by name, a contract list "lejárat" by its column.
+        jogi, gyartas = ROOT + "/02_Jogi", ROOT + "/04_Gyartas"
+        sheets = ["%s/sofor_adatlap_%02d.docx" % (self.DRIVERS, i) for i in range(1, 13)]
+        rules = self.DRIVERS + "/flotta_szabalyzat.docx"
+        contracts = [jogi + "/UC05__aktiv_szerzodesek.csv", jogi + "/UC05__naptar_szabalyok.md",
+                     jogi + "/UC05__szerzodesmodositasok.md", jogi + "/UC05__szerzodesgazda.csv"]
+        others = [gyartas + "/UC10__tetelazonosito_lista.csv",
+                  gyartas + "/UC10__rendezve_jegyzet.md", gyartas + "/UC10__muszaknaplo.md"]
+        files = sheets + [rules] + contracts + others + self.CERTS
+        headers = {contracts[0]: "Columns: Szerződés | Partner | Lejárat | Felmondás"}
+        content = [contracts[1], rules, contracts[2], self.CERTS[0], contracts[0]]
+        scores = [0.564, 0.585, 0.524, 0.447, 0.489]
+        texts = ["A szerződés lejárata előtt 90 nappal a naptár emlékeztet.",
+                 "Lejárt vezetői engedéllyel, GKI kártyával vagy orvosi alkalmassággal a sofőr "
+                 "nem vezethet. Megújított okmány esetén az új adatlapot kell feltölteni.",
+                 "A módosítás a lejárat napját nem érinti.",
+                 "A bizonyítvány érvényes: 2027-01-10.", "Szerződés; Partner; Lejárat"]
+        out = s.propose(self.O1, [ROOT], files, content_paths=content, headers=headers,
+                        content_scores=scores)
+        self.assertFalse(any(p.startswith(self.DRIVERS) for p in out["files"]))
+        out = s.propose(self.O1, [ROOT], files, content_paths=content, headers=headers,
+                        content_scores=scores, content_texts=texts)
+        self.assertEqual(out["files"], sorted(sheets + [rules]))
+        self.assertTrue(s.frame_word("listat") and s.frame_word("excelben")
+                        and s.frame_word("rendezve") and not s.frame_word("okmanya"))
+
 
 class ExplicitTest(unittest.TestCase):
     FOLDER = ROOT + "/tudaslap"
