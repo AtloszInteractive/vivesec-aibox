@@ -182,6 +182,7 @@ import task_checks
 import task_figures
 import task_report
 import uniform_checks
+import overlap_checks
 import value_compare
 import verdict_checks
 from tablestore import FUNCTION_HELP, ROW_COLUMN, TableError, clean_name
@@ -698,6 +699,8 @@ ANALYST = (
     "headers in {lang}, as the report shows them, spelt with their accents and written in "
     "double quotes when they hold a space or an accent (e.g. AS \"Net amount\"); a later "
     "step reads such a column by its plain name as the tables list it (net_amount).\n"
+    "- Order the rows in ORDER BY itself (ORDER BY CASE ... END, a column): never add a "
+    "result column that only sets the order.\n"
     "- Keep the identifying and descriptive columns (code, name, date, partner, currency) in "
     "every row, so each row can be traced.\n"
     "- A GROUP BY over a key column leaves out the rows whose key is empty (WHERE key IS NOT "
@@ -1567,6 +1570,40 @@ BEYOND_NOTE = ("%s: the source list ends before %s; the list is taken as the sel
                "hold it")
 
 
+# 54/7 (AL10): an item a question names by its description, as a source table writes it
+NAMED_ITEM_ROWS = 2000          # rows of a source table read for the items' names
+NAMED_ITEM_CHARS = 80           # a longer cell is a text, not an item's name
+_STEM = 6                       # the letters of a word that name it (Hungarian endings)
+
+
+def _stems(text):
+    return [word[:_STEM] for word in re.findall(r"[^\W\d_]{4,}", fold_question(text))]
+
+
+def names_source_item(text, tables):
+    """Whether a question names an item of a source table by its description ("a
+    hangszigetelő előtétfalat" for "Hangszigetelő előtétfal építése"): at least two of the
+    cell's words of four letters or more, and two thirds of them, begin a word of the
+    question. A question asking for a missing input is not one (it asks for a file)."""
+    if _MISSING_INPUT.search(fold_question(text)):
+        return False
+    asked = set(_stems(text))
+    if len(asked) < 2:
+        return False
+    for _, _, rows in tables or ():
+        for row in rows[:NAMED_ITEM_ROWS]:
+            for cell in row:
+                if not isinstance(cell, str) or len(cell) > NAMED_ITEM_CHARS:
+                    continue
+                words = set(_stems(cell))
+                if len(words) < 2:
+                    continue
+                hit = sum(1 for word in words if word in asked)
+                if hit >= 2 and 3 * hit >= 2 * len(words):
+                    return True
+    return False
+
+
 def judges_deviation(question):
     """True for a question that asks the user to accept a commitment's difference from its
     requirement or ask the bidder (40/5): beside its word of acceptance, a word of the
@@ -2175,18 +2212,26 @@ class Task:
         files (and the engine's dates), not by the user. A question the caller answered,
         or whose default the sources' words state, is not one."""
         asking = []
+        open_questions = []
         for question in plan["questions"]:
             if question["name"] in self.params or self._earlier_answer(question) is not None:
                 continue
             if question["default"] not in (None, "") and self._basis_found(question):
                 continue
+            open_questions.append(question["question"])
             named = item_checks.ids(question["question"])
             if named:
                 asking.append((question["question"], named))
-        if not asking:
+        if not open_questions:
             return []
-        held = item_checks.source_ids(self.store, self.sources)
-        return [text for text, named in asking if named & held]
+        held = item_checks.source_ids(self.store, self.sources) if asking else set()
+        found = [text for text, named in asking if named & held]
+        # 54/7 (AL10, O2 HU): "was the acoustic partition (Hangszigetelő előtétfal) ordered?"
+        # names an item of the price list by its description, not by its code
+        tables = item_checks._source_tables(self.store, self._own_tables())
+        found += [text for text in open_questions
+                  if text not in found and names_source_item(text, tables)]
+        return found
 
     def _settle_parameters(self):
         """task_parameters: the caller's params, the plan's parameters the caller did not
@@ -4337,6 +4382,17 @@ class Task:
             findings[-1]["hint"] = "The lookup gave every row the same value: join the " \
                 "source on each row's own key (its item code), never take the first row or " \
                 "a MIN/MAX over all of them, and compute the row's figures from its own value."
+        # 54/7 (AL10, AK1 HU): an item listed as left out and counted in another output
+        for title, counted, codes in overlap_checks.overlaps(outputs):
+            items = ", ".join(codes)
+            add("item_overlap_" + title, "control_left_out_counted",
+                "%s: items listed as left out are counted in %s as well: %s" % (
+                    title, counted, items), len(codes), table=title, other=counted,
+                items=items)
+            findings[-1]["hint"] = "An item is either counted or left out, never both: " \
+                "decide each of these items from the documents (the rule that leaves it " \
+                "out, the record that counts it) and keep it in one of the two tables only; " \
+                "the totals follow the counted rows."
         return findings
 
     def _name_variants(self, steps):

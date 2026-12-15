@@ -3579,6 +3579,13 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   a total row pairs with none), while that table gives those keys different values in
   a column holding that value, fails (`control_uniform_lookup`: USD 19 for all four
   extra work items);
+- 54/7 (the .69 test, AL10; `overlap_checks.py`, no model; the reviewer sees it first,
+  what remains is `incomplete`): an output listing what is left out (excluded, not
+  billed, rejected, kizárt, nem elszámolható, nicht abrechenbar… in its title or step
+  name) that shares an item code (letters and digits: T-105) with another output
+  counting it (its row holds a figure other than 0) fails (`control_left_out_counted`:
+  an extra work item both billed and listed as not billable); a status list without
+  figures, or a table whose title says it holds both, is neither side;
 - `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
   correct, convert, replace ... in the four languages) and the column its message
   names holds no value it did not hold in the result it refines (rows dropped or
@@ -5371,7 +5378,16 @@ the arithmetic finds wrong still is.
   return reasons' table showed "minőségi_hiba", a category the query made up): a text
   cell of a query's table written as an identifier that no source table and no document
   writes is shown as words ("Minőségi hiba", `_readable_values`, counted in
-  `editor.labelled_values`); a value the sources write stays as written. The planner and
+  `editor.labelled_values`); a value the sources write stays as written. 54/7 (AL10, .69
+  HU: "acoustic_partition_suggestion_only" in the table of the items not billed): such a
+  cell goes to the editor with the codes and shows its translation into the report's
+  language (the identifier's words only when it gave none); the engine's own tables (the
+  rules extracted from the documents, the task's parameters) are no source, so a reason
+  the query took from an extracted rule's name is translated too. A plan table's column
+  that only orders its rows (a sorting word as its header or alias: sort_order,
+  Sortierung, rendezés…; whole numbers in the rows' order; a word the request does not
+  use) is left out of the report and the workbook; a rank (Rang, Sorrend) stays, and the
+  analyst is told to order in ORDER BY itself. The planner and
   the analyst are told to group by a text column's values as the table writes them,
   never into labels of their own unless the request names the groups.
 - **Workbook**: an overview sheet first (title, status, request, summary, each

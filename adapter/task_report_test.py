@@ -2084,6 +2084,62 @@ class ReadableValuesTest(unittest.TestCase):
         self.assertEqual(report["editor"]["labelled_values"], 2)
         store.close()
 
+    def test_a_reason_code_is_shown_in_the_reports_language(self):
+        # 54/7 (AL10): "acoustic_partition_suggestion_only" in a Hungarian table of the
+        # items not billed; the editor translates it like a code, else its words show
+        reasons = ["email_request_not_written_order", "acoustic_partition_suggestion_only"]
+        result = fake_result(tables=[
+            {"name": "Nem elszámolható tételek", "table": "excluded", "origin": "plan",
+             "step": "excluded", "columns": ["Tételkód", "Ok"], "keys": ["code", "reason"],
+             "formats": None, "rows": [["T-105", reasons[0]], ["T-107", reasons[1]]]}])
+        items, _ = tr._translatables(tr._base(result, "hu"), set(reasons))
+        model = agent_test.ScriptedModel(editor(sections=[], translations={
+            items.ids["email request not written order"]:
+                "E-mailes kérés, nincs írásos elrendelés"}))
+        report = tr.describe(result, model)
+        self.assertEqual([row[1] for row in report["tables"][0]["rows"]],
+                         ["E-mailes kérés, nincs írásos elrendelés",
+                          "Acoustic partition suggestion only"])
+
+    def test_a_name_of_the_extracted_rules_is_no_source_value(self):
+        # 54/7 (AL10, .69 HU): the query took the reason from document_rules.name, the
+        # extractor's own snake_case name, which the store keeps as a "source" table
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("document_rules", ["kind", "subject", "name"],
+                   [["rule", None, "defect_repair_at_contractor_cost"]],
+                   source={"file": "documents", "sheet": "extracted rules"})
+        table = {"origin": "plan", "formats": ["auto", "auto"],
+                 "rows": [["T-106", "defect_repair_at_contractor_cost"]]}
+        report = {"tables": [table], "editor": {}}
+        tr._readable_values(report, store)
+        self.assertEqual(table["rows"], [["T-106", "Defect repair at contractor cost"]])
+
+
+class SortHelperTest(unittest.TestCase):
+    def test_a_column_only_ordering_the_rows_is_left_out(self):
+        # 54/7 (AL10, DE O2): "Sortierung" 0,0,0,0,1,2,3 in the customer's table
+        rows = [["T-101", 612, 0], ["T-102", 580, 0], ["T-105", 0, 1], ["T-107", 0, 2]]
+        result = fake_result(request="Abrechnung der Nachträge als Tabelle.", tables=[
+            {"name": "Nachträge", "table": "out", "origin": "plan", "step": "out",
+             "columns": ["Position", "Netto", "Sortierung"],
+             "keys": ["position", "netto", "sortierung"], "formats": None,
+             "rows": [list(row) for row in rows]}])
+        table = tr.describe(result)["tables"][0]
+        self.assertEqual(table["columns"], ["Position", "Netto"])
+        self.assertEqual(table["rows"][2], ["T-105", 0])
+
+    def test_a_rank_or_an_asked_for_order_stays(self):
+        rows = [["Bramac", 1], ["Villas", 2]]
+        for label, shown, request in (("Sorrend", "Sorrend", "Rangsorold a gyártókat."),
+                                      ("sort_order", "Sort order",
+                                       "Give the sort order of each supplier.")):
+            result = fake_result(request=request, tables=[
+                {"name": "Top", "table": "out", "origin": "plan", "step": "out",
+                 "columns": ["Name", label], "keys": ["name", "k"], "formats": None,
+                 "rows": [list(row) for row in rows]}])
+            self.assertEqual(tr.describe(result)["tables"][0]["columns"], ["Name", shown])
+
 
 if __name__ == "__main__":
     unittest.main()
