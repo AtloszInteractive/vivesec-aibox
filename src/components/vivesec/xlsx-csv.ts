@@ -285,14 +285,21 @@ function separatorFor(header: string[]): string | null {
   return null;
 }
 
+/** The sheet as CSV bytes, written row by row (a register of 100 000+ rows held as
+ *  cell strings takes hundreds of MB); null when it has no data. `probe`: only
+ *  whether it has data. The separator comes from the header, its first data row. */
 async function readSheet(
   stream: ByteStream,
   shared: string[],
   styles: Styles,
   date1904: boolean,
-): Promise<{ rows: string[][]; numbers: number[] }> {
-  const rows: string[][] = [];
-  const numbers: number[] = [];
+  probe = false,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  let batch = "";
+  let sep = "";
+  let last = 0;
   let rowNumber = 0;
   for await (const row of elements(stream, "row")) {
     const start = row.slice(0, row.indexOf(">") + 1);
@@ -308,12 +315,27 @@ async function readSheet(
       while (cells.length < col - 1) cells.push("");
       cells[col - 1] = value;
     }
-    if (cells.some((c) => /\S/.test(c))) {
-      rows.push(cells);
-      numbers.push(rowNumber);
+    if (!cells.some((c) => /\S/.test(c))) continue;
+    if (!sep) {
+      if (probe) return new Uint8Array(0);
+      sep = separatorFor(cells) ?? "";
+      if (!sep) throw new Unsupported("no separator for the header");
+    } else {
+      // A row left out (empty) stays an empty line, so a row number the box names
+      // counts the same lines as the sheet from its header on.
+      const gap = rowNumber - last - 1;
+      if (gap > 0) batch += "\n".repeat(gap);
+    }
+    last = rowNumber;
+    batch += cells.map((c) => csvField(c, sep)).join(sep) + "\n";
+    if (batch.length > 1 << 20) {
+      chunks.push(encoder.encode(batch));
+      batch = "";
     }
   }
-  return { rows, numbers };
+  if (!sep) return null;
+  if (batch) chunks.push(encoder.encode(batch));
+  return joinBytes(chunks);
 }
 
 function cellValue(
@@ -372,25 +394,6 @@ function joinBytes(chunks: Uint8Array[]): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-function toCsv(rows: string[][], numbers: number[], sep: string): Uint8Array<ArrayBuffer> {
-  const encoder = new TextEncoder();
-  const chunks: Uint8Array[] = [];
-  let batch = "";
-  for (let i = 0; i < rows.length; i++) {
-    // A row left out (empty) stays an empty line, so a row number the box names
-    // counts the same lines as the sheet from its header on.
-    const gap = i ? numbers[i] - numbers[i - 1] - 1 : 0;
-    if (gap > 0) batch += "\n".repeat(gap);
-    batch += rows[i].map((c) => csvField(c, sep)).join(sep) + "\n";
-    if (batch.length > 1 << 20) {
-      chunks.push(encoder.encode(batch));
-      batch = "";
-    }
-  }
-  if (batch) chunks.push(encoder.encode(batch));
-  return joinBytes(chunks);
-}
-
 export function isWorkbook(name: string): boolean {
   return /\.xls[xm]$/i.test(name);
 }
@@ -437,25 +440,20 @@ export async function workbookAsCsv(
       for await (const si of elements(sharedStream, "si"))
         shared.push(itemText(si).replace(/x005F_/g, ""));
 
-    let found: { rows: string[][]; numbers: number[] } | null = null;
+    let found: Uint8Array<ArrayBuffer> | null = null;
     for (const sheet of startTags(workbook, "sheet")) {
       const id = [...sheet.entries()].find(([k]) => /:id$/.test(k))?.[1];
       const rel = id ? rels.get(id) : undefined;
       if (!rel || !rel.type.endsWith("/worksheet")) continue;
       const stream = part(resolve(workbookPath, rel.target));
       if (!stream) throw new Unsupported("missing sheet " + rel.target);
-      const read = await readSheet(stream, shared, styles, date1904);
-      if (!read.rows.length) continue;
+      const read = await readSheet(stream, shared, styles, date1904, !!found);
+      if (!read) continue;
       if (found) return null; // several sheets with data: the box picks the table
       found = read;
     }
     if (!found) return null;
-    const sep = separatorFor(found.rows[0]);
-    if (!sep) return null;
-    return {
-      filename: name.replace(/\.xls[xm]$/i, ".csv"),
-      bytes: toCsv(found.rows, found.numbers, sep),
-    };
+    return { filename: name.replace(/\.xls[xm]$/i, ".csv"), bytes: found };
   } catch {
     // Unsupported or unreadable here: the box reads the workbook itself.
     return null;
