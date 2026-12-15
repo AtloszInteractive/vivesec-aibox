@@ -73,7 +73,13 @@ _HEDGE = re.compile(
     r"\s+(?:megallapitani|kiszamitani|megadni))|\bnincs(?:en)?\s+(?:adat|informacio)|"
     r"\bhianyzik|\bcannot\s+be\s+(?:determined|calculated|computed|given|established)|"
     r"\bnot\s+(?:stated|given|available|possible|known)|\bno\s+(?:data|information)\b|"
-    r"\bnicht\s+(?:ermittel|berechen|bekannt|angegeben)|\bikke\s+(?:muligt|oplyst|kendt)")
+    r"\bnicht\s+(?:ermittel|berechen|bekannt|angegeben)|\bikke\s+(?:muligt|oplyst|kendt)|"
+    # 54/1 (AL1): what the box left out of a register's result (record_table), as the
+    # answer is told to say it: "a box nem tudta megbízhatóan megszámolni"
+    r"\bnem\s+(?:tudt[ae]k?|tudom|lehetett)\s+(?:\w+\s+){0,2}?(?:meg|ki|ossze)?"
+    r"(?:szamol|szamit|allapit|hataroz)|\bcould\s+not\s+(?:\w+\s+){0,2}?(?:count|compute"
+    r"|calculate|determine|establish)|\bkonnte\s+(?:\w+\s+){0,3}?nicht\b|\bkunne\s+"
+    r"(?:\w+\s+){0,2}?ikke\b")
 
 RULE = ("ASKED FIGURE MISSING: the question asks for more than one figure, and your "
         "previous answer gives no figure for: %s. Write the answer again from the start "
@@ -233,6 +239,13 @@ def box_surpluses(contexts):
             for m in c.get("surpluses") or ()]
 
 
+def box_withheld(contexts):
+    """54/1 (AL1): the result columns the box left out of a register's result as counted
+    more than once or made up (record_table.multiplied); the answer must not give them."""
+    return [w for c in contexts or () if c.get("origin") == "record-table"
+            for w in c.get("withheld") or ()]
+
+
 def _digits(text):
     return re.sub(r"(?<=\d)[\s\u00a0\u202f.](?=\d{3}(?!\d))", "", text or "")
 
@@ -248,13 +261,15 @@ def _gives_box_margin(answer, margins):
     return False
 
 
-def missing(answer, question, sources=(), margins=(), surpluses=()):
+def missing(answer, question, sources=(), margins=(), surpluses=(), withheld=()):
     """[phrase as the question writes it] of the figures asked for and not given. With
     `sources` (the passages' texts) that give a cost rate, a margin the answer says it
     cannot work out is not given either: the sources allow it (42/2, AE2). With `margins`
     (box_margins: the box worked the margin out over every row), a margin is given only
     with one of them (43/1, AE2: "fedezet" read as the fees over a quota); so is an
-    unbilled surplus with `surpluses` (box_surpluses, 43/2: the quota overruns left out)."""
+    unbilled surplus with `surpluses` (box_surpluses, 43/2: the quota overruns left out).
+    54/1 (AL1): a figure the box withheld (box_withheld: a register's column counted more
+    than once) is no missing one: asked again, the model would only make it up."""
     parts = asked(question)
     if not parts or not (answer or "").strip():
         return []
@@ -262,10 +277,12 @@ def missing(answer, question, sources=(), margins=(), surpluses=()):
     costed = any(_COST_RATE.search(_fold(str(s or ""))) for s in sources or ())
     boxed = bool(margins) and not _gives_box_margin(answer, margins)
     surplus = bool(surpluses) and not _gives_box_margin(answer, surpluses)
+    kept = " ".join(_fold(str(w)).replace("_", " ") for w in withheld or ())
     return [phrase for phrase, stem in parts
-            if (boxed and stem.startswith(_MARGIN_STEMS))
-            or (surplus and stem.startswith(_SURPLUS_STEMS))
-            or not _has(stem, text, costed and stem.startswith(_MARGIN_STEMS))][:_MAX]
+            if not (kept and re.search(r"\b[\w-]*?" + re.escape(stem), kept))
+            and ((boxed and stem.startswith(_MARGIN_STEMS))
+                 or (surplus and stem.startswith(_SURPLUS_STEMS))
+                 or not _has(stem, text, costed and stem.startswith(_MARGIN_STEMS)))][:_MAX]
 
 
 def rule(found, margins=(), surpluses=()):

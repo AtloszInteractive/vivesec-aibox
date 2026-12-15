@@ -1986,6 +1986,36 @@ wrong is left out of it with a note telling the answer not to state or estimate 
 (`record_tables[].multiplied`, `multiplied_left`). The prompt also keeps a record with
 an empty value only out of the grouping by that column (not out of a count by another
 one) and asks for the identifiers the records of a result row share (a lot).
+54/1 (AL1): a `SUM` (or `TOTAL`) of an expression of one record's columns
+(`SUM(a.qty * a.price)`, `SUM(CAST(x AS REAL))`) and an aggregate wrapped in `ROUND`,
+`ABS`, `COALESCE` or `IFNULL` are held to the records the same way; an expression
+pairing two records (`a.x * b.y`) is not checked. A column left out is passed to the
+answer checks (`withheld` on the `record-table` context): the asked-figure check
+(`asked_figures.py`) does not call it missing, and an answer saying "a box nem tudta
+megbízhatóan megszámolni" / "could not count" counts as answered.
+
+**One time budget for the analysis** (`ADAPTER_ANALYST_BUDGET`, seconds, default 180,
+30-1800; 54/1, AL1): Matrix M10 ran ~11 minutes and ended without an answer: every
+planning call (120 s), every query try of every `records` call (120 s, up to 4 per
+call) and every round had a time-out of its own, and they added up with the GPU
+queue's wait inside each. The planning rounds and the tools of one question now share
+one budget (`gpu_gate.within`): a call starts only with time left and its time-out is
+what is left; when it is spent no further round or query starts (`stop: out_of_time`,
+`record_tables[].out_of_time`), a register result already computed is kept (a figure
+still to be asked again is left out, as above), and the answer is made from what was
+worked out with a note under it in the user's language (also when the first planning
+call itself ran out of its time, `orchestrator.plan_timed_out`). The answer's own calls keep
+`ADAPTER_ANSWER_TIMEOUT` and `ADAPTER_ANSWER_CHECK_BUDGET`.
+
+**An error answer through the tile's frame socket** (54/1, AL1): the ViVeSecBox frame
+socket rejects an HTTP error answer without its body, so the page could only say "the
+box refused, the ViVeSecBox did not pass on the reason". A request whose `Accept`
+holds `application/json;vivesec-errors=body` (the UI's frame path sends it; the frame
+socket carries `Accept`) gets a JSON error answer as a 200 with its status under
+`vivesec_http_status`; the page turns it back into the error it was. The tunnel
+gateway does the same for the Matrix (it asks the adapter for the real status, so a
+401 still drops the token). A chat job that fails on an unexpected error answers
+`internal_error` (the details go to the log, as for a task), worded by the UI.
 
 **A named record in the context** (`record_pin.py`, `ADAPTER_RECORD_PIN`, default
 `on`; test 8, X16): "Hány óra telt el az ML-2026-0456 munkalap bejelentése és a

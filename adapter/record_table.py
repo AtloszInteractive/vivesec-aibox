@@ -39,6 +39,7 @@ import re
 import unicodedata
 
 import group_checks
+import gpu_gate
 import sql_repair
 import tablestore
 
@@ -236,6 +237,13 @@ def _ask(model, system, user):
         return "MODEL ERROR: %s" % type(e).__name__
 
 
+def _out_of_time():
+    """54/1 (AL1): the shared budget of the question (gpu_gate.within) has no room for
+    another call."""
+    left = gpu_gate.remaining()
+    return left is not None and left < gpu_gate.MIN_CALL_SECONDS
+
+
 def _run_sql(store, sql):
     try:
         return store.query(sql), None, sql
@@ -249,7 +257,11 @@ def _run_sql(store, sql):
         return None, str(error), sql
 
 
-_AGGREGATE = re.compile(r"(?is)\b(count|sum|total)\s*\(\s*(distinct\b)?([^()]*)\)")
+_AGGREGATE = re.compile(r"(?is)\b(count|sum|total)\s*\(\s*(distinct\b)?((?:[^()]|\([^()]*\))*)\)")
+# 54/1: a wrapper that keeps the aggregate's size: ROUND(SUM(x), 1), COALESCE(SUM(x), 0)
+_WRAP_BEFORE = re.compile(r"(?is)\b(?:round|abs|coalesce|ifnull)\s*\(\s*$")
+_WRAP_AFTER = re.compile(r"(?s)\s*(?:,\s*-?\d+(?:\.\d+)?\s*)?\)")
+_QUALIFIER = re.compile(r'(?<![\w."])(?:\w+)\s*\.\s*(?=["`\[]?[^\W\d]\w*)')
 _ALIAS = re.compile(r'(?is)\s*(?:as\s+)?["`\[]?([^\W\d]\w*)["`\]]?\s*(?=,|\bfrom\b|$)')
 _TIMES_AFTER = re.compile(r"(?s)\s*\*\s*(\d+(?:\.\d+)?)")
 _TIMES_BEFORE = re.compile(r"(?s)(\d+(?:\.\d+)?)\s*\*\s*$")
@@ -264,13 +276,22 @@ _TOLERANCE = 0.005
 def _aggregates(sql, columns):
     """[{column, kind, arg}] of the result columns the query makes with an aggregate as
     a select item of its own: kind "count" (COUNT without DISTINCT), "sum" (SUM or TOTAL
-    of one column, `arg`) or "scaled" (a count multiplied by a constant: a quantity no
-    column holds). An aggregate inside a larger expression (a ratio, a HAVING) is none."""
+    of one column or, 54/1, of an expression of one table's columns such as SUM(a * b),
+    `arg`; `expression` True then) or "scaled" (a count multiplied by a constant: a
+    quantity no column holds). A wrapper that keeps the size (ROUND, ABS, COALESCE,
+    IFNULL) is looked through; an aggregate inside a larger expression (a ratio, a HAVING)
+    is none."""
     sql = sql or ""
     out, seen = [], set()
     for match in _AGGREGATE.finditer(sql):
         function, distinct, arg = match.group(1).lower(), match.group(2), match.group(3)
         start, end, factor = match.start(), match.end(), None
+        wrapped = _WRAP_BEFORE.search(sql[:start])
+        if wrapped:
+            closed = _WRAP_AFTER.match(sql, end)
+            if not closed:
+                continue
+            start, end = wrapped.start(), closed.end()
         times = _TIMES_AFTER.match(sql, end)
         before = _TIMES_BEFORE.search(sql[:start])
         if times:
@@ -304,6 +325,14 @@ def _aggregates(sql, columns):
             if found:
                 seen.add(column)
                 out.append({"column": column, "kind": "sum", "arg": found.group(1)})
+            elif (arg or "").strip() and ";" not in arg and not re.search(
+                    r"(?i)\bselect\b", arg) and len(set(re.findall(
+                        r"(?<![\w.])([^\W\d]\w*)\s*\.\s*[^\W\d]", arg))) <= 1:
+                # the columns of one record (SUM(a.db * a.ar)); two aliases (a.x * b.y)
+                # pair two records: no total to hold it to
+                seen.add(column)
+                out.append({"column": column, "kind": "sum", "expression": True,
+                            "arg": _QUALIFIER.sub("", arg).strip()})
     return out
 
 
@@ -318,17 +347,20 @@ def _number(value):
         return None
 
 
-def _column_total(loaded, arg, rows=None):
+def _column_total(loaded, arg, rows=None, expression=False):
     """The total of |arg| over the records of the table that holds the column (over the
-    `rows` numbers only, when given); None when no loaded table holds it."""
+    `rows` numbers only, when given); None when no loaded table holds it. 54/1: with
+    `expression`, |arg| is an expression of one table's columns (SUM(a * b)), taken
+    over the first table that has them all."""
     for table, _, _ in loaded.tables:
         where = ""
         if rows is not None:
             where = " WHERE _row IN (%s)" % ",".join(str(n) for n in sorted(rows)) \
                 if rows else " WHERE 0"
+        value = arg if expression else '"%s"' % arg.replace('"', "")
         try:
-            found = loaded.store.query('SELECT TOTAL(ABS("%s")) FROM "%s"%s' % (
-                arg.replace('"', ""), table, where))
+            found = loaded.store.query('SELECT TOTAL(ABS(%s)) FROM "%s"%s' % (
+                value, table, where))
         except tablestore.TableError:
             continue
         return float(found["rows"][0][0] or 0)
@@ -360,7 +392,7 @@ def multiplied(loaded, sql, result):
         if spec["kind"] == "count":
             whole = records
         else:
-            whole = _column_total(loaded, spec["arg"])
+            whole = _column_total(loaded, spec["arg"], expression=spec.get("expression"))
             if whole is None:
                 continue
         bad = None
@@ -369,7 +401,8 @@ def multiplied(loaded, sql, result):
             if spec["kind"] == "count":
                 own = len(cited) if cited else None
             else:
-                own = _column_total(loaded, spec["arg"], cited) if cited else None
+                own = _column_total(loaded, spec["arg"], cited,
+                                    expression=spec.get("expression")) if cited else None
             for bound, what in ((whole, "all the records"), (own, "the records of its row")):
                 if bound is not None and abs(value) > bound * (1 + _TOLERANCE) + _TOLERANCE:
                     bad = (label(row), value, bound, what)
@@ -430,11 +463,18 @@ def compute(question, standalone, sources, visible, model, truncated=False):
     base = "TABLES:\n%s\n\n%s" % (loaded.store.schema_text(sample_rows=SAMPLE_ROWS), asked)
     user, result, error, sql, computes, empty_checked = base, None, None, "", "", False
     while info["tries"] < MAX_TRIES:
+        if _out_of_time():
+            # 54/1 (AL1): the question's shared budget is spent: no call that cannot run
+            info["out_of_time"] = True
+            error = error or "its time for this question ran out"
+            break
         info["tries"] += 1
         reply = _ask(model, system, user)
         new_sql, new_computes = parse_reply(reply)
         if not new_sql:
-            error = "the reply held no query"
+            error = "its time for this question ran out" \
+                if reply.startswith("MODEL ERROR") and _out_of_time() else \
+                "the reply held no query"
             user = base + "\n\nYour reply held no query. Reply with the JSON object only."
             continue
         if result is not None and new_sql == sql:
@@ -478,6 +518,10 @@ def _held_to_records(loaded, base, system, model, info, result, sql, computes):
     info["multiplied"] = [{k: v for k, v in item.items() if k in ("column", "kind", "value",
                                                                      "bound")}
                           for item in bad]
+    if _out_of_time():
+        info["out_of_time"] = True
+        info["multiplied_left"] = [item["column"] for item in bad]
+        return _without(result, {item["column"] for item in bad}), sql, computes, bad
     info["tries"] += 1
     reply = _ask(model, system, "%s\n\nYOUR PREVIOUS QUERY:\n%s\n%s" % (
         base, sql, _multiplied_hint(bad, records)))
@@ -571,7 +615,7 @@ def _contexts(loaded, result, computes, from_text, truncated, info, left_out=())
     if left_out:
         notes.append("The box left out %s: the query counted records more than once (a join "
                      "repeats a record for each row it matches) or made up a quantity no "
-                     "column holds, and asked again did not set it right. Do not state, "
+                     "column holds, and the box could not set it right. Do not state, "
                      "estimate or compute these figures; say that the box could not count "
                      "them reliably." % ", ".join(sorted({item["column"] for item in left_out})))
     keyless = _keyless_note(loaded, info.get("sql"))
@@ -599,7 +643,9 @@ def _contexts(loaded, result, computes, from_text, truncated, info, left_out=())
                  "display": "\n".join(lines[:3]) or body[0],
                  "source_path": path, "title": first_source.get("title") or "records",
                  "corpus_id": (first_row or {}).get("corpus_id"), "page_number": None,
-                 "chunk_id": None, "score": 1.0, "origin": ORIGIN}]
+                 "chunk_id": None, "score": 1.0, "origin": ORIGIN,
+                 # 54/1: what the answer must not give (asked_figures.box_withheld)
+                 "withheld": sorted({item["column"] for item in left_out})}]
     for t, n in cited[:MAX_CITED]:
         source, row = loaded.records[(t, n)]
         contexts.append({"text": _row_text(source["columns"], row["values"]),

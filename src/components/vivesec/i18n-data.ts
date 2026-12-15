@@ -1913,6 +1913,16 @@ const M: Record<string, Tri> = {
     "AI Boxen afviste anmodningen, men ViVeSecBoxen videregav ikke årsagen.",
     "Die AI Box hat die Anfrage abgelehnt, aber die ViVeSecBox hat den Grund nicht weitergegeben.",
   ],
+  "The answer stopped on an internal error of the AI Box; the details are in its log.": [
+    "A válasz az AI Box belső hibáján megállt; a részletek a naplójában vannak.",
+    "Svaret stoppede på en intern fejl i AI Boxen; detaljerne står i dens log.",
+    "Die Antwort ist an einem internen Fehler der AI Box abgebrochen; die Details stehen in ihrem Protokoll.",
+  ],
+  "The AI Box service did not answer; it may be restarting. Try again in a minute.": [
+    "Az AI Box szolgáltatása nem válaszolt, lehet, hogy újraindul. Próbálja újra egy perc múlva.",
+    "AI Box-tjenesten svarede ikke; den genstarter måske. Prøv igen om et minut.",
+    "Der Dienst der AI Box hat nicht geantwortet; er startet vielleicht neu. Versuchen Sie es in einer Minute erneut.",
+  ],
   "Linked to the person as": [
     "Kapcsolat a személlyel",
     "Knyttet til personen som",

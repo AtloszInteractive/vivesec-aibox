@@ -10,8 +10,10 @@ error or an empty result, the result and its records cited, what the caller may
 not see left out), not the quality of a real model's query.
 """
 import datetime
+import time
 import unittest
 
+import gpu_gate
 import orchestrator
 import record_table
 
@@ -264,6 +266,51 @@ class MultipliedTest(unittest.TestCase):
         out = record_table.compute("?", "", [source()], everything, Script(reply(share)))
         self.assertNotIn("multiplied", out["info"])
 
+    def test_a_sum_of_an_expression_or_a_rounded_sum_is_held_to_the_records(self):
+        # 54/1: SUM(a * b), SUM(CAST(x AS REAL)), ROUND(SUM(x), 1) over a join
+        for item in ("SUM(CAST(a.allasido_perc AS REAL)) AS allasido",
+                     "ROUND(SUM(a.allasido_perc), 1) AS allasido",
+                     "SUM(a.allasido_perc * 2) AS allasido"):
+            sql = PAIRED_SQL.replace("SUM(a.allasido_perc) AS allasido", item)
+            model = Script(reply(sql), reply(ONCE_SQL))
+            out = record_table.compute(self.QUESTION, "", [source()], everything, model)
+            self.assertIn("allasido", [m["column"] for m in out["info"]["multiplied"]], item)
+            self.assertEqual(ONCE_SQL, out["info"]["sql"], item)
+        # two records paired in one expression: nothing to hold it to
+        paired = PAIRED_SQL.replace("SUM(a.allasido_perc) AS allasido",
+                                    "SUM(a.allasido_perc * b.allasido_perc) AS allasido")
+        found = record_table._aggregates(paired, ["beszallito", "jegyek", "allasido",
+                                                  "record_rows"])
+        self.assertEqual(["jegyek"], [f["column"] for f in found])
+
+    def test_a_spent_budget_starts_no_call_and_keeps_what_was_computed(self):
+        # 54/1 (AL1): the question's shared budget (gpu_gate.within)
+        model = Script(reply(ONCE_SQL))
+        with gpu_gate.within(0):
+            out = record_table.compute(self.QUESTION, "", [source()], everything, model)
+        self.assertEqual(([], True), (model.seen, out["info"]["out_of_time"]))
+        self.assertIn("its time for this question ran out", out["notes"][0])
+
+        def slow(system, user):
+            time.sleep(0.7)
+            return Script(reply(PAIRED_SQL))(system, user)
+
+        with gpu_gate.within(1.5):
+            out = record_table.compute(self.QUESTION, "", [source()], everything, slow)
+        self.assertEqual((1, True), (out["info"]["tries"], out["info"]["out_of_time"]))
+        self.assertEqual(["jegyek", "allasido"], out["info"]["multiplied_left"])
+        self.assertEqual(["allasido", "jegyek"], out["contexts"][0]["withheld"])
+        self.assertIn("The box left out allasido, jegyek", out["contexts"][0]["text"])
+
+        def cut(system, user):
+            time.sleep(0.6)
+            raise TimeoutError("the model call was not done within its time")
+
+        with gpu_gate.within(1.5):
+            out = record_table.compute(self.QUESTION, "", [source()], everything, cut)
+        self.assertEqual(1, out["info"]["tries"])
+        self.assertIn("its time for this question ran out", out["notes"][0])
+
 
 class PlannerTest(unittest.TestCase):
     def test_the_tool_is_offered_only_with_a_visible_register(self):
@@ -314,6 +361,34 @@ class RunTest(unittest.TestCase):
         self.assertEqual(2, info["record_tables"][0]["rows"])
         self.assertEqual("records", info["calls"][0]["tool"])
         self.assertIn("Kovács Béla", run.summary())
+
+    def test_a_spent_budget_ends_the_rounds_and_says_so_under_the_answer(self):
+        # 54/1 (AL1): the planning rounds and the tools share ADAPTER_ANALYST_BUDGET
+        run = orchestrator.Run(FakeGraph(), {"corpus_ids": ["c1"], "access": None},
+                               everything, "Hungarian", message="Melyik beszállító?",
+                               record_sources=[dict(source(), rows=None)],
+                               table_model=Script(reply(REPEAT_SQL)))
+        first = {"action": "tools", "more": True,
+                 "calls": [{"tool": "records", "args": {"source": "Hibajegyek"}}]}
+        with gpu_gate.within(0):
+            _, info = orchestrator.orchestrate(run, first,
+                                               lambda results: self.fail("replanned"))
+        self.assertEqual("out_of_time", info["stop"])
+        self.assertTrue(info["record_tables"][0]["out_of_time"])
+        self.assertTrue(orchestrator.budget_note(info, "Hungarian").startswith("A box azzal"))
+        self.assertIsNone(orchestrator.budget_note({"stop": "complete"}, "Hungarian"))
+        self.assertEqual((180, 300, 180, 180), tuple(orchestrator.analyst_budget(v) for v in (
+            None, "300", "5", "soon")))
+
+    def test_a_plan_that_ran_out_of_time_is_told_apart(self):
+        import socket
+        from unittest import mock
+        for error, timed_out in ((socket.timeout("slow"), True),
+                                 (gpu_gate.OutOfTime("spent"), True),
+                                 (ValueError("bad"), False)):
+            with mock.patch.object(orchestrator.llm, "_chat", side_effect=error):
+                self.assertIsNone(orchestrator.plan("Melyik?", []))
+            self.assertEqual(timed_out, orchestrator.plan_timed_out(), error)
 
     def test_without_a_register_the_tool_says_so(self):
         run = orchestrator.Run(FakeGraph(), {"corpus_ids": ["c1"]}, everything)

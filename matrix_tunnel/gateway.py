@@ -122,6 +122,13 @@ PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$")
 # Request headers the UI may send through the tunnel; everything else is dropped.
 REQUEST_HEADERS = ("content-type", "accept", "accept-language", "x-store-path",
                    "x-store-overwrite", "x-template-name")
+# AL1: the ViVeSecBox frame socket rejects an HTTP error answer without its body, so
+# the page lost why the box refused. A page that asks for it (this media type
+# parameter in Accept, which the frame socket carries) gets a JSON error answer as a
+# 200 with its status in STATUS_KEY; the page turns it back into the error it was.
+ERRORS_IN_BODY = "vivesec-errors=body"
+STATUS_KEY = "vivesec_http_status"
+MAX_ERROR_BODY = 1024 * 1024
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
               "trailer", "trailers", "transfer-encoding", "upgrade"}
 TOKEN_MARGIN_SECONDS = 30
@@ -474,7 +481,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("[tunnel] %s\n" % (fmt % args))
 
+    def _errors_in_body(self):
+        return ERRORS_IN_BODY in (self.headers.get("Accept") or "").replace(" ", "").lower()
+
     def _json(self, status, payload):
+        if status >= 400 and isinstance(payload, dict) and self._errors_in_body():
+            payload, status = dict(payload, **{STATUS_KEY: status}), 200
         data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -639,6 +651,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _relay(self, app, target, identity, vvs_user, vvs_session, room=None):
         headers = {name: value for name, value in self.headers.items() if name.lower() in REQUEST_HEADERS}
+        for name in [n for n in headers if n.lower() == "accept"]:
+            # The adapter answers with its real status (a 401 makes the token go, below);
+            # the error goes into the body here.
+            kept = [part for part in headers[name].split(",")
+                    if ERRORS_IN_BODY not in part.replace(" ", "").lower()]
+            if kept:
+                headers[name] = ",".join(kept)
+            else:
+                del headers[name]
         headers["X-Forwarded-For"] = (self.headers.get(PEER_HEADER) or "tunnel").strip()[:64]
         if identity is not None:
             headers.update({"VVS-Identity": identity["token"], "VVS-User": identity["username"]})
@@ -678,6 +699,17 @@ class Handler(BaseHTTPRequestHandler):
             if response.status == 401 and identity is not None:
                 # The adapter refused the token (rotated key, clock): ask again next time.
                 self.server.identities.forget(vvs_user, vvs_session)
+            if response.status >= 400 and self._errors_in_body() and \
+                    "json" in (response.getheader("Content-Type") or "").lower():
+                data = response.read(MAX_ERROR_BODY + 1)
+                try:
+                    answer = json.loads(data.decode("utf-8")) if len(data) <= MAX_ERROR_BODY else None
+                except (ValueError, UnicodeDecodeError):
+                    answer = None
+                if not isinstance(answer, dict):
+                    answer = {"ok": False, "error": "HTTP %d" % response.status}
+                self._json(response.status, answer)
+                return
             self.send_response(response.status)
             for name, value in response.getheaders():
                 if name.lower() not in HOP_BY_HOP and name.lower() not in ("content-length", "server", "date"):

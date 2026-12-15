@@ -18,9 +18,12 @@ come from the graph, never from the model.
 """
 import json
 import re
+import sys
+import threading
 import time
 import unicodedata
 
+import gpu_gate
 import llm
 import record_table
 from dossier import TEXT as DOSSIER_TEXT
@@ -310,6 +313,23 @@ _TEXT = {
               "foresp\u00f8rgslen blev sprunget over.",
         "de": "Graphsuche: \u201e%s\u201c ist keine bekannte Art oder Beziehung, daher wurde "
               "diese Abfrage \u00fcbersprungen.",
+    },
+    # 54/1 (AL1): the analysis ran out of its shared time (ADAPTER_ANALYST_BUDGET)
+    "budget": {
+        "en": "The box answered with what it could work out within its time for this "
+              "question; some of the computation did not finish. Ask a narrower question "
+              "(one figure at a time) for the rest.",
+        "hu": "A box azzal v\u00e1laszolt, amit a k\u00e9rd\u00e9sre sz\u00e1nt "
+              "idej\u00e9n bel\u00fcl ki tudott sz\u00e1molni; a sz\u00e1m\u00edt\u00e1s "
+              "egy r\u00e9sze nem k\u00e9sz\u00fclt el. A t\u00f6bbihez tegyen fel "
+              "sz\u0171kebb k\u00e9rd\u00e9st (egyszerre egy adatra).",
+        "da": "Boksen svarede med det, den kunne beregne inden for sin tid til "
+              "sp\u00f8rgsm\u00e5let; en del af beregningen blev ikke f\u00e6rdig. Stil et "
+              "sn\u00e6vrere sp\u00f8rgsm\u00e5l (et tal ad gangen) for resten.",
+        "de": "Die Box hat mit dem geantwortet, was sie in der f\u00fcr diese Frage "
+              "vorgesehenen Zeit berechnen konnte; ein Teil der Berechnung wurde nicht "
+              "fertig. Stellen Sie f\u00fcr den Rest eine engere Frage (eine Zahl auf "
+              "einmal).",
     },
     "ranking": {
         "en": "Graph statistics -- number of distinct linked entities, counted over the "
@@ -753,6 +773,46 @@ def partial_claim_note(answer, info, lang=None):
     return _t("partial_claim", LANG_CODES.get(lang or "", "en")) % ", ".join(claims[:3])
 
 
+# 54/1 (AL1): the planning rounds and the tools of one question share one time budget.
+# M10 ("beszállító több soron") ran ~11 minutes: every planning call (PLAN_TIMEOUT), every
+# query try of every register call (record_table) and every round had its own time-out,
+# and they added up, with the GPU queue's wait inside each. When the budget is spent no
+# further call starts; the answer is made from what was worked out, with budget_note.
+DEFAULT_BUDGET = 180
+
+
+def analyst_budget(raw):
+    """ADAPTER_ANALYST_BUDGET: seconds the planning and the tools of one question may take
+    together (30-1800). Unset or invalid: DEFAULT_BUDGET (invalid logged)."""
+    text = (raw or "").strip()
+    if not text:
+        return DEFAULT_BUDGET
+    try:
+        value = int(text)
+    except ValueError:
+        value = None
+    if value is None or not 30 <= value <= 1800:
+        sys.stderr.write("[adapter] ADAPTER_ANALYST_BUDGET=%r is not 30-1800 seconds: %d\n"
+                         % (raw, DEFAULT_BUDGET))
+        return DEFAULT_BUDGET
+    return value
+
+
+def out_of_time():
+    """The question's budget (gpu_gate.within) has no room for another model call."""
+    left = gpu_gate.remaining()
+    return left is not None and left < gpu_gate.MIN_CALL_SECONDS
+
+
+def budget_note(info, lang=None):
+    """The note under an answer whose analysis ran out of its budget; None otherwise."""
+    info = info or {}
+    if info.get("stop") != "out_of_time" and not any(
+            t.get("out_of_time") for t in info.get("record_tables") or ()):
+        return None
+    return _t("budget", LANG_CODES.get(lang or "", "en"))
+
+
 # -- the domain profile ----------------------------------------------------------
 _PROFILE = {"at": 0.0, "profile": None, "client": None}
 
@@ -1008,6 +1068,7 @@ def plan(question, history, lang=None, vocab="", results="", deep=False, investi
     register is visible. `examples`: planner_examples(profile); None: the neutral ones."""
     if llm.GENERATE == "off":
         return None
+    _PLAN.timed_out = False
     values = _example_values(examples)
     system = _fill(PLANNER, dict(
         values, vocabulary=vocab, investigate=investigate or "", table=table or "",
@@ -1027,9 +1088,20 @@ def plan(question, history, lang=None, vocab="", results="", deep=False, investi
     try:
         content, _, _ = llm._chat(system, user, timeout=PLAN_TIMEOUT, stream=False,
                                   num_predict=600, response_format="json")
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        # 54/1 (AL1): a plan that did not fit its time is said under the answer
+        _PLAN.timed_out = isinstance(e, TimeoutError) or \
+            isinstance(getattr(e, "reason", None), TimeoutError)
         return None
     return parse_plan(content)
+
+
+_PLAN = threading.local()
+
+
+def plan_timed_out():
+    """Whether this thread's last plan() call ran out of time (54/1)."""
+    return bool(getattr(_PLAN, "timed_out", False))
 
 
 def orchestrate(run, first, replan, max_rounds=MAX_ROUNDS):
@@ -1049,9 +1121,14 @@ def orchestrate(run, first, replan, max_rounds=MAX_ROUNDS):
         if round_no == max_rounds:
             run.stop = "max_rounds"
             break
+        if out_of_time():
+            # 54/1: the question's budget is spent: no further planning round
+            run.stop = "out_of_time"
+            break
         nxt = replan(run.summary())
         if not nxt or nxt["action"] != "tools":
-            run.stop = (nxt or {}).get("action") or "invalid"
+            run.stop = "out_of_time" if nxt is None and plan_timed_out() else \
+                (nxt or {}).get("action") or "invalid"
             break
         # A planner that repeats itself has nothing further to look up.
         nxt = dict(nxt, calls=run.fresh(nxt["calls"]))

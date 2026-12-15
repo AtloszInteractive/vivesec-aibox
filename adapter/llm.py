@@ -2123,7 +2123,8 @@ def _faults_41(answer, question, contexts):
     """The 41/3 checks' weight of an answer asked again (see _checked_answer)."""
     return 3 * (len(asked_figures.missing(answer, question, _source_texts(contexts),
                                           asked_figures.box_margins(contexts),
-                                          asked_figures.box_surpluses(contexts)))
+                                          asked_figures.box_surpluses(contexts),
+                                          asked_figures.box_withheld(contexts)))
                 + len(record_twice.found(answer, contexts) if contexts else [])
                 + len(billed_offset.found(answer, contexts or ()))) + \
         _absent_weight(absence_check.found(answer, contexts) if contexts else [])
@@ -2167,7 +2168,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
     # (AD6, UC29) a record called missing from a file that holds it
     unasked = asked_figures.missing(content, question, documents,
                                     asked_figures.box_margins(contexts),
-                                    asked_figures.box_surpluses(contexts)) if content else []
+                                    asked_figures.box_surpluses(contexts),
+                                    asked_figures.box_withheld(contexts)) if content else []
     twice = record_twice.found(content, contexts) if content and contexts else []
     offset = billed_offset.found(content, contexts or ()) if content else []
     absent = absence_check.found(content, contexts) if content and contexts else []
@@ -2351,7 +2353,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                 notes.extend(fixed)
         left = (asked_figures.missing(content, question, documents,
                                       asked_figures.box_margins(contexts),
-                                      asked_figures.box_surpluses(contexts))
+                                      asked_figures.box_surpluses(contexts),
+                                      asked_figures.box_withheld(contexts))
                 if asked_41[0] else [],
                 record_twice.found(content, contexts) if asked_41[1] else [],
                 billed_offset.found(content, contexts) if asked_41[2] else [],

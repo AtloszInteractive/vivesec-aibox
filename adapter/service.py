@@ -219,6 +219,7 @@ import ssl
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1160,6 +1161,9 @@ RECORD_PIN = (os.environ.get("ADAPTER_RECORD_PIN", "on") or "on").strip().lower(
 # windows, distinct counts. Only "off" switches it off.
 RECORD_TABLE = record_table.enabled(os.environ.get("ADAPTER_RECORD_TABLE"))
 RECORD_TABLE_ROWS = record_table.max_rows(os.environ.get("ADAPTER_RECORD_TABLE_ROWS"))
+# 54/1 (AL1): seconds the analyst planning rounds and tools of one question share
+# (orchestrator.analyst_budget); the answer is then made from what was worked out.
+ANALYST_BUDGET = orchestrator.analyst_budget(os.environ.get("ADAPTER_ANALYST_BUDGET"))
 # AJ12 (test 20): the register rows the codes of the chat's documents point to (a fault
 # code, a lot inside a lot range) go into its context (linked_records.py). Only "off"
 # switches it off.
@@ -3147,6 +3151,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     deep_info = None
     deep_note = []
     orchestrated = None  # (contexts, info) of the analyst-mode plan
+    plan_timed_out = False
     domain = None
     if action is None and APP_MODE == APP_ANALYST and GRAPH.enabled:
         try:
@@ -3164,9 +3169,13 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         examples = orchestrator.planner_examples(domain)
         record_sources = _record_sources(req_scope, access)
         table_line = record_table.planner_line(record_sources)
-        planned = orchestrator.plan(query, history, lang, vocab, deep=DEEP_READ,
-                                    investigate=investigate_line, examples=examples,
-                                    table=table_line)
+        # 54/1 (AL1): the planning rounds and the tools share one budget
+        analysis_until = time.monotonic() + ANALYST_BUDGET
+        with gpu_gate.within(ANALYST_BUDGET):
+            planned = orchestrator.plan(query, history, lang, vocab, deep=DEEP_READ,
+                                        investigate=investigate_line, examples=examples,
+                                        table=table_line)
+        plan_timed_out = planned is None and orchestrator.plan_timed_out()
     deep_call = None
     doc_call = None
     if planned is not None and planned["action"] == "tools":
@@ -3201,12 +3210,14 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             retrieval_query = planned["search"] or query
         if planned["calls"]:
             try:
-                orchestrated = orchestrator.orchestrate(
-                    run, planned,
-                    lambda results: orchestrator.plan(query, history, lang, vocab, results,
-                                                      deep=False,
-                                                      investigate=investigate_line,
-                                                      examples=examples, table=table_line))
+                with gpu_gate.within(max(0.0, analysis_until - time.monotonic())):
+                    orchestrated = orchestrator.orchestrate(
+                        run, planned,
+                        lambda results: orchestrator.plan(query, history, lang, vocab, results,
+                                                          deep=False,
+                                                          investigate=investigate_line,
+                                                          examples=examples,
+                                                          table=table_line))
             except orchestrator.Clarify as e:
                 return _clarify_result(user, drive, query, e.question, req_scope,
                                        session_scope, profile, conversation_id, agent, lang)
@@ -3872,6 +3883,13 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     if claim_note:
         # B1 (Q10): "each only one" drawn from a cut table, whatever the prompt said.
         display = display + "\n\n> " + claim_note
+    budget_note = orchestrator.budget_note(
+        orchestrated[1] if orchestrated is not None else {"stop": "out_of_time"},
+        lang if lang is not None else llm.ANSWER_LANG) \
+        if display and (orchestrated is not None or plan_timed_out) else None
+    if budget_note:
+        # 54/1 (AL1): an honest partial answer: the analysis ran out of its time
+        display = display + "\n\n> " + budget_note
     if display and orchestrated is None and graph_info and graph_info.get("namesakes"):
         # Two people of one name must not read as one, whatever the model wrote.
         display = display + "\n\n" + "\n".join("> " + line for line in graph_info["namesakes"])
@@ -4177,7 +4195,12 @@ def _run_job(job_id, user, drive, query, top_k, lang, action=None, mode=None,
     except RagError as e:
         code, payload = e.status, e.body
     except Exception as e:  # noqa: BLE001
-        code, payload = 500, {"ok": False, "error": str(e)}
+        # AL1: the details go to the log, the user gets a code the UI words (no raw
+        # exception text), as for a task (Q6)
+        sys.stderr.write("[adapter] job %s failed: %s\n" % (job_id, "".join(
+            traceback.format_exception(type(e), e, e.__traceback__)).rstrip()))
+        code, payload = 500, {"ok": False, "error": "internal_error",
+                              "message": "the answer stopped on an internal error"}
     summary = dict(_answer_summary(payload if isinstance(payload, dict) else {}), status=code)
     if decision is not None:
         summary["task_recognition"] = _suggest_summary(decision, record)
@@ -7333,6 +7356,19 @@ def _rag_call(req, timeout=600):
         raise RagError(e.code, body)
 
 
+# AL1: the ViVeSecBox frame socket rejects an HTTP error answer without its body, so the
+# page could only say that the box refused, not why. A page that asks for it (this
+# media type parameter in Accept, which the frame socket carries) gets a JSON error
+# answer as a 200 with its status under ERRORS_STATUS_KEY, and turns it back into the
+# error it was (src/lib/rag/frame-rejection.ts). Other callers keep the real status.
+ERRORS_IN_BODY = "vivesec-errors=body"
+ERRORS_STATUS_KEY = "vivesec_http_status"
+
+
+def _errors_in_body(headers):
+    return ERRORS_IN_BODY in (headers.get("Accept") or "").replace(" ", "").lower()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ViVeSecAIBox/1.0"
 
@@ -7343,6 +7379,10 @@ class Handler(BaseHTTPRequestHandler):
             # The number a new case was given (casenum.py) goes back with any
             # reply, a refusal after it included: the next request then names it.
             obj = dict(obj, case_ref_issued=issued)
+        if code >= 400 and isinstance(obj, dict) and _errors_in_body(self.headers):
+            # AL1: the tile's frame socket drops an error answer's body; the page asked
+            # for the error as a 200 with its status (ERRORS_IN_BODY)
+            obj, code = dict(obj, **{ERRORS_STATUS_KEY: code}), 200
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")

@@ -205,6 +205,29 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(len(self.auth_calls), 3)
         self.assertEqual(self.adapter_calls[-1][2]["VVS-Identity"], "tok-3")
 
+    def test_an_error_answer_goes_in_the_body_for_a_page_that_asks(self):
+        # AL1: the frame socket rejects an error answer without its body
+        asks = "application/json, application/json;vivesec-errors=body"
+        self.adapter_status = 500
+        status, body, _ = self.call("/api/v1/matrix/poll", b"{}", Accept=asks)
+        self.assertEqual((status, body["vivesec_http_status"], body["path"]),
+                         (200, 500, "/api/v1/ui/poll"))
+        self.assertEqual("application/json", self.adapter_calls[-1][2]["Accept"])
+        # the adapter's 401 still drops the token
+        self.adapter_status = 401
+        self.assertEqual((200, 401), (lambda r: (r[0], r[1]["vivesec_http_status"]))(
+            self.call("/api/v1/matrix/files", Accept=asks)))
+        self.adapter_status = 200
+        self.call("/api/v1/matrix/files", Accept=asks)
+        self.assertEqual(len(self.auth_calls), 2)
+        # the gateway's own refusal, a success and a page that does not ask stay as they are
+        status, body, _ = self.call("/api/v1/matrix/query", b"{}", front=False, Accept=asks)
+        self.assertEqual((status, body["vivesec_http_status"]), (200, 403))
+        status, body, _ = self.call("/api/v1/matrix/files", Accept=asks)
+        self.assertEqual((status, "vivesec_http_status" in body), (200, False))
+        self.adapter_status = 500
+        self.assertEqual(500, self.call("/api/v1/matrix/poll", b"{}")[0])
+
     def test_status_goes_to_the_adapter_status(self):
         self.assertEqual(self.call("/api/v1/matrix/status", b"{}")[0], 200)
         self.assertEqual(self.adapter_calls[-1][1], "/api/v1/status")
