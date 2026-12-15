@@ -278,6 +278,25 @@ UNREAD_NUMBERS_AGAIN = (
     "replace(), and compute every comparison and sum from it. If the casts are right, reply "
     "with the same query; otherwise reply with the whole corrected query as "
     "{\"sql\": \"...\"}.")
+
+
+def _figure_text(value):
+    if isinstance(value, float) and value.is_integer() and abs(value) < 2 ** 53:
+        value = int(value)
+    return "NULL" if value is None else str(value)
+
+
+def _unread_number(value, reads):
+    """54/5 (AL6): a value the CAST misread, with what the CAST gave beside what it
+    writes ("'HUF 8,000.00' (the CAST gives 800000, it writes 8000)"): named alone, the
+    model judged its replace() chain right and sent the same query back."""
+    read = (reads or {}).get(value)
+    if not read or len(read) != 2:
+        return "'%s'" % value
+    return "'%s' (the CAST gives %s, it writes %s)" % (value, _figure_text(read[0]),
+                                                      _figure_text(read[1]))
+
+
 # AJ7: a step's row count against the source tables it reads, asked once; the same query
 # back confirms it.
 ROWS_REPEATED_AGAIN = (
@@ -2873,6 +2892,7 @@ class Task:
             result.setdefault("unread_dates", found["unread_dates"])
         if found.get("unread_numbers") and isinstance(result, dict):
             result.setdefault("unread_numbers", found["unread_numbers"])
+            result.setdefault("unread_number_reads", found.get("unread_number_reads") or {})
         return result
 
     def _repeats(self, step, result):
@@ -3145,7 +3165,8 @@ class Task:
                 asked_numbers = True
                 kept = kept or (step["sql"], step["percent"])
                 prompt = UNREAD_NUMBERS_AGAIN % ", ".join(
-                    "'%s'" % value for value in unread[:12])
+                    _unread_number(value, result.get("unread_number_reads"))
+                    for value in unread[:12])
                 continue
             shape = None if asked_shape or attempt >= self.limits.sql_attempts \
                 else self._row_shape(result)

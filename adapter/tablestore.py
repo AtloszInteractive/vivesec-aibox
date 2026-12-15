@@ -786,7 +786,7 @@ def checked_cast(value, kind, source=None):
             continue
         figure = float(int(read[1])) if kind in ("integer", "int") else read[1]
         if result is None or abs(float(result) - figure) > 1e-9 * max(1.0, abs(figure)):
-            found.add(text.strip())
+            found.setdefault(text.strip(), (result, figure))
             break
     return result
 
@@ -1116,7 +1116,7 @@ class TableStore:
         self._con.set_authorizer(self._authorize)
         self._con.set_progress_handler(self._progress, 1000)
         _UNREAD.found = set()
-        _UNREAD_NUMBERS.found = set()
+        _UNREAD_NUMBERS.found = {}
         try:
             cursor = self._con.execute(sql)
             columns = [column[0] for column in cursor.description or ()]
@@ -1190,6 +1190,8 @@ class TableStore:
             found["unread_dates"] = entry["unread_dates"] = sorted(unread)
         if numbers:
             found["unread_numbers"] = entry["unread_numbers"] = sorted(numbers)
+            # what the CAST gave beside the figure the value writes, for the question back
+            found["unread_number_reads"] = {text: list(read) for text, read in numbers.items()}
         return found
 
     def drop(self, name):

@@ -191,6 +191,7 @@ class SqlFunctionsTest(unittest.TestCase):
             " FROM fees")
         self.assertEqual(result["rows"], [[800000.0], [3000.0]])
         self.assertEqual(result["unread_numbers"], ["HUF 8,000.00"])
+        self.assertEqual(result["unread_number_reads"], {"HUF 8,000.00": [800000.0, 8000.0]})
         result = store.query(
             "SELECT CAST(trim(replace(replace(fee, 'HUF', ''), ',', '')) AS REAL) FROM fees")
         self.assertEqual(result["rows"], [[8000.0], [3000.0]])
@@ -218,7 +219,8 @@ class AgentTest(unittest.TestCase):
             json.dumps({"cause": "-", "fixes": []}))
         result = office_agent.run("Melyik pont van tűrésen kívül?", store, "WORK PACK", (),
                                   model=model, lang="Hungarian", methods=False, rules=False)
-        self.assertIn("'0,04', '0,05'", model.calls[2]["user"])
+        self.assertIn("'0,04' (the CAST gives 0, it writes 0.04), '0,05' (the CAST gives 0, "
+                      "it writes 0.05)", model.calls[2]["user"])
         self.assertIn("norm_value(column)", model.calls[2]["user"])
         self.assertEqual(result["tables"][0]["rows"], [["ME-10"]])
 
