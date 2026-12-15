@@ -942,6 +942,25 @@ TEXT = {
         "\u00bb{value}\u00ab i alle (kilden angiver: {items})",
         "{table}: jede Zeile hat in der Spalte \u201e{column}\u201c ihren eigenen Wert, nicht "
         "\u201e{value}\u201c in allen (laut Quelle: {items})"),
+    # 54/4 (AL5): a field filled with a sentence; an item "missing" its document writes
+    "control_field_slipped": (
+        "{table}: the column \u201c{column}\u201d holds the value of its field, not a "
+        "sentence of the documents ({n} rows, e.g. \u201c{value}\u201d; emptied)",
+        "{table}: a(z) \u201e{column}\u201d oszlopban a mező értéke áll, nem a dokumentumok "
+        "egy mondata ({n} sor, pl. \u201e{value}\u201d; kiürítve)",
+        "{table}: kolonnen \u00bb{column}\u00ab indeholder feltets værdi, ikke en sætning fra "
+        "dokumenterne ({n} rækker, fx \u00bb{value}\u00ab; tømt)",
+        "{table}: die Spalte \u201e{column}\u201c enthält den Wert ihres Feldes, keinen Satz "
+        "der Dokumente ({n} Zeilen, z. B. \u201e{value}\u201c; geleert)"),
+    "control_absent_written": (
+        "{table}: an item is marked as having no counterpart only if no document writes its "
+        "identifier or name (written: {items})",
+        "{table}: egy tétel csak akkor nincs párosítva, ha egyik dokumentum sem írja az "
+        "azonosítóját vagy a nevét (szerepel: {items})",
+        "{table}: et element markeres kun som uden modstykke, hvis intet dokument skriver "
+        "dets identifikator eller navn (skrevet: {items})",
+        "{table}: ein Element gilt nur dann als ohne Gegenstück, wenn kein Dokument seine "
+        "Kennung oder seinen Namen schreibt (geschrieben: {items})"),
     "control_header_cells": (
         "{table}: the cells hold values, not a header or a heading ({items})",
         "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",

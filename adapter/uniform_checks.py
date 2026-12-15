@@ -20,6 +20,8 @@ that something is off; these checks see it without a model:
 `outputs`: [{"name", "columns", "rows"}]; `sources`: [(name, headers, rows)] of the source
 tables (item_checks._source_tables). A list of the exceptions only ("missing agreements")
 that does not hold every item of its source is no finding: its rows are alike by design.
+54/4 (AL5): the rows of the items the other source lacks ("nincs szerződés") are set aside
+before a column is judged alike (absent()).
 
 Stdlib only.
 """
@@ -87,6 +89,31 @@ def _finding(value, header):
     return bool(_FINDING.search(_fold(value)))
 
 
+# 54/4 (AL5): the verdict of an item the other source lacks ("nincs szerződés", "no
+# agreement"), as opposed to one compared and found to differ
+_ABSENT = re.compile(
+    r"\bnincs\b|\bhianyz|\bnem talal|\bnem szerepel|\bnelkul\b|\bmissing\b|\babsent\b|"
+    r"\bnot found\b|\bno (?:signed |matching |executed |valid )?(?:agreement|contract|dpa|"
+    r"record|match)|\bwithout\b|\bkein|\bfehlt|\bfehlend|\bohne\b|\bingen\b|\bmangler|"
+    r"\buden\b")
+# a yes/no header asking whether the item has its counterpart ("Van-e aláírt szerződés?")
+_EXISTS = re.compile(r"\bvan(?:-| )?e\b|\bmegvan|\balairt|\bletezik|\bexist|\bsigned\b|"
+                     r"\bhas an?\b|\bpresent\b|\bavailable\b|\bvorhanden|\bliegt .*vor|"
+                     r"\bunterzeichnet|\bfindes|\bunderskrevet")
+
+
+def absent(value, header=""):
+    """Whether a verdict cell says the item has no counterpart in the other source."""
+    if not isinstance(value, str):
+        return False
+    said = value_compare._said(value)
+    if said == "no":
+        return bool(_EXISTS.search(_fold(header)))
+    if said in ("yes", "matches", "differs"):
+        return False
+    return bool(_ABSENT.search(_fold(value)))
+
+
 def _covered(rows, sources):
     """(source name, item count) of the source table whose every item the rows name
     (COVER_SHARE of its rows by a key column), with as many rows as it has; None."""
@@ -112,7 +139,9 @@ def _covered(rows, sources):
 
 
 def verdicts(outputs, sources):
-    """See the module docstring."""
+    """See the module docstring. 54/4 (AL5): the rows of the items the other source lacks
+    ("nincs szerződés") are set aside first: every item that was compared found to differ
+    ("Nem" under "Adószám egyezik-e?" in each of its 6 rows) is the same sign."""
     out = []
     for output in outputs or ():
         headers = list(output.get("columns") or output.get("keys") or [])
@@ -120,15 +149,20 @@ def verdicts(outputs, sources):
         if len(rows) < MIN_ROWS or not headers:
             continue
         for index in range(len(headers) - 1, -1, -1):
-            values = {_fold(row[index]) if index < len(row) else "" for row in rows}
+            cells = [row[index] if index < len(row) else None for row in rows]
+            compared = [cell for cell in cells if not absent(cell, headers[index])]
+            if len(compared) < MIN_ROWS:
+                compared = cells
+            values = {_fold(cell) for cell in compared}
             if len(values) != 1 or not next(iter(values)):
                 continue
-            value = rows[0][index]
+            value = compared[0]
             if not isinstance(value, str) or not _finding(value, headers[index]):
                 continue
             covered = _covered(rows, sources)
             if covered:
-                out.append((output["name"], headers[index], value, len(rows), covered[0]))
+                out.append((output["name"], headers[index], value, len(compared),
+                            covered[0]))
                 break
     return out
 

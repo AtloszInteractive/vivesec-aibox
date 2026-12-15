@@ -1,6 +1,6 @@
 import unittest
 
-from office_extract import batches, numbers, normalize, value_in_quote, verify
+from office_extract import batches, numbers, normalize, salvage, value_in_quote, verify
 
 TEXTS = [("docs/szerzodes.docx",
           "A Alfa Kft díja 2026. január 1-től 2,5%-kal nő.\n"
@@ -82,6 +82,16 @@ class BatchesTest(unittest.TestCase):
         self.assertEqual([[path for path, _ in group] for group in groups], [["a", "b"], ["d"]])
         self.assertEqual(notes, ["d: only the first 10 of 15 characters were read",
                                  "e: not read (the extraction budget is used up)"])
+
+
+class SalvageTest(unittest.TestCase):
+    def test_the_complete_items_of_a_cut_reply_are_kept(self):
+        # 54/4 (AL5): EN O7's reply ran out of its budget and every rule was lost
+        reply = ('{"items": [{"kind": "parameter", "name": "a"}, {"kind": "rule", '
+                 '"name": "b, \\"c\\" {d}"}, {"kind": "record", "na')
+        self.assertEqual(salvage(reply), [{"kind": "parameter", "name": "a"},
+                                          {"kind": "rule", "name": 'b, "c" {d}'}])
+        self.assertEqual(salvage("not json"), [])
 
 
 if __name__ == "__main__":

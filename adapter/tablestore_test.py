@@ -21,6 +21,17 @@ class TableStoreTest(unittest.TestCase):
         self.entry = self.store.load("szamlaexport 2026-10", HEADER, ROWS,
                                      source={"file": "szamlaexport_2026-10.xlsx", "sheet": "2026-10"})
 
+    def test_lists_are_compared_by_their_items(self):
+        # 54/4 (AL5): "név; e-mail cím" against "név, e-mail cím" was a difference
+        self.store.load("l", ["a", "b"], [["név; e-mail cím", "Név, e-mail cím"],
+                                          ["név; születési dátum",
+                                           "név, születési dátum és egészségügyi adatok "
+                                           "(vizsgálat, eredmény)"]])
+        rows = self.store.query("SELECT same_list(a, b), list_missing(b, a), "
+                                "list_missing(a, b) FROM l ORDER BY _row")["rows"]
+        self.assertEqual(rows, [[1, None, None],
+                                [0, "egészségügyi adatok (vizsgálat, eredmény)", None]])
+
     def test_load_cleans_names_types_values_and_keeps_source_rows(self):
         self.assertEqual(self.entry["name"], "szamlaexport_2026_10")
         self.assertEqual([(c["name"], c["original"], c["type"]) for c in self.entry["columns"]], [
