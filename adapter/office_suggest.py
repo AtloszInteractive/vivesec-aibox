@@ -1238,8 +1238,9 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, wi
     scope's tables, when known. `identified` ({identifier: [paths]},
     identified()) are the files whose text writes a record identifier of the
     request. `content_scores` (the vector score of each passage of `content_paths`)
-    and `content_foreign` (True for a passage written in another language than the
-    request) weigh the passages by how near they are to the request (AK13).
+    and `content_foreign` (True for a passage that stands FOREIGN_PENALTY lower for its
+    language, chat_focus.foreign) weigh the passages by how near they are to the
+    request (AK13).
     A folder the weight points to is proposed whole up to `max_total` files (what
     the batches can read, R-K3); the files picked one by one stay within
     `max_files`.
