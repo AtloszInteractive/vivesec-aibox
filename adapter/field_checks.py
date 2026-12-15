@@ -60,21 +60,42 @@ _COUNTERPART = re.compile(
     r"szerzodes|megallapodas|dokumentum|okirat|"
     r"agreement|contract|\bdpa\b|document|counterpart|"
     r"vertrag|vereinbarung|dokument|aftale|kontrakt")
+_NAMED = (r"(?:szerzodes\w*|megallapodas\w*|dokumentum\w*|okirat\w*|agreement|contract|dpa|"
+          r"document|counterpart|vertrag\w*|vereinbarung\w*|dokument\w*|aftale\w*|"
+          r"kontrakt\w*)")
+# The absence said of the counterpart itself: "nincs (aláírt) szerződés", "no signed
+# agreement", "agreement missing" -- not "agreement missing: bank account number", a
+# list of what the agreement lacks.
+_ABSENT_COUNTERPART = re.compile(
+    r"\b(?:nincs|hianyzo|hianyzik|missing|no|without|nem talalhato|kein\w*|fehlt|ohne|"
+    r"ingen|mangler|uden)\s+(?:\w+\s+){0,2}?" + _NAMED + r"\b|"
+    r"\b" + _NAMED + r"\s+(?:\w+\s+)?(?:hianyzik|nincs|missing|not found|fehlt|mangler)\b"
+    r"(?!\s*:)")
 SHORT_VERDICT_WORDS = 3
+
+
+def _has_counterpart(cell, header):
+    """Whether a cell says its item has its counterpart ("Igen" under "Van-e aláírt
+    szerződés?", "Yes" under "Signed agreement exists")."""
+    return isinstance(cell, str) and value_compare._said(cell) == "yes" and \
+        bool(uniform_checks._EXISTS.search(value_compare.fold(header))) and \
+        bool(_COUNTERPART.search(value_compare.fold(header)))
 
 
 def counterpart_absent(value, header):
     """Whether a cell says its item has no counterpart (an agreement, a document): an
-    absence about it in the value, or a short verdict under a header naming it
+    absence of it in the value, or a short verdict under a header naming it
     ("nincs szerződés"; "Nem" under "Van-e aláírt szerződés?"; "missing" under
     "Agreement"). "No – missing in register: bank account number" under "Data categories
     match" is about a category, not the agreement."""
     if not uniform_checks.absent(value, header):
         return False
-    if _COUNTERPART.search(value_compare.fold(value)):
+    if _ABSENT_COUNTERPART.search(value_compare.fold(value)):
         return True
+    folded = value_compare.fold(header)
     return len(str(value).split()) <= SHORT_VERDICT_WORDS and \
-        bool(_COUNTERPART.search(value_compare.fold(header)))
+        bool(_COUNTERPART.search(folded)) and \
+        bool(uniform_checks._EXISTS.search(folded) or len(folded.split()) <= 2)
 
 
 def normalize(text):
@@ -136,14 +157,11 @@ def _source_row(row, sources):
             named.append((cell, uniform_checks._keys(cell)))
     if not named:
         return None
-    for _, _, source_rows in sources or ():
-        for source_row in source_rows:
-            for cell in source_row:
-                if not isinstance(cell, str):
-                    continue
-                forms = uniform_checks._keys(cell)
-                name = next((own for own, keys in named if keys & forms), None)
-                if name is not None:
+    for name, keys in named:
+        for _, _, source_rows in sources or ():
+            for source_row in source_rows:
+                if any(isinstance(cell, str) and uniform_checks._keys(cell) & keys
+                       for cell in source_row):
                     return source_row, name
     return None
 
@@ -186,8 +204,10 @@ def written(outputs, sources, texts):
         headers = _headers(output)
         items = []
         for row in output.get("rows") or []:
-            if not any(counterpart_absent(cell, headers[i] if i < len(headers) else "")
-                       for i, cell in enumerate(row)):
+            cells = [(cell, headers[i] if i < len(headers) else "")
+                     for i, cell in enumerate(row)]
+            if not any(counterpart_absent(cell, header) for cell, header in cells) or \
+                    any(_has_counterpart(cell, header) for cell, header in cells):
                 continue
             paired = _source_row(row, sources)
             if paired is None:
@@ -208,7 +228,7 @@ def written(outputs, sources, texts):
                 key = company_names.key(name)
                 hit = next(((name, names[key], path.rsplit("/", 1)[-1])
                             for path, _, names in documents if key in names), None)
-            if hit:
+            if hit and hit[0] not in {item[0] for item in items}:
                 items.append(hit)
         if items:
             out.append((output["name"], items[:MAX_ITEMS]))
