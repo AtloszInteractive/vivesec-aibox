@@ -2727,7 +2727,9 @@ function ImportSection({
           folder: folder.trim(),
           filename: sample.filename,
           contentB64: toBase64(parts[i].bytes),
-          mode: mode || undefined,
+          // The mode shown: a file in parts goes as "Only the changes" even when
+          // the source's own mode is the whole register.
+          mode: effectiveMode !== wantedMode ? effectiveMode : mode || undefined,
           force,
         });
         let waited = 0;
