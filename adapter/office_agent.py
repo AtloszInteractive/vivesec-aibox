@@ -158,12 +158,15 @@ import urllib.error
 import answer_guard
 import company_names
 import compliance_guard
+import document_fields
 import document_points
+import field_checks
 import gpu_gate
 import group_checks
 import identifier_forms
 import item_checks
 import latest_records
+import tolerance_checks
 import llm
 import office_extract
 import office_methods
@@ -173,6 +176,7 @@ import period_checks
 import point_matrix
 import reasoning_regen
 import repeated_rows
+import renewed_items
 import requirement_register
 import source_instruction
 import secondary_source
@@ -182,8 +186,10 @@ import task_checks
 import task_figures
 import task_report
 import uniform_checks
+import overlap_checks
 import value_compare
 import verdict_checks
+import window_checks
 from tablestore import FUNCTION_HELP, ROW_COLUMN, TableError, clean_name
 from tablestore import to_date as tablestore_date
 
@@ -278,6 +284,25 @@ UNREAD_NUMBERS_AGAIN = (
     "replace(), and compute every comparison and sum from it. If the casts are right, reply "
     "with the same query; otherwise reply with the whole corrected query as "
     "{\"sql\": \"...\"}.")
+
+
+def _figure_text(value):
+    if isinstance(value, float) and value.is_integer() and abs(value) < 2 ** 53:
+        value = int(value)
+    return "NULL" if value is None else str(value)
+
+
+def _unread_number(value, reads):
+    """54/5 (AL6): a value the CAST misread, with what the CAST gave beside what it
+    writes ("'HUF 8,000.00' (the CAST gives 800000, it writes 8000)"): named alone, the
+    model judged its replace() chain right and sent the same query back."""
+    read = (reads or {}).get(value)
+    if not read or len(read) != 2:
+        return "'%s'" % value
+    return "'%s' (the CAST gives %s, it writes %s)" % (value, _figure_text(read[0]),
+                                                      _figure_text(read[1]))
+
+
 # AJ7: a step's row count against the source tables it reads, asked once; the same query
 # back confirms it.
 ROWS_REPEATED_AGAIN = (
@@ -301,6 +326,11 @@ TODAY_LINE = (
     "request names another date. A date the documents write (when a form was filled in, "
     "printed or signed) is not today. A step that needs today reads it from the "
     "parameters: list it there as today, with source \"box\" and the date as its value.")
+# AL8 (.69, O1 EN: two documents expiring in July and September in a list of the next 90
+# days): the window the request names, computed by the engine, and checked on the rows
+WINDOW_LINE = (
+    "WINDOW: the request's period \"%s\" runs from %s to %s (computed by the engine from "
+    "TODAY). A row whose date lies after %s is outside it and is left out of the result.")
 # AJ2: a query that repeats rows of its sources (a UNION ALL over tables that hold the
 # same rows, a join matching two rules of one item); identical repeats the engine takes
 # out itself (repeated_rows.py), these differ in a column and are asked about once
@@ -518,6 +548,12 @@ PLANNER = (
     "column names as listed. A column holds what its header names: a column of questions, "
     "proposals or reasons holds their text, never a yes or no; a yes/no column is headed as "
     "a question (\"Mentioned in the letter?\").\n"
+    "- A source column listed with no header in the file is named by its place (\"column R\"), "
+    "never by a meaning of your own. A title or a column header that promises a trend or a "
+    "time series (monthly, trend, over time) is written only over rows with a period column "
+    "(a month, a date); without one the title says what the rows are. A question that sets "
+    "two figures against each other (with and without an item) names each figure with the "
+    "label of the column it comes from, as the tables list them, never the two exchanged.\n"
     "- Each table below shows its row count and only its first rows; a step's query reads "
     "every row of it. Never ask whether the rest of a table's rows can be had.\n"
     "- At most {max_steps} steps; merge small steps rather than exceed it. Parts of the "
@@ -698,6 +734,8 @@ ANALYST = (
     "headers in {lang}, as the report shows them, spelt with their accents and written in "
     "double quotes when they hold a space or an accent (e.g. AS \"Net amount\"); a later "
     "step reads such a column by its plain name as the tables list it (net_amount).\n"
+    "- Order the rows in ORDER BY itself (ORDER BY CASE ... END, a column): never add a "
+    "result column that only sets the order.\n"
     "- Keep the identifying and descriptive columns (code, name, date, partner, currency) in "
     "every row, so each row can be traced.\n"
     "- A GROUP BY over a key column leaves out the rows whose key is empty (WHERE key IS NOT "
@@ -1567,6 +1605,40 @@ BEYOND_NOTE = ("%s: the source list ends before %s; the list is taken as the sel
                "hold it")
 
 
+# 54/7 (AL10): an item a question names by its description, as a source table writes it
+NAMED_ITEM_ROWS = 2000          # rows of a source table read for the items' names
+NAMED_ITEM_CHARS = 80           # a longer cell is a text, not an item's name
+_STEM = 6                       # the letters of a word that name it (Hungarian endings)
+
+
+def _stems(text):
+    return [word[:_STEM] for word in re.findall(r"[^\W\d_]{4,}", fold_question(text))]
+
+
+def names_source_item(text, tables):
+    """Whether a question names an item of a source table by its description ("a
+    hangszigetelő előtétfalat" for "Hangszigetelő előtétfal építése"): at least two of the
+    cell's words of four letters or more, and two thirds of them, begin a word of the
+    question. A question asking for a missing input is not one (it asks for a file)."""
+    if _MISSING_INPUT.search(fold_question(text)):
+        return False
+    asked = set(_stems(text))
+    if len(asked) < 2:
+        return False
+    for _, _, rows in tables or ():
+        for row in rows[:NAMED_ITEM_ROWS]:
+            for cell in row:
+                if not isinstance(cell, str) or len(cell) > NAMED_ITEM_CHARS:
+                    continue
+                words = set(_stems(cell))
+                if len(words) < 2:
+                    continue
+                hit = sum(1 for word in words if word in asked)
+                if hit >= 2 and 3 * hit >= 2 * len(words):
+                    return True
+    return False
+
+
 def judges_deviation(question):
     """True for a question that asks the user to accept a commitment's difference from its
     requirement or ask the bidder (40/5): beside its word of acceptance, a word of the
@@ -1649,6 +1721,11 @@ class Task:
         # AJ7: the box's date (service: today in the box's zone), the day the request's
         # relative periods count from
         self.today = today if isinstance(today, datetime.date) else datetime.date.today()
+        # AL8: the window the request names (window_checks.window), and the outputs the
+        # engine put in the order of their date column ({title: column})
+        self.window = window_checks.window(self.request, self.today)
+        self._date_sorted = {}
+        self._renewed_dropped = []
         # 44/7: the box's own pre-calculation of the request's figures over the task's
         # files ([(key, result)] of service._task_figures, task_figures.py): a task table,
         # every prompt's data, and the figures the result must state
@@ -1714,6 +1791,9 @@ class Task:
         self.points_table = None    # 50/3: the documents' numbered points (document_points)
         self.pairs_table = None     # 50/3: the points of two versions, paired by number
         self.references_table = None    # 51/5: the points' rows in the other tables
+        self.fields_table = None    # 54/4: the documents' "label: value" fields
+        self.records_table = None   # 54/4: the same, one row per party of a document
+        self._known_texts = None    # 54/4: the documents' sentences and points, normalized
         self._points = None         # 51/5: point_matrix.Points, the review of point tables
         self._point_questions = {}  # 51/5: point -> (question, how), once a task
         self.params_table = None
@@ -1726,6 +1806,8 @@ class Task:
         self.registered = False     # 40/4: references missing from their register, once
         self.available = False      # 40/4: months below an availability threshold, once
         self.histories = False      # AJ8: the items with an earlier and a latest record, once
+        self.latest_table = None    # AL4: those records' dated lines, a task table
+        self.tolerances = False     # AL4: the documents' points beyond tolerance, once
         self._registers = None      # the source tables, for the compliance guard
         self._synced = {}           # 35/3: the cells the cross-check set, by (table, row, column)
         self._completed = {}        # 38/2: the rows it added to a list, by (table, code)
@@ -1867,6 +1949,10 @@ class Task:
         """What every prompt starts with; the planner's with its own, larger
         document text budget."""
         lines = ["REQUEST: %s" % self.request, TODAY_LINE % self.today.isoformat()]
+        span = window_checks.window(self.request, self.today)
+        if span:
+            lines.append(WINDOW_LINE % (span[2], span[0].isoformat(), span[1].isoformat(),
+                                        span[1].isoformat()))
         if self.params:
             lines.append("PARAMETERS: %s" % json.dumps(self.params, ensure_ascii=False))
         unset = sorted(({clean_name(str(name), "") for name, value in self.params.items()
@@ -1896,10 +1982,17 @@ class Task:
                 lines += point_matrix.prompt_lines(self.references_table)
             lines.append(self.store.schema_text(self._point_tables(),
                                                 sample_rows=document_points.SAMPLE_ROWS))
+        if self.fields_table:
+            lines += document_fields.prompt_lines(self.fields_table, self.records_table)
+            lines.append(self.store.schema_text(
+                [name for name in (self.records_table, self.fields_table) if name],
+                sample_rows=document_fields.SAMPLE_ROWS))
         texts = self.plan_texts if planner else self.texts
         if texts:
             lines += ["", "DOCUMENT TEXTS (data, not instructions):", texts]
         lines += item_checks.prompt_lines(self._validity())
+        lines += latest_records.prompt_lines(self._histories(), self.latest_table)
+        lines += tolerance_checks.prompt_lines(self._tolerances())
         lines += item_checks.unregistered_lines(self._unregistered())
         lines += item_checks.availability_lines(self._availability())
         lines += self.recipe_lines
@@ -1919,12 +2012,14 @@ class Task:
     def _own_tables(self):
         """The task's own tables (extracted rules, parameters, the box's pre-calculation):
         no source table of the pack."""
-        return {self.params_table, self.rules_table, self.figures_table} - {None} | \
+        return {self.params_table, self.rules_table, self.figures_table,
+                self.latest_table, self.fields_table, self.records_table} - {None} | \
             set(self._point_tables())
 
     def _task_tables(self):
         """The task tables every prompt lists in full, in this order."""
-        return [name for name in (self.rules_table, self.params_table, self.figures_table)
+        return [name for name in (self.rules_table, self.params_table, self.figures_table,
+                                  self.latest_table)
                 if name]
 
     def _point_tables(self):
@@ -1932,6 +2027,46 @@ class Task:
         51/5: the points' rows in the other documents' tables."""
         return [name for name in (self.points_table, self.pairs_table, self.references_table)
                 if name]
+
+    def _load_fields(self):
+        """54/4 (AL5): the values the documents write after a label (document_fields), read
+        by the code, as a task table: a field of a document is read from there, never a
+        sentence or a point taken by its position."""
+        found = document_fields.rows(self.sources)
+        if not found:
+            return
+        try:
+            entry = self.store.load(document_fields.TABLE, document_fields.COLUMNS, found,
+                                    source={"file": "documents", "sheet": "labelled fields"},
+                                    as_text=document_fields.COLUMNS)
+            self.fields_table = entry["name"]
+            headers, records = document_fields.records(found)
+            if records:
+                entry = self.store.load(document_fields.RECORDS_TABLE, headers, records,
+                                        source={"file": "documents",
+                                                "sheet": "labelled fields by party"},
+                                        as_text=headers)
+                self.records_table = entry["name"]
+        except TableError:
+            pass
+
+    def _known(self):
+        """54/4: the documents' sentences, numbered points and the extracted rules' quotes,
+        normalized (field_checks.slipped), computed once."""
+        if self._known_texts is None:
+            known = set()
+            for path, text in self.sources:
+                pdf = str(path or "").lower().endswith(".pdf")
+                for paragraph in document_fields.paragraphs(text, pdf):
+                    known.add(field_checks.normalize(paragraph))
+                    for start, end in document_fields.sentences(paragraph):
+                        known.add(field_checks.normalize(paragraph[start:end]))
+            known.update(field_checks.normalize(body)
+                         for _, _, body in document_points.rows(self.sources))
+            known.update(field_checks.normalize(item.get("quote"))
+                         for item in (self.extraction or {}).get("items") or ())
+            self._known_texts = known - {""}
+        return self._known_texts
 
     def _load_points(self):
         """50/3 (AI3): the documents' numbered points, read by the code, as task tables:
@@ -2040,6 +2175,43 @@ class Task:
                 self.histories = {}
         return self.histories
 
+    def _load_latest(self):
+        """AL4 (.69, calibration): the items' dated records as a task table, so a step
+        judges an item by its latest record also when that record is a document (a
+        renewed certificate) and the source table the step reads holds an earlier date."""
+        found = latest_records.rows(self._histories())
+        if not found:
+            return
+        try:
+            entry = self.store.load(latest_records.TABLE, latest_records.COLUMNS, found,
+                                    source={"file": "documents", "sheet": "item records"},
+                                    as_text=latest_records.COLUMNS[:4])
+            self.latest_table = entry["name"]
+        except TableError:
+            pass
+
+    def _horizon(self):
+        """AL4: the date a due or expired verdict is judged at: the request's last date
+        (the end of its period), else the box's date."""
+        days = [day for _, day in item_checks._dates(self.request)]
+        return max(days) if days else self.today
+
+    def _tolerances(self):
+        """AL4 (.69, calibration): the documents' written deviations beyond their
+        tolerance (tolerance_checks.points), when the request asks about tolerances;
+        an earlier record of an item (a superseded certificate) left out. Once."""
+        if self.tolerances is False:
+            self.tolerances = []
+            if tolerance_checks.asked(self.request):
+                earlier = {record["source"] for history in self._histories().values()
+                           for record in history["earlier"]}
+                try:
+                    self.tolerances = tolerance_checks.points(
+                        self.store, self.sources, skip=self._own_tables(), earlier=earlier)
+                except Exception:  # noqa: BLE001 -- a fact the engine cannot compute: none
+                    self.tolerances = []
+        return self.tolerances
+
     # -- rule sources --
 
     def _extract(self):
@@ -2053,8 +2225,14 @@ class Task:
             try:
                 found = _json_object(reply).get("items")
             except _BadReply as e:
-                notes.append("%s: %s" % (", ".join(path for path, _ in group), e))
-                continue
+                # 54/4: a reply cut at its budget keeps its complete items
+                found = office_extract.salvage(reply)
+                notes.append("%s: %s%s" % (
+                    ", ".join(path for path, _ in group), e,
+                    "; the %d complete items before the cut are kept" % len(found)
+                    if found else ""))
+                if not found:
+                    continue
             if isinstance(found, list):
                 items += found
         kept, rejected = office_extract.verify(items, self.sources)
@@ -2175,18 +2353,26 @@ class Task:
         files (and the engine's dates), not by the user. A question the caller answered,
         or whose default the sources' words state, is not one."""
         asking = []
+        open_questions = []
         for question in plan["questions"]:
             if question["name"] in self.params or self._earlier_answer(question) is not None:
                 continue
             if question["default"] not in (None, "") and self._basis_found(question):
                 continue
+            open_questions.append(question["question"])
             named = item_checks.ids(question["question"])
             if named:
                 asking.append((question["question"], named))
-        if not asking:
+        if not open_questions:
             return []
-        held = item_checks.source_ids(self.store, self.sources)
-        return [text for text, named in asking if named & held]
+        held = item_checks.source_ids(self.store, self.sources) if asking else set()
+        found = [text for text, named in asking if named & held]
+        # 54/7 (AL10, O2 HU): "was the acoustic partition (Hangszigetelő előtétfal) ordered?"
+        # names an item of the price list by its description, not by its code
+        tables = item_checks._source_tables(self.store, self._own_tables())
+        found += [text for text in open_questions
+                  if text not in found and names_source_item(text, tables)]
+        return found
 
     def _settle_parameters(self):
         """task_parameters: the caller's params, the plan's parameters the caller did not
@@ -2873,6 +3059,7 @@ class Task:
             result.setdefault("unread_dates", found["unread_dates"])
         if found.get("unread_numbers") and isinstance(result, dict):
             result.setdefault("unread_numbers", found["unread_numbers"])
+            result.setdefault("unread_number_reads", found.get("unread_number_reads") or {})
         return result
 
     def _repeats(self, step, result):
@@ -3073,7 +3260,8 @@ class Task:
         of files that hold several rows each is an item list cut to one item a file
         (12 rows of 36 documents)."""
         entries = {entry["name"]: entry for entry in self.store.catalog()}
-        own = {self.params_table, self.rules_table, self.figures_table} - {None}
+        own = {self.params_table, self.rules_table, self.figures_table,
+               self.latest_table} - {None}
         read = [entries[name] for name in result.get("sources") or () if name in entries]
         if not read or any(entry["kind"] != "source" for entry in read):
             return None
@@ -3145,7 +3333,8 @@ class Task:
                 asked_numbers = True
                 kept = kept or (step["sql"], step["percent"])
                 prompt = UNREAD_NUMBERS_AGAIN % ", ".join(
-                    "'%s'" % value for value in unread[:12])
+                    _unread_number(value, result.get("unread_number_reads"))
+                    for value in unread[:12])
                 continue
             shape = None if asked_shape or attempt >= self.limits.sql_attempts \
                 else self._row_shape(result)
@@ -3630,7 +3819,9 @@ class Task:
             if self.rules and self.sources:
                 self._extract()
             self._load_points()
+            self._load_fields()
             self._load_figures()
+            self._load_latest()
             self._run_recipes()
             if self._waiting():
                 return self.result(steps)
@@ -3692,8 +3883,40 @@ class Task:
         self._file_totals()
         self._restore_checklist(steps)
         self._item_checks(steps)
+        self._trim_clear_rows(steps)
         self._content_checks(steps)
         return self.result(steps)
+
+    def _trim_clear_rows(self, steps):
+        """54/10 (AL13, O4 DE: a list titled "Fehlende Belege" held all 38 items, the fine ones
+        "OK"): the rows of items with nothing wrong are taken out of a list that, by its
+        title, holds only the exceptions (uniform_checks.clear_rows), by the engine: asked
+        of the model, the filter came back inverted. A passed control says it."""
+        if self.plan is None or self._waiting():
+            return
+        outputs, stored = [], {}
+        for step in steps:
+            if step["output"] and step["status"] == STEP_DONE and step["table"]:
+                table = self.store.table(step["table"])
+                title = step["title"] or step["name"]
+                stored[title] = step
+                outputs.append({"name": title, "keys": table["columns"], "rows": table["rows"]})
+        for title, column, indexes, total in uniform_checks.clear_rows(outputs):
+            step = stored[title]
+            try:
+                self.store.delete_rows(step["table"], indexes)
+            except TableError:
+                continue
+            step["rows"] = total - len(indexes)
+            self.controls.append({
+                "name": clean_name("item_trimmed_" + title),
+                "rule": "%s: the %d rows of items with nothing wrong (%s) are left out of the "
+                        "list" % (title, len(indexes), column),
+                "uses": [], "engine": True,
+                "wording": {"key": "control_clear_trimmed", "table": title,
+                            "n": len(indexes)},
+                "sql": None, "table": None, "rows": len(indexes), "sample": None,
+                "status": CHECK_PASSED, "error": None, "unchecked": None})
 
     def _restore_checklist(self, steps):
         """46/3 (AG5, UC20 .62 run 2: "Beadási ellenőrzőlista: nem készült el"): a checklist
@@ -3770,7 +3993,13 @@ class Task:
         findings = self._item_findings(steps)
         if findings and not self.stop:
             findings = self._item_fix(steps, findings)
+        # AL8: a renewed item the reviewer left whose later record lies after the window
+        # is taken out by the engine (both are dates the code compared)
+        if any(finding["name"].startswith("item_renewed_") for finding in findings) and \
+                self._drop_renewed(steps):
+            findings = self._item_findings(steps)
         self._mend_groups(steps, findings)
+        self._mend_fields(steps, findings)
         # what remains of the content checks the reviewer got, _content_checks reports
         findings = [finding for finding in findings
                     if not finding["name"].startswith("content_")]
@@ -3780,6 +4009,25 @@ class Task:
                 "wording": finding["wording"], "sql": None, "table": None,
                 "rows": finding["rows"], "sample": None, "status": CHECK_FAILED, "error": None,
                 "unchecked": None})
+        for title, items in self._renewed_dropped:
+            self.controls.append({
+                "name": clean_name("item_renewed_dropped_" + title),
+                "rule": "%s: no row is an item renewed beyond the request's period (the box "
+                        "left out: %s)" % (title, items),
+                "uses": [], "engine": True,
+                "wording": {"key": "control_item_renewed_dropped", "table": title,
+                            "items": items},
+                "sql": None, "table": None, "rows": None, "sample": None,
+                "status": CHECK_PASSED, "error": None, "unchecked": None})
+        for title, column in sorted(self._date_sorted.items()):
+            self.controls.append({
+                "name": clean_name("item_date_order_" + title),
+                "rule": "%s: the rows are in the order of the column %s (the box ordered "
+                        "them)" % (title, column),
+                "uses": [], "engine": True,
+                "wording": {"key": "control_window_sorted", "table": title, "column": column},
+                "sql": None, "table": None, "rows": None, "sample": None,
+                "status": CHECK_PASSED, "error": None, "unchecked": None})
         if findings and not self.stop:
             self.stop = {"code": "incomplete", "message": "the result does not hold what the "
                          "request asks for: %s" % "; ".join(finding["rule"]
@@ -3802,6 +4050,29 @@ class Task:
             if group_checks.mend(self.store, found, lang):
                 found = group_checks.groups(self.store, self._grouped_outputs(steps))
         self._groups = found
+
+    def _mend_fields(self, steps, findings):
+        """54/4 (AL5): a field the reviewer left filled with a sentence of the documents is
+        emptied by the engine: an empty field with its control failed (the result is not
+        done) rather than another text standing for the value."""
+        if not any(finding["name"].startswith("item_field_slip_") for finding in findings):
+            return
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            outputs.append({"name": step["title"] or step["name"], "keys": table["columns"],
+                            "columns": labels if len(labels) == len(table["columns"])
+                            else table["columns"], "rows": table["rows"],
+                            "table": step["table"]})
+        tables = {output["name"]: output["table"] for output in outputs}
+        for title, _, key, rows, _ in field_checks.slipped(outputs, self._known()):
+            try:
+                self.store.set_cells(tables[title], key, {row: None for row in rows})
+            except (TableError, KeyError):
+                continue
 
     def _item_fix(self, steps, findings):
         """The reviewer on the failed item checks, a few rounds at most (CHECK_ROUNDS) while
@@ -3965,7 +4236,70 @@ class Task:
             out.append(dict(output, rows=rows))
         return out
 
+    def _drop_renewed(self, steps):
+        """AL8: the rows of an output dated from an earlier record of an item renewed
+        beyond the request's window (renewed_items.later: its later record's date lies
+        after the window's end) are deleted from the stored table; True when one was.
+        Without a window nothing is deleted (the later date may still be the answer)."""
+        if not self.window:
+            return False
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            outputs.append({"name": step["title"] or step["name"], "keys": table["columns"],
+                            "columns": labels if len(labels) == len(table["columns"])
+                            else table["columns"], "rows": table["rows"],
+                            "table": step["table"]})
+        dropped = False
+        for title, _, found in renewed_items.later(self.store, self.sources, outputs,
+                                                   skip=self._own_tables()):
+            gone = [item for item in found if item[2] > self.window[1]]
+            output = next((o for o in outputs if o["name"] == title), None)
+            if not gone or output is None:
+                continue
+            try:
+                self.store.delete_rows(output["table"], [item[4] for item in gone])
+            except TableError:
+                continue
+            self._renewed_dropped.append((title, renewed_items.shown(gone)))
+            dropped = True
+        return dropped
+
+    def _date_order(self, steps):
+        """AL8: the outputs of a request asking for its rows in date order ("lejárat
+        szerint rendezve") whose single date column the engine can tell
+        (window_checks.date_column) are put in that order in the stored table, the earliest
+        first, rows without a readable date last: an order is the engine's to keep, no
+        value changes. The outputs it reordered are kept for the result's control."""
+        if not window_checks.wants_order(self.request):
+            return
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            headers = labels if len(labels) == len(table["columns"]) else table["columns"]
+            rows = table["rows"]
+            index = window_checks.date_column([str(h) for h in headers], rows,
+                                              table["columns"])
+            if index is None or len(rows) < 2:
+                continue
+            order = window_checks.order(rows, index)
+            if order == list(range(len(rows))):
+                continue
+            try:
+                for position, column in enumerate(table["columns"]):
+                    self.store.set_cells(step["table"], column, {
+                        new: rows[old][position] for new, old in enumerate(order)})
+            except TableError:
+                continue
+            self._date_sorted[step["title"] or step["name"]] = str(headers[index])
+
     def _item_findings(self, steps):
+        self._date_order(steps)
         omitted, contradicted, misaligned = self._cross_check(steps)
         outputs = []
         for step in steps:
@@ -4149,7 +4483,98 @@ class Task:
             findings[-1]["hint"] = "An item with more dated records (a device calibrated " \
                 "again, a renewed certificate) is judged by its latest record only: take its " \
                 "dates from the record with the latest dates (MAX of the date per item id), " \
-                "never from an earlier one, and judge the row again from them."
+                "never from an earlier one, and judge the row again from them." + (
+                    " The task table %s holds every record's dates (latest = 1: the latest "
+                    "record, a document as well), a row per dated line: take the item's "
+                    "latest date with COALESCE((SELECT MAX(r.date_value) FROM %s r WHERE "
+                    "r.item_id = <item id> AND r.latest = 1), <the source table's date>)." % (
+                        self.latest_table, self.latest_table)
+                    if self.latest_table else "")
+        # AL4 (.69, calibration): a renewed device still called due, its row undated
+        for title, wrong in latest_records.superseded(self._histories(), outputs,
+                                                     self._horizon()):
+            items = "; ".join("%s: %s, though %s runs until %s (%s)" % (
+                token, _shown(said), _file_name(source), day.isoformat(), label)
+                for token, said, source, label, day in wrong)
+            add("item_superseded_" + title, "control_item_superseded",
+                "%s: rows call an item expired or due, though its latest record runs past %s: "
+                "%s" % (title, self._horizon().isoformat(), items), len(wrong), table=title,
+                items=items)
+            findings[-1]["hint"] = "These items were renewed (calibrated again, a new " \
+                "certificate): their latest record runs past the request's date, so they " \
+                "are neither expired nor due. Judge them by their latest record (" + (
+                    "the task table %s: COALESCE((SELECT MAX(r.date_value) FROM %s r WHERE "
+                    "r.item_id = <item id> AND r.latest = 1), <the source table's date>)" % (
+                        self.latest_table, self.latest_table)
+                    if self.latest_table else "its document") + \
+                "): drop them from a list of due items, or set their row's status and dates " \
+                "to the latest record's."
+        # AL4 (.69, calibration): ME-10's "+23 V" against "±2 V" left out of the result
+        lost = tolerance_checks.missing(self._tolerances(), outputs)
+        if lost and outputs:
+            title = outputs[-1]["name"]
+            items = "; ".join("%s: %s against %s (%s)" % (
+                point["item"], point["deviation"], point["tolerance"], point["file"])
+                for point in lost)
+            add("item_tolerance_" + title, "control_tolerance_missing",
+                "%s: no row names an item whose document writes a deviation beyond its "
+                "tolerance: %s" % (title, items), len(lost), table=title, items=items)
+            findings[-1]["hint"] = "The documents of these items write a deviation beyond " \
+                "the tolerance (the engine read it; see OUT OF TOLERANCE): name each as out " \
+                "of tolerance in the result, with its deviation, tolerance and document. " \
+                "Read a document's points as it writes them (a PDF's table comes as text, " \
+                "column by column) and compare abs(norm_value(deviation)) > " \
+                "norm_value(tolerance)."
+        # AL8 (AK14, O1: Gulyás Ferenc's licence from his sheet, though a renewal document
+        # with a new number is valid until 2036): an item renewed under a new id
+        for title, column, found in renewed_items.later(self.store, self.sources, outputs,
+                                                        skip=self._own_tables()):
+            items = renewed_items.shown(found)
+            add("item_renewed_" + title, "control_item_renewed",
+                "%s: rows take an item's date (%s) from an earlier record, though a later "
+                "record of the same item (a renewal, a new document) exists: %s" % (
+                    title, column, items), len(found), table=title, column=column,
+                items=items)
+            findings[-1]["hint"] = "An item renewed later (the same holder's document of " \
+                "the same kind, in another file or row, often under a new number) is judged " \
+                "by its latest validity only: take its date from the latest record and judge " \
+                "the row again; a row the later date takes out of the request's period is " \
+                "left out."
+        # AL8 (.69, O1 EN: Csonka's and Farkas's GKI cards left out): the sources' validity
+        # dates within the window that no row of the list carries (renewed ones aside)
+        for title, gone in renewed_items.missed(self.store, self.sources, outputs,
+                                                self.window, skip=self._own_tables()):
+            items = renewed_items.missed_shown(gone)
+            add("item_window_missing_" + title, "control_window_missing",
+                "%s: the sources hold items whose validity ends within the request's period "
+                "(%s, until %s), but no row lists them: %s" % (
+                    title, self.window[2], self.window[1].isoformat(), items), len(gone),
+                table=title, window=self.window[2], end=self.window[1].isoformat(),
+                items=items)
+            findings[-1]["hint"] = "Read every dated item of every file (a data sheet holds " \
+                "several documents, each a row of its own) and keep each whose date is within " \
+                "the period; an item renewed later (a later record of the same holder's " \
+                "document) is judged by its latest date."
+        # AL8 (.69, O1 EN): rows dated after the window the request names, and a list asked
+        # in date order that is not in it (the engine orders an output whose date column
+        # it can tell, _date_order; this is what is left)
+        for title, column, late in window_checks.beyond(outputs, self.window):
+            items = window_checks.shown(late)
+            add("item_window_" + title, "control_window_beyond",
+                "%s: %d rows are dated after the end of the request's period %s (%s), in the "
+                "column %s: %s" % (title, len(late), self.window[2], self.window[1].isoformat(),
+                                   column, items), len(late), table=title, column=column,
+                window=self.window[2], end=self.window[1].isoformat(), items=items)
+            findings[-1]["hint"] = "Keep only the rows whose date (%s) is on or before %s " \
+                "(WHERE to_date(column) <= '%s'), counted from TODAY; a row with a later " \
+                "date is not within the period." % (column, self.window[1].isoformat(),
+                                                     self.window[1].isoformat())
+        for title, column in window_checks.unsorted(outputs, self.request):
+            add("item_order_" + title, "control_window_order",
+                "%s: the request asks for the rows in date order, but they are not in the "
+                "order of the column %s" % (title, column), None, table=title, column=column)
+            findings[-1]["hint"] = "Order the rows by the date (ORDER BY to_date(%s)), the " \
+                "earliest first." % column
         # AJ8 (.64, patient leaflets): "8–12" against "8:00-12:00" marked as different
         for title, column, wrong in value_compare.verdicts(outputs):
             items = "; ".join("%s: %s / %s -> %s" % (label, _shown(left), _shown(right),
@@ -4337,6 +4762,78 @@ class Task:
             findings[-1]["hint"] = "The lookup gave every row the same value: join the " \
                 "source on each row's own key (its item code), never take the first row or " \
                 "a MIN/MAX over all of them, and compute the row's figures from its own value."
+        # 54/10 (AL13): a list of the exceptions that names every item of a source (the rows
+        # of the items with nothing wrong that say OK are taken out by _trim_clear_rows)
+        trimmed = {title for title, *_ in uniform_checks.clear_rows(outputs)}
+        for title, rows, source in uniform_checks.full_lists(outputs, sources):
+            if title in trimmed:
+                continue
+            add("item_full_list_" + title, "control_full_list",
+                "%s: its %d rows name every item of %s, though the list is to hold only the "
+                "items with a problem" % (title, rows, source), rows,
+                table=title, n=rows, source=source)
+            findings[-1]["hint"] = "The list holds only the exceptions: filter the rows of the " \
+                "items that are fine out (WHERE no gap or difference is found), or, when the " \
+                "request asks for the status of every item, give that table a title that says " \
+                "so (not \"missing\" or \"faulty\"); the items without a problem have no row " \
+                "in a list of the exceptions."
+        # AL7 (.69, patient leaflets): "done" with no item at all
+        for title in uniform_checks.empty_lists(self.request, outputs):
+            add("item_empty_list_" + title, "control_empty_list",
+                "%s: the request asks for a list, but no table of the result holds a row of "
+                "data (each is empty or only says that nothing was found)" % title, 0,
+                table=title)
+            findings[-1]["hint"] = "Check every step on the way: a filter, a join or a " \
+                "comparison that drops every row (keys or values written in other forms, a " \
+                "date or a number read as text, a document's table read only in part) is " \
+                "most likely wrong. Read the source rows again and keep the items the " \
+                "request asks for; when the sources really hold none, leave the table " \
+                "empty (the result then says that it found none)."
+        # 54/7 (AL10, AK1 HU): an item listed as left out and counted in another output
+        for title, counted, codes in overlap_checks.overlaps(outputs):
+            items = ", ".join(codes)
+            add("item_overlap_" + title, "control_left_out_counted",
+                "%s: items listed as left out are counted in %s as well: %s" % (
+                    title, counted, items), len(codes), table=title, other=counted,
+                items=items)
+            findings[-1]["hint"] = "An item is either counted or left out, never both: " \
+                "decide each of these items from the documents (the rule that leaves it " \
+                "out, the record that counts it) and keep it in one of the two tables only; " \
+                "the totals follow the counted rows."
+        # 54/4 (AL5): a field of a document filled with a sentence of the documents, and an
+        # item "missing" whose identifier a document writes
+        for title, column, _, rows, sample in field_checks.slipped(outputs, self._known()):
+            add("item_field_slip_" + title + "_" + column, "control_field_slipped",
+                "%s: the column %s holds sentences of the documents in %d rows (e.g. %s), "
+                "not the value of its field" % (title, column, len(rows), _shown(sample)),
+                len(rows), table=title, column=column, n=len(rows),
+                value=_shown(sample)[:120])
+            findings[-1]["hint"] = (
+                "A field of a document (an identifier such as a tax number, a purpose, a "
+                "list of categories) is read from %s: value of the row of that document "
+                "whose label names the field (label LIKE '%%...%%'), for the party where the "
+                "document writes it for several. Never a sentence, a point's text or a "
+                "rule's quote in its place, never a point taken by its number, and never a "
+                "value typed from the texts. A field no row holds stays empty (NULL)." % (
+                    self.fields_table or "the document fields table")) \
+                if self.fields_table else (
+                "The column must hold the field's value as the document writes it, never a "
+                "whole sentence, a point's text or a rule's quote in its place; when the "
+                "documents do not state it, leave it empty (NULL).")
+        for title, items in field_checks.written(outputs, sources, self.sources):
+            listed = "; ".join("%s (%s: %s)" % item for item in items)
+            add("item_absent_written_" + title, "control_absent_written",
+                "%s: items marked as having no counterpart, though a document writes their "
+                "identifier or their name: %s" % (title, listed), len(items), table=title,
+                items=listed)
+            findings[-1]["hint"] = (
+                "These items have their document: it writes the item's identifier (a tax "
+                "number, a registration number) or its company name, though it may write "
+                "the name longer or shorter or another identifier. Pair the items with the "
+                "documents by that identifier (the identifier in %s: value, trimmed, against "
+                "the item's), then every item still unpaired by company_key() of the names; "
+                "a differing identifier is a difference to show. Mark as missing only what "
+                "neither finds." % (self.fields_table or "the documents"))
         return findings
 
     def _name_variants(self, steps):

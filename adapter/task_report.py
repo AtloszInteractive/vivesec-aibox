@@ -133,6 +133,12 @@ STOP_CODES = ("model_error", "model_timeout", "model_context", "cancelled", "mod
               "refine_unverified", "refine_dropped", "no_text", "assumed", "letter_template")
 
 
+# The stop code of a task whose phase after the calculation (report, deck, template) ran out
+# of its time; the phases are in report["phase_limits"].
+PHASE_LIMIT = "phase_time_limit"
+PHASES = ("report", "deck", "deck_check", "template")
+
+
 class ReportError(Exception):
     pass
 
@@ -191,6 +197,48 @@ TEXT = {
     "stop_time_limit": ("The task reached its time limit.", "A feladat elérte az időkorlátot.",
                         "Opgaven nåede sin tidsgrænse.",
                         "Die Aufgabe hat ihr Zeitlimit erreicht."),
+    # AK16 follow-up (53/6): a phase after the calculation ran out of its own time
+    "stop_phase_report": ("The editor's wording of the report did not finish within its time "
+                          "limit: the computed tables and figures are given with the code's "
+                          "own wording.",
+                          "A jelentés szerkesztői szövege nem készült el az időkorláton belül: "
+                          "a kiszámolt táblák és számok a kód saját megfogalmazásával "
+                          "szerepelnek.",
+                          "Redaktørens formulering af rapporten blev ikke færdig inden for "
+                          "tidsgrænsen: de beregnede tabeller og tal er givet med kodens egen "
+                          "formulering.",
+                          "Die redaktionelle Formulierung des Berichts wurde nicht innerhalb "
+                          "des Zeitlimits fertig: die berechneten Tabellen und Zahlen stehen "
+                          "mit der eigenen Formulierung des Codes da."),
+    "stop_phase_deck": ("The presentation was not finished within its time limit, so it is "
+                        "missing from the result.",
+                        "A prezentáció nem készült el az időkorláton belül, ezért hiányzik az "
+                        "eredményből.",
+                        "Præsentationen blev ikke færdig inden for tidsgrænsen og mangler "
+                        "derfor i resultatet.",
+                        "Die Präsentation wurde nicht innerhalb des Zeitlimits fertig und "
+                        "fehlt daher im Ergebnis."),
+    "stop_phase_deck_check": ("The visual check of the presentation did not finish within its "
+                              "time limit: the deck is given as planned, without the check.",
+                              "A prezentáció vizuális ellenőrzése nem készült el az "
+                              "időkorláton belül: a prezentáció az ellenőrzés nélkül, a "
+                              "tervezett formában szerepel.",
+                              "Den visuelle kontrol af præsentationen blev ikke færdig inden "
+                              "for tidsgrænsen: præsentationen er givet som planlagt, uden "
+                              "kontrol.",
+                              "Die visuelle Prüfung der Präsentation wurde nicht innerhalb "
+                              "des Zeitlimits fertig: die Präsentation steht wie geplant da, "
+                              "ohne Prüfung."),
+    "stop_phase_template": ("Filling the sample did not finish within its time limit, so the "
+                            "filled file is missing; the task's own report is given.",
+                            "A minta kitöltése nem készült el az időkorláton belül, ezért a "
+                            "kitöltött fájl hiányzik; a feladat saját jelentése szerepel.",
+                            "Udfyldningen af skabelonen blev ikke færdig inden for "
+                            "tidsgrænsen, så den udfyldte fil mangler; opgavens egen rapport "
+                            "er givet.",
+                            "Das Ausfüllen der Vorlage wurde nicht innerhalb des Zeitlimits "
+                            "fertig, daher fehlt die ausgefüllte Datei; der eigene Bericht der "
+                            "Aufgabe steht da."),
     "stop_data_missing": ("The selected files lack data the calculation needs (see the open "
                           "questions), and nothing could be computed without it.",
                           "A kiválasztott fájlokból hiányoznak a számításhoz szükséges adatok "
@@ -735,6 +783,19 @@ TEXT = {
         "filtreret fra)",
         "{table}: die Tabelle hat Zeilen (die Quelltabellen enthalten Daten, dennoch wurde "
         "jede Zeile herausgefiltert)"),
+    # AL7 (.69): a list asked for, and no table of the result holds a row of data
+    "control_empty_list": (
+        "{table}: the request asks for a list, and the result holds items (every table of "
+        "it is empty or only says that nothing was found: check whether none really applies)",
+        "{table}: a kérés listát kér, és az eredményben vannak tételek (minden táblája üres, "
+        "vagy csak azt mondja, hogy nincs találat: ellenőrizendő, valóban egy sem felel-e "
+        "meg)",
+        "{table}: anmodningen beder om en liste, og resultatet indeholder elementer (alle "
+        "dets tabeller er tomme eller siger kun, at intet blev fundet: kontrollér, om "
+        "ingen virkelig er relevante)",
+        "{table}: die Anfrage verlangt eine Liste, und das Ergebnis enthält Elemente (jede "
+        "seiner Tabellen ist leer oder sagt nur, dass nichts gefunden wurde: prüfen, ob "
+        "wirklich keines zutrifft)"),
     "control_rank_total": (
         "{table}: the total row gets no rank in the column \u201c{column}\u201d",
         "{table}: az összesítő sor nem kap rangot a(z) \u201e{column}\u201d oszlopban",
@@ -880,6 +941,71 @@ TEXT = {
         "(taget fra et tidligere: {items})",
         "{table}: ein Element mit mehreren datierten Unterlagen wird nach der neuesten "
         "beurteilt (aus einer früheren übernommen: {items})"),
+    # AL4 (.69): a renewed item still called expired or due
+    "control_item_superseded": (
+        "{table}: an item whose latest record is still valid is not called expired or due "
+        "({items})",
+        "{table}: a legutolsó irata szerint még érvényes tétel nem szerepel lejártként vagy "
+        "esedékesként ({items})",
+        "{table}: et element, hvis seneste dokument stadig er gyldigt, kaldes ikke udløbet "
+        "eller forfaldent ({items})",
+        "{table}: ein Element, dessen neueste Unterlage noch gültig ist, wird nicht als "
+        "abgelaufen oder fällig bezeichnet ({items})"),
+    "control_tolerance_missing": (
+        "{table}: every item whose document writes a deviation beyond its tolerance is named "
+        "(left out: {items})",
+        "{table}: minden tétel szerepel, amelynek dokumentuma tűrésen kívüli eltérést ír "
+        "(kimaradt: {items})",
+        "{table}: alle elementer, hvis dokument angiver en afvigelse uden for tolerancen, er "
+        "nævnt (udeladt: {items})",
+        "{table}: jedes Element, dessen Unterlage eine Abweichung außerhalb der Toleranz "
+        "angibt, ist genannt (ausgelassen: {items})"),
+    "control_item_renewed": (
+        "{table}: an item renewed later is judged by its latest record (taken from an "
+        "earlier one: {items})",
+        "{table}: a később megújított tételt a legutolsó irata alapján ítéli meg (korábbi "
+        "iratból vett dátum: {items})",
+        "{table}: et senere fornyet element vurderes efter det seneste dokument (taget fra "
+        "et tidligere: {items})",
+        "{table}: ein später erneuertes Element wird nach der neuesten Unterlage beurteilt "
+        "(aus einer früheren übernommen: {items})"),
+    "control_item_renewed_dropped": (
+        "{table}: no row is an item renewed beyond the request's period (the box left out: "
+        "{items})",
+        "{table}: egyik sor sem a kérés időszakán túl megújított tétel (a box kivette: "
+        "{items})",
+        "{table}: ingen række er et element fornyet ud over anmodningens periode (boksen "
+        "udelod: {items})",
+        "{table}: keine Zeile ist ein über den Zeitraum der Anfrage hinaus erneuertes "
+        "Element (die Box hat entfernt: {items})"),
+    "control_window_missing": (
+        "{table}: every item of the sources whose validity ends within the request's period "
+        "is listed ({window}, until {end}; left out: {items})",
+        "{table}: a forrásokban szereplő minden, a kérés időszakán belül lejáró tétel "
+        "szerepel ({window}, {end}-ig; kimaradt: {items})",
+        "{table}: alle elementer i kilderne, hvis gyldighed udløber i anmodningens periode, "
+        "er med ({window}, til {end}; udeladt: {items})",
+        "{table}: alle Elemente der Quellen, deren Gültigkeit im Zeitraum der Anfrage endet, "
+        "sind aufgeführt ({window}, bis {end}; ausgelassen: {items})"),
+    "control_window_beyond": (
+        "{table}: every row falls within the request's period ({window}, until {end}; rows "
+        "after it: {items})",
+        "{table}: minden sor a kérés időszakán belül van ({window}, {end}-ig; utána "
+        "következő sorok: {items})",
+        "{table}: alle rækker ligger inden for anmodningens periode ({window}, til {end}; "
+        "rækker efter den: {items})",
+        "{table}: alle Zeilen liegen im Zeitraum der Anfrage ({window}, bis {end}; Zeilen "
+        "danach: {items})"),
+    "control_window_order": (
+        "{table}: the rows are in the order of the column \u201c{column}\u201d",
+        "{table}: a sorok a(z) \u201e{column}\u201d oszlop szerint rendezettek",
+        "{table}: rækkerne er sorteret efter kolonnen \u00bb{column}\u00ab",
+        "{table}: die Zeilen sind nach der Spalte \u201e{column}\u201c sortiert"),
+    "control_window_sorted": (
+        "{table}: the box put the rows in the order of the column \u201c{column}\u201d",
+        "{table}: a box a sorokat a(z) \u201e{column}\u201d oszlop szerint rendezte",
+        "{table}: boksen sorterede rækkerne efter kolonnen \u00bb{column}\u00ab",
+        "{table}: die Box hat die Zeilen nach der Spalte \u201e{column}\u201c sortiert"),
     "control_compare_verdict": (
         "{table}: the column \u201c{column}\u201d agrees with the compared values written "
         "in one form (contradicting rows: {items})",
@@ -942,6 +1068,46 @@ TEXT = {
         "\u00bb{value}\u00ab i alle (kilden angiver: {items})",
         "{table}: jede Zeile hat in der Spalte \u201e{column}\u201c ihren eigenen Wert, nicht "
         "\u201e{value}\u201c in allen (laut Quelle: {items})"),
+    "control_clear_trimmed": (
+        "{table}: the {n} rows of items with nothing wrong were left out of the list",
+        "{table}: a probléma nélküli tételek {n} sora kimaradt a listából",
+        "{table}: de {n} rækker for elementer uden problem er udeladt fra listen",
+        "{table}: die {n} Zeilen von Elementen ohne Problem wurden aus der Liste "
+        "herausgenommen"),
+    "control_full_list": (
+        "{table}: lists only the items with a problem, not all {n} items of {source}",
+        "{table}: csak a problémás tételeket listázza, nem a(z) {source} mind a {n} tételét",
+        "{table}: viser kun elementer med et problem, ikke alle {n} elementer i {source}",
+        "{table}: listet nur die Elemente mit einem Problem, nicht alle {n} Elemente aus "
+        "{source}"),
+    # 54/7 (AL10): an item both left out and counted
+    "control_left_out_counted": (
+        "{table}: no item listed here is counted in \u201c{other}\u201d as well ({items})",
+        "{table}: az itt felsorolt tételek egyike sem szerepel elszámolva a(z) "
+        "\u201e{other}\u201d táblában is ({items})",
+        "{table}: intet element, der er anført her, medregnes også i \u00bb{other}\u00ab "
+        "({items})",
+        "{table}: kein hier aufgeführtes Element wird zugleich in \u201e{other}\u201c "
+        "berücksichtigt ({items})"),
+    # 54/4 (AL5): a field filled with a sentence; an item "missing" its document writes
+    "control_field_slipped": (
+        "{table}: the column \u201c{column}\u201d holds the value of its field, not a "
+        "sentence of the documents ({n} rows, e.g. \u201c{value}\u201d; emptied)",
+        "{table}: a(z) \u201e{column}\u201d oszlopban a mező értéke áll, nem a dokumentumok "
+        "egy mondata ({n} sor, pl. \u201e{value}\u201d; kiürítve)",
+        "{table}: kolonnen \u00bb{column}\u00ab indeholder feltets værdi, ikke en sætning fra "
+        "dokumenterne ({n} rækker, fx \u00bb{value}\u00ab; tømt)",
+        "{table}: die Spalte \u201e{column}\u201c enthält den Wert ihres Feldes, keinen Satz "
+        "der Dokumente ({n} Zeilen, z. B. \u201e{value}\u201c; geleert)"),
+    "control_absent_written": (
+        "{table}: an item is marked as having no counterpart only if no document writes its "
+        "identifier or name (written: {items})",
+        "{table}: egy tétel csak akkor nincs párosítva, ha egyik dokumentum sem írja az "
+        "azonosítóját vagy a nevét (szerepel: {items})",
+        "{table}: et element markeres kun som uden modstykke, hvis intet dokument skriver "
+        "dets identifikator eller navn (skrevet: {items})",
+        "{table}: ein Element gilt nur dann als ohne Gegenstück, wenn kein Dokument seine "
+        "Kennung oder seinen Namen schreibt (geschrieben: {items})"),
     "control_header_cells": (
         "{table}: the cells hold values, not a header or a heading ({items})",
         "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",
@@ -1766,6 +1932,9 @@ def _tables(result, lang="en"):
     for index, table in enumerate(result.get("tables") or [], 1):
         rows = [list(row) for row in table.get("rows") or []]
         columns = [str(label) for label in table.get("columns") or []]
+        table = _without_sort_helpers(table, columns, rows, result.get("request"))
+        columns = [str(label) for label in table.get("columns") or []]
+        rows = [list(row) for row in table.get("rows") or []]
         # 47/2 (AG7, UC39): the box's figure codes in the task language, also in a plan's
         # table taken from it (a "figure" column of nothing but those codes)
         if "figure" in columns:
@@ -1797,6 +1966,63 @@ def _tables(result, lang="en"):
 
 
 _ALIAS = re.compile(r"^[^\W\d_]\w*$")
+# 54/7 (AL10): a column the query added only to order the rows by ("Sortierung" 0,0,0,0,1,
+# 2,3 in a customer table); a rank (rank, Rang, Sorrend, rangsor) is a figure, never one
+_SORT_HELPER = re.compile(
+    r"^_?(?:sort|sorting|sort ?order|sort ?key|sort ?index|sort ?no|order ?key|ordering|"
+    r"sortierung|sortier ?schlussel|sortierschluessel|sortier ?reihenfolge|sortier ?index|"
+    r"sortierfeld|rendezes|rendezesi ?(?:kulcs|sorrend|szempont)|rendezo|"
+    r"sortering|sorterings ?(?:nogle|noegle|raekkefolge|rækkefølge)|sorteringsnøgle)$")
+
+
+def _folded_label(label):
+    flat = unicodedata.normalize("NFKD", str(label or ""))
+    flat = "".join(ch for ch in flat if not unicodedata.combining(ch)).casefold()
+    return " ".join(flat.replace("_", " ").split())
+
+
+def _sort_helper(label, key, values, request):
+    """Whether a result column only orders the rows: a sorting word as its header or
+    alias, whole numbers only, in the rows' order (up or down), and the request does not
+    name it."""
+    names = {_folded_label(label), _folded_label(key)}
+    if not any(_SORT_HELPER.match(name) for name in names if name):
+        return False
+    numbers = [value for value in values if value is not None and value != ""]
+    if not numbers or not all(isinstance(value, (int, float)) and not isinstance(value, bool)
+                              and float(value).is_integer() for value in numbers):
+        return False
+    if numbers != sorted(numbers) and numbers != sorted(numbers, reverse=True):
+        return False
+    asked = _folded_label(request)
+    return not any(name and re.search(r"\b%s\b" % re.escape(name), asked) for name in names)
+
+
+def _without_sort_helpers(table, columns, rows, request):
+    """The table without the columns a plan query added only to order its rows (see
+    _sort_helper); a method's table, and a table left with no column, stays whole."""
+    if (table.get("origin") or "plan") == "recipe" or not columns:
+        return table
+    keys = list(table.get("keys") or columns)
+    drop = [index for index, label in enumerate(columns)
+            if _sort_helper(label, keys[index] if index < len(keys) else label,
+                            [row[index] if index < len(row) else None for row in rows],
+                            request)]
+    if not drop or len(drop) == len(columns):
+        return table
+    keep = [index for index in range(len(columns)) if index not in drop]
+
+    def pick(values):
+        if values is None:
+            return None
+        values = list(values)
+        return [values[index] for index in keep if index < len(values)]
+    table = dict(table)
+    for field in ("columns", "keys", "formats", "sourced"):
+        if table.get(field) is not None:
+            table[field] = pick(table[field])
+    table["rows"] = [pick(row) for row in rows]
+    return table
 # 52/5 (AJ5): words of a query joined by slashes ("subject/name/value/unit")
 _SLASHED = re.compile(r"^[a-z][a-z0-9]*(?:[_/][a-z0-9]+)*/[a-z0-9]+(?:[_/][a-z0-9]+)*$")
 
@@ -2091,7 +2317,9 @@ def _base(result, lang):
     }
 
 
-def _translatables(report):
+def _translatables(report, values=()):
+    """The texts the editor translates; `values`: the result cells written as identifiers
+    (_technical_values), translated as the codes are."""
     items = _Items()
     lang = report["lang"]
     refs = {"tables": [], "codes": {}, "controls": [], "assumptions": [], "not_covered": [],
@@ -2105,7 +2333,8 @@ def _translatables(report):
             [None if (index < len(own) and own[index].get(lang)) or
              (_kept_header(sourced, index, label)) else items.add(label)
              for index, label in enumerate(table["columns"])]))
-    for value in _code_values(report["tables"]):
+    for value in _code_values(report["tables"]) + sorted(set(values or ()) - set(
+            _code_values(report["tables"]))):
         key = items.add(value.replace("_", " "))
         if key:
             refs["codes"][value] = key
@@ -2147,12 +2376,22 @@ def _source_headers(store):
     return {name: header for name, header in found.items() if name not in clash}
 
 
+def _engine_table(entry):
+    """Whether a "source" table of the store is the engine's own (the rules extracted from
+    the documents, the task's parameters): its names are the engine's, not a file's."""
+    origin = entry.get("source") or {}
+    return (origin.get("file"), origin.get("sheet")) in (("documents", "extracted rules"),
+                                                         ("task", "parameters"))
+
+
 def _source_values(store, limit=200000):
     """The text cells of the task's source tables, as the files write them (at most
-    `limit` cells read)."""
+    `limit` cells read). 54/7 (AL10): not the engine's own tables (_engine_table): the
+    extracted rules' snake_case names ("defect_repair_at_contractor_cost") are no file's
+    words."""
     found = set()
     for entry in (store.catalog() if store is not None else ()):
-        if entry.get("kind") != "source" or len(found) >= limit:
+        if entry.get("kind") != "source" or _engine_table(entry) or len(found) >= limit:
             continue
         try:
             rows = store.table(entry["name"])["rows"]
@@ -2163,25 +2402,41 @@ def _source_values(store, limit=200000):
     return found
 
 
-def _readable_values(report, store, texts=(), tables=None):
-    """AK15 (test 21): a text cell of a result table written as an identifier
-    ("minőségi_hiba", "szállítás_késés": a category the query made up) that neither a
-    source table nor a document writes is shown as words ("Minőségi hiba"); a value
-    the sources write stays as written. `tables`: the tables to see to, the report's
-    result tables by default. The number of cells so shown goes to
-    report["editor"]["labelled_values"]."""
+def _technical_values(report, store, texts=(), tables=None):
+    """AK15, 54/7 (AL10): the text cells of the result tables written as an identifier
+    ("minőségi_hiba", "email_request_not_written_order": a category or reason the query
+    made up) that neither a source table nor a document writes."""
     tables = report["tables"] if tables is None else tables
-    candidates = {cell for table in tables if table.get("origin") != "recipe"
+    candidates = {cell.strip() for table in tables if table.get("origin") != "recipe"
                   for row in table.get("rows") or () for cell in row
                   if isinstance(cell, str) and technical_label(cell.strip())}
     if not candidates:
-        return
+        return set()
     known = _source_values(store)
     documents = [str(text or "") for _, text in texts or ()]
-    shown = {value: pretty_label(value.strip()) for value in candidates
-             if value.strip() not in known and not any(value.strip() in d for d in documents)}
-    if not shown:
+    return {value for value in candidates
+            if value not in known and not any(value in d for d in documents)}
+
+
+def _readable_values(report, store, texts=(), tables=None):
+    """AK15 (test 21): a text cell of a result table written as an identifier
+    (_technical_values) is shown as words: the editor's translation into the report's
+    language when it gave one (54/7, AL10: a Hungarian table never shows
+    "acoustic_partition_suggestion_only"), else the identifier's words ("Minőségi hiba");
+    a value the sources write stays as written. `tables`: the tables to see to, the
+    report's result tables by default. The number of cells so shown goes to
+    report["editor"]["labelled_values"]."""
+    tables = report["tables"] if tables is None else tables
+    values = _technical_values(report, store, texts, tables)
+    if not values:
         return
+    codes = report.get("codes") or {}
+    shown = {}
+    for value in values:
+        said = codes.get(value)
+        shown[value] = said if isinstance(said, str) and said.strip() and \
+            said.strip() != value.replace("_", " ") and not technical_label(said.strip()) \
+            else pretty_label(value)
     count = 0
     for table in tables:
         if table.get("origin") == "recipe":
@@ -2190,8 +2445,8 @@ def _readable_values(report, store, texts=(), tables=None):
         for row in table.get("rows") or ():
             for index, cell in enumerate(row):
                 fmt = formats[index] if index < len(formats) else "auto"
-                if cell in shown and fmt in ("auto", "text"):
-                    row[index] = shown[cell]
+                if isinstance(cell, str) and cell.strip() in shown and fmt in ("auto", "text"):
+                    row[index] = shown[cell.strip()]
                     count += 1
     if count:
         report.setdefault("editor", {})["labelled_values"] = count
@@ -2684,6 +2939,36 @@ def _counts(found, report):
     return out
 
 
+def _rewrite(found, where, change):
+    kind, _, index = where.partition(":")
+    if kind in ("title", "summary"):
+        found[kind] = change(found[kind])
+    else:
+        section = found["sections"][int(index)]
+        field = "heading" if kind == "heading" else "text"
+        section[field] = change(section[field])
+
+
+def _fix_counts(found, report, counted, editor):
+    """54/10 (AL14): a wrong count that has one count the tables give ("fünf Ziffern ... Rot"
+    over four, the four listed) is written by the code, not asked for again (the model
+    leaves the number out: "mehrere"); returns the counts still wrong."""
+    if not counted:
+        return counted
+    fixed = 0
+    for where, wrong in counted.items():
+        def change(text, wrong=wrong):
+            nonlocal fixed
+            text, count = count_claims.repair(text, wrong)
+            fixed += count
+            return text
+        _rewrite(found, where, change)
+    if not fixed:
+        return counted
+    editor["counts_fixed"] = editor.get("counts_fixed", 0) + fixed
+    return _counts(found, report)
+
+
 def _remove_from(found, where, spans):
     kind, _, index = where.partition(":")
     if kind in ("title", "summary"):
@@ -2724,6 +3009,7 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
         editor["error"] = None
         translations.update(candidate["translations"])
         found = candidate
+        _fix_counts(found, report, _counts(found, report), editor)
         total, bad = _check(found, grounding)
         if report["number_check"]["first"] is None:
             report["number_check"]["first"] = {
@@ -2989,7 +3275,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     after the editor's rules."""
     lang = report_lang(lang or result.get("lang"))
     report = _base(result, lang)
-    items, refs = _translatables(report)
+    items, refs = _translatables(report, _technical_values(report, store, texts))
     found, translations = None, {}
     originals = [list(table["columns"]) for table in report["tables"]]
     if model is not None and result.get("status") != QUESTION:
@@ -3242,6 +3528,7 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             continue
         editor["error"] = None
         found = candidate
+        _fix_counts(found, counting, _counts(found, counting), editor)
         total, bad = _check(found, grounding)
         if report["number_check"]["first"] is None:
             report["number_check"]["first"] = {
@@ -3891,6 +4178,32 @@ def _screen_texts(report):
     report["not_computed_lines"] = _not_computed_lines(report)
 
 
+def phase_limited(report, result, phase):
+    """AK16 follow-up: a phase after the calculation (`phase` in PHASES) ran out of its own
+    time. What was finished stays: a done result is partial, naming the missing output in
+    the report's language (an earlier stop keeps its own reason; the phase is then a note
+    among the assumptions)."""
+    if phase not in PHASES:
+        raise ValueError("unknown phase %r" % (phase,))
+    lang = report["lang"]
+    if phase not in report.setdefault("phase_limits", []):
+        report["phase_limits"].append(phase)
+    note = phrase("stop_phase_" + phase, lang)
+    if report.get("status") == DONE:
+        report["status"] = PARTIAL
+        report["status_line"] = phrase("status_partial", lang)
+    if result.get("status") == DONE:
+        result["status"] = PARTIAL
+    if not report.get("stop_code") and not report.get("stopped"):
+        report["stop_code"] = PHASE_LIMIT
+        report["stopped"] = note
+        if not isinstance(result.get("error"), dict):
+            result["error"] = {"code": PHASE_LIMIT, "message": note}
+    elif report.get("stop_code") != PHASE_LIMIT:
+        report["assumptions"].append(note)
+    _screen_texts(report)
+
+
 # -- rendering -------------------------------------------------------------------------
 
 def _control_state(control, lang):
@@ -3923,6 +4236,9 @@ def _origin_note(table, lang, rows, report=None):
 
 def _stop_reason(report):
     code = report.get("stop_code")
+    if code == PHASE_LIMIT and report.get("phase_limits"):
+        return " ".join(phrase("stop_phase_" + name, report["lang"])
+                        for name in report["phase_limits"])
     if code == "data_missing" and report.get("tables"):
         return phrase("stop_data_missing_partial", report["lang"])
     return phrase("stop_" + code if code in STOP_CODES else "stop_other", report["lang"])
@@ -4771,19 +5087,43 @@ def _fit_slide(slide):
     return slide
 
 
+DECK_WIDE_COLUMNS = 8       # AL11: a table of short cells may show this many on a slide
+DECK_NARROW_CHARS = 14      # ... when no cell but the first column's is longer
+
+
+def _deck_columns(table, shown):
+    """The columns of a table's slide (AL11): every filled column (word_columns) up to
+    DECK_COLUMNS. A wider table first leaves out the columns that hold one and the same
+    value in every row (an all-zero count, a currency), from the middle; a table whose
+    cells are short (a count per reason) then shows up to DECK_WIDE_COLUMNS, so no column
+    that carries a row's value goes; only then the middle columns go (the first and the
+    last stay: a query lists its keys first and its result last). `shown`: the displayed
+    rows (every column)."""
+    columns = list(word_columns(table)[0])
+    if len(columns) <= DECK_COLUMNS:
+        return columns
+    for index in constant_columns(table, columns[1:-1]):
+        if len(columns) <= DECK_COLUMNS:
+            break
+        columns.remove(index)
+    if len(columns) <= DECK_COLUMNS:
+        return columns
+    if len(columns) <= DECK_WIDE_COLUMNS and all(
+            len(str(row[c])) <= DECK_NARROW_CHARS for row in shown for c in columns[1:]):
+        return columns
+    head = (DECK_COLUMNS + 1) // 2
+    return columns[:head] + columns[len(columns) - (DECK_COLUMNS - head):]
+
+
 def _deck_table(table, report, place, sheet, whole=False):
-    """(table, note) of a table's slide: at most DECK_COLUMNS columns (the first and the
-    last ones stay) and the rows the DOCX shows (`place`): every row of a FULL table, the
+    """(table, note) of a table's slide: the columns of _deck_columns and the rows the DOCX
+    shows (`place`): every row of a FULL table, the
     EXTRACT_ROWS rows of an EXTRACT (the extract order of the method, else the first
     rows); the values as the DOCX shows them; the note says what is left out. `whole`
     (a table the deck outline names): every row up to DECK_OUTLINE_ROWS. pptx_master
     puts the rows on as many slides as they need."""
     lang = report["lang"]
     formats = column_formats(table, report["codes"])
-    columns = word_columns(table)[0]
-    if len(columns) > DECK_COLUMNS:
-        head = (DECK_COLUMNS + 1) // 2
-        columns = columns[:head] + columns[len(columns) - (DECK_COLUMNS - head):]
     rows = table["rows"]
     spec = None
     indexes = list(range(len(rows)))
@@ -4791,6 +5131,10 @@ def _deck_table(table, report, place, sheet, whole=False):
         indexes = indexes[:DECK_OUTLINE_ROWS]
     elif not whole and place == EXTRACT:
         indexes, spec = extract_rows(table)
+    columns = _deck_columns(table, [[display(rows[index][c] if c < len(rows[index]) else None,
+                                             formats[c], lang, report["codes"])
+                                     for c in range(len(table["columns"]))]
+                                    for index in indexes])
     shown = [[display(rows[index][c] if c < len(rows[index]) else None, formats[c], lang,
                       report["codes"]) for c in columns] for index in indexes]
     notes = []
@@ -4889,10 +5233,12 @@ def _outline_slides(report):
     for item in deck.get("slides") or []:
         title = str(item.get("title") or "")
         if item.get("cover"):
-            body = [deck["company"]] if deck.get("company") else []
+            # AL11: the cover shows the title and a subtitle, never the status (its notes do)
+            body = [line for line in (deck.get("subtitle"), deck.get("company")) if line]
+            cover = {"cover": True, "title": title or report["title"], "body": body}
             if report["status"] != DONE:
-                body.append(report["status_line"])
-            slides.append({"cover": True, "title": title or report["title"], "body": body})
+                cover["notes"] = report["status_line"]
+            slides.append(cover)
             continue
         kind = item.get("kind")
         extra = {"kind": kind} if kind else {}
@@ -4927,9 +5273,26 @@ def _outline_slides(report):
             slides.append(dict(extra, title=title, bullets=lines))
     if deck.get("source") == "design" and slides:
         sources = _sources_slide(report)
-        if sources:
+        if sources and deck.get("count"):
+            # AL11: a deck of the asked number of slides: the sources are the presenter's
+            _add_notes(slides[-1], [sources["title"] + ":"] + list(sources["bullets"]))
+        elif sources:
             slides.append(sources)
+    if deck.get("count"):
+        for slide in slides:
+            slide["fixed"] = True
     return slides
+
+
+def deck_limit(report):
+    """AL11: the slides the request asks for (deck_outline.asked_count), the cover included,
+    or None: the deck the writer caps to (pptx_master.cap). A deck the request or an
+    outline file lists has the outline's slides; no count then."""
+    deck = report.get("deck")
+    deck = deck if isinstance(deck, dict) else {}
+    if deck and deck.get("source") != "design":
+        return None
+    return deck.get("count") or report.get("deck_count") or None
 
 
 DECK_CHARTS = 1             # AH2: charts the report's own deck adds (on a master with a chart layout)
@@ -5179,8 +5542,7 @@ def deck_slides(report):
     place = placements(report)
     sheets = sheet_names(report)
     slides = [{"cover": True, "title": report["title"],
-               "body": ([report["notice"]] if report.get("notice") else [])
-               + ([report["status_line"]] if report["status"] != DONE else [])}]
+               "body": [report["notice"]] if report.get("notice") else []}]
     if report["summary"]:
         summary = _deck_lines(report["summary"])
         slides.append({"title": phrase("summary", lang), "spread": True,
@@ -5235,8 +5597,18 @@ def deck_slides(report):
     # the assumptions and open questions are the presenter's, on the summary (else the
     # first slide after the cover); so are a letter's address, salutation and closing
     _add_notes(slides[1 if len(slides) > 1 else 0], furniture + _bullet_notes(report))
+    if report["status"] != DONE:
+        _add_notes(slides[0], [report["status_line"]])
     sources = _sources_slide(report)
-    if sources:
+    count = deck_limit(report)
+    if count:
+        # AL11: the asked number of slides, the cover included; the sources are the notes
+        slides = [slide for slide in slides if not slide.get("needs")][:count]
+        for slide in slides:
+            slide["fixed"] = True
+        if sources:
+            _add_notes(slides[-1], [sources["title"] + ":"] + list(sources["bullets"]))
+    elif sources:
         slides.append(sources)
     return slides
 
@@ -5249,13 +5621,15 @@ def render_pptx(report, master=None, now=None, offset=None, logo=None):
     (minutes) when given."""
     slides = deck_slides(report)
     slides[0]["body"] = slides[0]["body"] + [time.strftime("%Y-%m-%d", local_time(now, offset))]
+    limit = deck_limit(report)
     if master is not None:
         try:
-            return pptx_master.build(master, slides, report["title"], lang=report["lang"])
+            return pptx_master.build(master, slides, report["title"], lang=report["lang"],
+                                     max_slides=limit)
         except pptx_master.FillError as e:
             sys.stderr.write("[adapter] slide master not used: %s\n" % e)
     # the built-in look has no chart layout: the slides that need one stay out
     slides = [slide for slide in slides if not slide.get("needs")]
     return docgen.render_pptx("", report["title"], slides=pptx_master.cap(
-        pptx_master.split_slides(slides), lang=report["lang"])[0], logo=logo,
+        pptx_master.split_slides(slides), max_slides=limit, lang=report["lang"])[0], logo=logo,
         lang=report["lang"])

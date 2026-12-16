@@ -42,7 +42,7 @@ class TableError(ValueError):
 
 DEFAULT_SQL_TIMEOUT = 5.0
 DEFAULT_MAX_RESULT_ROWS = 10000
-DEFAULT_MAX_TOTAL_ROWS = 200000
+DEFAULT_MAX_TOTAL_ROWS = 300000    # a full work pack (200000) leaves room for result tables
 DEFAULT_MAX_COLUMNS = 200
 MAX_SQL_LENGTH = 20000
 MAX_VALUE_LENGTH = 10 * 1024 * 1024
@@ -108,6 +108,18 @@ _NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$")
 _GROUPED = re.compile(r"^[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d+)?$")
 _EN_GROUPED = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+\.\d+$")
 _DECIMAL_COMMA = re.compile(r"^[+-]?\d+,\d+$")
+# 54/5 (AL6): grouping that can only be thousands: "1.234.567", "1.234,5", "1,234,567"
+_DOT_GROUPED = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3})+,\d+$")
+_DOT_GROUPS = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3}){2,}$")
+_EN_GROUPS = re.compile(r"^[+-]?\d{1,3}(?:,\d{3}){2,}$")
+# "30.000", "1,500": one group of three after one separator, thousands or a decimal;
+# the column decides (_grouping)
+_ONE_GROUP = re.compile(r"^[+-]?[1-9]\d{0,2}([.,])\d{3}$")
+# a header naming a currency or a price: a sum of money writes no thousandths
+_MONEY_HEADER = re.compile(
+    r"(?<![^\W\d_])(?:ft|huf|forint|eur|euro|usd|dkk|kr|gbp|chf|sek|nok|pln|czk|ar|arak|"
+    r"dij|dija|dijak|osszeg|egysegar|price|prices|fee|fees|cost|amount|preis|betrag|"
+    r"gebuhr|kosten|pris|belob|gebyr)(?![^\W\d_])|[\u20ac$\u00a3]")
 
 
 def clean_name(text, fallback="col"):
@@ -125,6 +137,28 @@ def clean_name(text, fallback="col"):
     if name in _KEYWORDS:
         name += "_"
     return name
+
+
+def _sheet_letter(position):
+    letters = ""
+    while position > 0:
+        position, rest = divmod(position - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+
+def _original_note(column):
+    """The schema's note of a column's header. 54/12 (AL16): a source column with no header
+    says so, with its place in the file, so that no name of the model's own stands for it."""
+    original = str(column["original"] or "")
+    if original == column["name"]:
+        return ""
+    if not original.strip():
+        found = re.fullmatch(r"col_(\d+)", column["name"])
+        if found:
+            return " (no header in the file, column %s)" % _sheet_letter(int(found.group(1)))
+        return ""
+    return " (%s)" % original
 
 
 def _table_name(hint, fallback):
@@ -177,8 +211,10 @@ def _parse_number(text):
         plain = s
     elif _GROUPED.match(s):
         plain = re.sub(r"[ \u00a0\u202f]", "", s).replace(",", ".")
-    elif _EN_GROUPED.match(s):
+    elif _EN_GROUPED.match(s) or _EN_GROUPS.match(s):
         plain = s.replace(",", "")
+    elif _DOT_GROUPED.match(s) or _DOT_GROUPS.match(s):
+        plain = s.replace(".", "").replace(",", ".")
     elif _DECIMAL_COMMA.match(s) and not re.match(r"^[+-]?\d{1,3},\d{3}$", s):
         plain = s.replace(",", ".")
     else:
@@ -339,16 +375,64 @@ def _classify(value):
     return "text", text
 
 
-def _type_column(cells):
+def _grouping(texts, header):
+    """{separator: "thousands" | "decimal" | None} for the column's text figures written
+    with one group of three after one separator ("30.000", "1,500"): thousands when the
+    column's other figures group so (a space grouping, a decimal comma, "1.234.567"; for
+    a comma "2.5", "1,234,567"), or when nothing contradicts and the header names a
+    currency or a price (a sum of money writes no thousandths). Otherwise as before: a
+    dot is a decimal, a comma no number (None: the column stays text)."""
+    found = {}
+    for sep in (".", ","):
+        if not any((m := _ONE_GROUP.match(t)) and m.group(1) == sep for t in texts):
+            continue
+        rest = [t for t in texts if not _ONE_GROUP.match(t)]
+        dot_decimal = any(re.match(r"^[+-]?\d*\.\d+$", t) for t in rest)
+        comma_decimal = any(_DECIMAL_COMMA.match(t) for t in rest)
+        hungarian = comma_decimal or any(_GROUPED.match(t) or _DOT_GROUPED.match(t) or
+                                         _DOT_GROUPS.match(t) for t in rest)
+        english = dot_decimal or any(_EN_GROUPED.match(t) or _EN_GROUPS.match(t)
+                                     for t in rest)
+        thousands, decimal = (hungarian, english) if sep == "." else (english, hungarian)
+        if thousands and not decimal:
+            found[sep] = "thousands"
+        elif not thousands and not decimal and header and \
+                _MONEY_HEADER.search(fold(header) or ""):
+            found[sep] = "thousands"
+        else:
+            # as before: "30.000" a decimal, "1,234" no number (the column stays text)
+            found[sep] = "decimal" if sep == "." else None
+    return found
+
+
+def _figure(text, grouping):
+    """A text cell's number, the column's grouping applied (_grouping)."""
+    found = _ONE_GROUP.match(text.strip())
+    if not found:
+        return _parse_number(text)
+    sep = found.group(1)
+    way = grouping.get(sep)
+    if way == "thousands":
+        return _int(int(text.strip().replace(sep, "")))
+    if way == "decimal":
+        return float(text.strip().replace(",", "."))
+    return None
+
+
+def _type_column(cells, header=None):
     """Types one column: (type, values). A column whose every non-empty cell
     reads as a number (or a date) gets those; otherwise numbers stay numbers
-    and text stays the original text (type `mixed` or `text`)."""
+    and text stays the original text (type `mixed` or `text`). 54/5 (AL6): a
+    figure with one group of three ("30.000") is read as the column writes its
+    figures (_grouping): "Kontrollvizsgálat 30.000" was 30 beside "1 500"."""
     classified = [_classify(cell) for cell in cells]
     kinds = {kind for kind, _ in classified if kind}
     if not kinds:
         return "empty", [None] * len(cells)
     if kinds <= {"number", "text"}:
-        numbers = [value if kind != "text" else _parse_number(value)
+        texts = [value for kind, value in classified if kind == "text"]
+        grouping = _grouping(texts, header)
+        numbers = [value if kind != "text" else _figure(value, grouping)
                    for kind, value in classified]
         if all(number is not None or kind is None
                for number, (kind, _) in zip(numbers, classified)):
@@ -582,6 +666,62 @@ def same_value(a, b):
     return 1 if norm_value(a) == norm_value(b) else 0
 
 
+# 54/4 (AL5): a list of items written two ways ("név; e-mail cím" and "név, e-mail cím")
+# compared as text was "different" for every processor; the items are compared instead.
+_LIST_WORDS = re.compile(r"\s+(?:és|valamint|illetve|and|und|sowie|og)\s+", re.IGNORECASE)
+
+
+def list_items(value):
+    """[(folded item, item as written)] of a list written with commas, semicolons, line
+    breaks or a last "és"/"and"; a comma inside a parenthesis splits nothing."""
+    if value is None:
+        return []
+    text, depth, parts, current = str(value), 0, [], []
+    for ch in text:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]" and depth:
+            depth -= 1
+        if ch in ",;\n\u2022" and not depth:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    parts.append("".join(current))
+    out = []
+    for part in parts:
+        pieces, start = [], 0
+        for word in _LIST_WORDS.finditer(part):
+            before = part[:word.start()]
+            if before.count("(") + before.count("[") == before.count(")") + before.count("]"):
+                pieces.append(part[start:word.start()])
+                start = word.end()
+        pieces.append(part[start:])
+        for item in pieces:
+            item = item.strip(" .\t-\u2013")
+            if item:
+                out.append((fold(item), item))
+    return out
+
+
+def list_missing(a, b):
+    """The items of list a that list b lacks, as a writes them, joined by "; "; NULL when
+    b holds every one (or a is NULL)."""
+    if a is None:
+        return None
+    have = {folded for folded, _ in list_items(b)}
+    missing = [item for folded, item in list_items(a) if folded not in have]
+    return "; ".join(dict.fromkeys(missing)) or None
+
+
+def same_list(a, b):
+    """1 when two lists hold the same items (list_items: order, separators, case and
+    accents aside), else 0; NULL when either is NULL."""
+    if a is None or b is None:
+        return None
+    return 1 if {f for f, _ in list_items(a)} == {f for f, _ in list_items(b)} else 0
+
+
 # 53/1 (AK3): the analyst reads "±0,05 mm" with CAST(REPLACE(x, ' mm', '') AS REAL),
 # which SQLite reads as 0 (its decimal comma), and every point is out of tolerance. A
 # query's CAST to a number runs as checked_cast(): the same value as SQLite's, but a text
@@ -617,8 +757,61 @@ def _closing(sql, start):
     return None
 
 
+_STRIP_OPEN = re.compile(r"^(?:replace|trim|ltrim|rtrim|upper|lower)\s*\(", re.IGNORECASE)
+
+
+def _first_argument(args):
+    """The first top-level argument of a function's argument list."""
+    depth, i = 0, 0
+    while i < len(args):
+        ch = args[i]
+        if ch in "'\"`":
+            end = args.find(ch, i + 1)
+            while end != -1 and args[end + 1:end + 2] == ch:
+                end = args.find(ch, end + 2)
+            if end == -1:
+                return None
+            i = end + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            return args[:i]
+        i += 1
+    return args
+
+
+def _unwrapped(expression):
+    text = expression.strip()
+    while text.startswith("(") and _closing(text, 1) == len(text) - 1:
+        text = text[1:-1].strip()
+    return text
+
+
+def _stripped_source(expression):
+    """54/5 (AL6): the value a chain of replace()/trim() strips before a CAST
+    (CAST(replace(replace("Fee", ',', ''), '.', '') AS REAL) read "HUF 8,000.00" as
+    800000, a figure the CAST alone cannot tell wrong); None without such a chain."""
+    source, stripped = _unwrapped(expression), False
+    while True:
+        opening = _STRIP_OPEN.match(source)
+        if not opening:
+            break
+        end = _closing(source, opening.end())
+        if end is None or source[end + 1:].strip():
+            break
+        first = _first_argument(source[opening.end():end])
+        if first is None or not first.strip():
+            break
+        source, stripped = _unwrapped(first), True
+    return source if stripped else None
+
+
 def checked_casts(sql):
-    """The query with its CAST(x AS <number type>) run as checked_cast(x, '<type>')."""
+    """The query with its CAST(x AS <number type>) run as checked_cast(x, '<type>'), and
+    as checked_cast(x, '<type>', source) when x strips a value with replace()."""
     out, i = [], 0
     while True:
         match = _CAST_OPEN.search(sql, i)
@@ -641,28 +834,38 @@ def checked_casts(sql):
             i = match.end()
             continue
         expression = checked_casts(inner[:kind.start()])
+        source = _stripped_source(expression)
         out.append(sql[i:match.start()])
-        out.append("checked_cast((%s), '%s')" % (expression, kind.group(1).lower()))
+        if source:
+            out.append("checked_cast((%s), '%s', (%s))" % (expression, kind.group(1).lower(),
+                                                          source))
+        else:
+            out.append("checked_cast((%s), '%s')" % (expression, kind.group(1).lower()))
         i = end + 1
 
 
-def checked_cast(value, kind):
+def checked_cast(value, kind, source=None):
     """SQLite's CAST(value AS kind); a text whose figure norm_value reads otherwise is
-    remembered for the running query (unread_numbers)."""
+    remembered for the running query (unread_numbers). `source` is the text a replace()
+    chain stripped into `value`: it is read the same way."""
     kind = str(kind or "").lower()
     if kind not in _NUMERIC_TYPES:
         return None
     result = _aux().execute("SELECT CAST(? AS %s)" % kind, (value,)).fetchone()[0]
     found = getattr(_UNREAD_NUMBERS, "found", None)
-    if found is None or not isinstance(value, str) or len(found) >= MAX_UNREAD:
+    if found is None or len(found) >= MAX_UNREAD:
         return result
     import value_compare  # noqa: PLC0415 -- it reads tablestore's helpers in turn
-    read = value_compare.normalized(value)
-    if not read or read[0] != "number":
-        return result
-    figure = float(int(read[1])) if kind in ("integer", "int") else read[1]
-    if result is None or abs(float(result) - figure) > 1e-9 * max(1.0, abs(figure)):
-        found.add(value.strip())
+    for text in (value, source):
+        if not isinstance(text, str):
+            continue
+        read = value_compare.normalized(text)
+        if not read or read[0] != "number":
+            continue
+        figure = float(int(read[1])) if kind in ("integer", "int") else read[1]
+        if result is None or abs(float(result) - figure) > 1e-9 * max(1.0, abs(figure)):
+            found.setdefault(text.strip(), (result, figure))
+            break
     return result
 
 
@@ -680,7 +883,9 @@ FUNCTIONS = {
     "in_period": [(2, in_period)],
     "norm_value": [(1, norm_value)],
     "same_value": [(2, same_value)],
-    "checked_cast": [(2, checked_cast)],
+    "same_list": [(2, same_list)],
+    "list_missing": [(2, list_missing)],
+    "checked_cast": [(2, checked_cast), (3, checked_cast)],
 }
 
 FUNCTION_HELP = (
@@ -694,6 +899,10 @@ FUNCTION_HELP = (
     "same_value(a, b) is 1 when two values are the same once written in one form (time "
     "ranges '8–12' = '8:00-12:00' = '08.00–12.00 óra', '-' = 'closed', dates, numbers), "
     "norm_value(x) gives that form: compare values of two sources with them, never as text. "
+    "same_list(a, b) is 1 when two lists ('név; e-mail cím' and 'Név, e-mail cím és "
+    "telefonszám') hold the same items, whatever their separators, order and case; "
+    "list_missing(a, b) gives the items of list a that list b lacks ('telefonszám'), NULL "
+    "when none: compare lists with them, never as text. "
     "A figure written as text with a decimal comma, a sign, a currency or a unit ('±0,05 mm', "
     "'+0,04 mm', '18.000 Ft', 'USD 19') is read as a number with norm_value(x); never CAST it "
     "or strip it with replace(). "
@@ -818,7 +1027,7 @@ class TableStore:
             for index, original in enumerate(header):
                 column = _unique(clean_name(original, "col_%d" % (index + 1)), taken)
                 taken.add(column)
-                kind, values = _type_column([row[index] for _, row in kept])
+                kind, values = _type_column([row[index] for _, row in kept], original)
                 if original in as_text and kind != "empty":
                     kind = "text"
                     values = [_classify(row[index])[1] if row[index] is None or
@@ -856,7 +1065,8 @@ class TableStore:
         # registered yet, so a long name would otherwise come back unchanged.
         base = table[:MAX_NAME_LENGTH - len(SUMMARY_SUFFIX)].rstrip("_") + SUMMARY_SUFFIX
         name = _unique(_table_name(base, "totals"), set(self._tables) | {table})
-        typed = [_type_column([row[index] for _, row, _, _ in moved])
+        typed = [_type_column([row[index] for _, row, _, _ in moved],
+                              columns[index].get("original"))
                  for index in range(len(columns))]
         data = [[number, kind] + [typed[index][1][i] for index in range(len(columns))]
                 for i, (number, _, kind, _) in enumerate(moved)]
@@ -990,7 +1200,7 @@ class TableStore:
         self._con.set_authorizer(self._authorize)
         self._con.set_progress_handler(self._progress, 1000)
         _UNREAD.found = set()
-        _UNREAD_NUMBERS.found = set()
+        _UNREAD_NUMBERS.found = {}
         try:
             cursor = self._con.execute(sql)
             columns = [column[0] for column in cursor.description or ()]
@@ -1064,6 +1274,8 @@ class TableStore:
             found["unread_dates"] = entry["unread_dates"] = sorted(unread)
         if numbers:
             found["unread_numbers"] = entry["unread_numbers"] = sorted(numbers)
+            # what the CAST gave beside the figure the value writes, for the question back
+            found["unread_number_reads"] = {text: list(read) for text, read in numbers.items()}
         return found
 
     def drop(self, name):
@@ -1296,9 +1508,7 @@ class TableStore:
                     continue
                 columns = ([ROW_COLUMN + " number (source row)"] if entry["kind"] == "source"
                            else []) + [
-                    "%s %s%s" % (column["name"], column["type"],
-                                 "" if column["original"] == column["name"]
-                                 else " (%s)" % column["original"])
+                    "%s %s%s" % (column["name"], column["type"], _original_note(column))
                     for column in entry["columns"]]
                 origin = entry.get("source") or {}
                 label = ", ".join(str(origin[key]) for key in ("file", "sheet") if origin.get(key))
@@ -1340,6 +1550,20 @@ class TableStore:
         """Every query in order: seq, sql, name, seconds, rows, sources, error."""
         with self._lock:
             return [dict(entry, sources=list(entry["sources"])) for entry in self._trace]
+
+    def clone(self):
+        """A store of its own holding these tables as they are now (SQLite's
+        backup: no row is typed or inserted again), without the query trace; what
+        is queried or added in one never shows in the other."""
+        with self._lock:
+            other = TableStore(self.sql_timeout, self.max_result_rows, self.max_total_rows,
+                               self.max_columns)
+            self._con.set_authorizer(None)
+            self._con.backup(other._con)
+            other._tables = copy.deepcopy(self._tables)
+            other._order = list(self._order)
+            other._total_rows = self._total_rows
+            return other
 
     def close(self):
         with self._lock:

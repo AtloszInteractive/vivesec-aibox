@@ -16,10 +16,27 @@ that something is off; these checks see it without a model:
                                 an output column whose every row holds one value taken from
                                 a source table, though that table gives the rows' own keys
                                 different values there (the unit price of each item code)
+    clear_rows(outputs)         [(title, column, row indexes, rows)]: (54/10, AL13) an output
+                                whose title says it lists only the missing or faulty items
+                                ("Fehlende Belege") but holds rows of items with nothing wrong
+                                (a cell says "OK", none says a finding): the engine takes
+                                them out (office_agent._trim_clear_rows)
+    full_lists(outputs, sources)  [(title, rows, source)]: (54/10, AL13) such an output that
+                                names every item of a source table: the status of all 38
+                                positions under the title "Fehlende Belege"
+    empty_lists(request, outputs)
+                                [title]: AL7 (the .69 test: patient leaflets "done" with no
+                                item and "all fine"): the request asks for a list or a
+                                table, and no output holds a row of data (every table is
+                                empty, or its rows only say that nothing was found, or a
+                                total of 0); a list of exceptions may be empty, but a
+                                result made of nothing is not done until someone looks
 
 `outputs`: [{"name", "columns", "rows"}]; `sources`: [(name, headers, rows)] of the source
 tables (item_checks._source_tables). A list of the exceptions only ("missing agreements")
 that does not hold every item of its source is no finding: its rows are alike by design.
+54/4 (AL5): the rows of the items the other source lacks ("nincs szerződés") are set aside
+before a column is judged alike (absent()).
 
 Stdlib only.
 """
@@ -44,6 +61,43 @@ _FINDING = re.compile(
     r"\bungultig|\bnicht\b|"
     r"\bingen\b|\bmangler|\bikke\b|\buden\b|\bafvig|\bforaeldet|\bforældet|\budlobet|"
     r"\budløbet|\bugyldig")
+# A cell that says "nothing wrong" (folded), in four languages.
+_CLEAR = {"ok", "okay", "in ordnung", "i.o", "i. o", "passt", "korrekt", "richtig", "vollstandig",
+          "rendben", "megfelel", "megfelelo", "helyes", "pass", "passed", "fine", "correct",
+          "in order", "complete", "i orden"}
+# A problem word anywhere in a cell: "Betragsabweichung", "hibás", "mismatch".
+_PROBLEM = re.compile(r"abweich|fehl|falsch|unrichtig|hiany|hibas|elter|differ|mismatch|missing|"
+                      r"wrong|incorrect|error|mangl|afvig|fejl")
+# An output whose title says it lists only the missing or the faulty items, and not one that
+# says it covers all of them (a status, an overview, a matrix of the deviations).
+_LISTS_EXCEPTIONS = re.compile(
+    r"(?<![a-z])(?:missing|faulty|incorrect|erroneous|wrong|manglende|fejlbehaft)"
+    r"|fehlend|fehlerhaft|falsch|unrichtig|hianyz|hibas")
+_COVERS_ALL = re.compile(
+    r"status|allapot|prufung|prufen|check|review|ellenor|overview|summary|ubersicht|uberblick|"
+    r"matrix|(?<![a-z])(?:all|every|each|alle|jede\w*|minden\w*|osszes\w*)(?![a-z])")
+
+
+def _promises_exceptions(title):
+    title = _fold(title)
+    return bool(_LISTS_EXCEPTIONS.search(title)) and not _COVERS_ALL.search(title)
+
+# A request for a list or a table of items (folded, four languages).
+_LIST_REQUEST = re.compile(
+    r"\blist|\bsorold|\bsorolja|\bsorolj|\bmely(?:ek|ik|eket|ikre)?\b|\bgyujtsd|\bgyujtse|"
+    r"\bkeresd meg|\bkeresse meg|\bvalogasd|\btablazat|\btablat\b|\bjegyzek|\bnyilvantartas|"
+    r"\bwhich\b|\bwhat are\b|\btable\b|\bfind all\b|\bidentify\b|\bregister\b|"
+    r"\bliste|\bwelche|\bauflist|\btabelle|\bverzeichnis|"
+    r"\bhvilke|\boversigt|\bopstil|\bfortegnelse")
+# A row that only says nothing was found, or a total row.
+_NOTHING = re.compile(
+    r"^(?:-|\u2013|\u2014|0|0[.,]0+|"
+    r"mind(?:en)? rendben|minden megfelel\w*|nincs(?: \w+)?|nem talalhato|nem talalt\w*|"
+    r"(?:osszesen|osszes|vegosszeg)|"
+    r"all (?:ok|fine|in order|good)|none|nothing(?: found)?|no \w+(?: found)?|n/?a|"
+    r"total|sum|"
+    r"alles in ordnung|keine?(?: \w+)?|nichts(?: gefunden)?|gesamt|summe|"
+    r"alt i orden|ingen(?: \w+)?|intet(?: fundet)?|i alt)[.!]?$")
 
 
 def _fold(value):
@@ -87,6 +141,31 @@ def _finding(value, header):
     return bool(_FINDING.search(_fold(value)))
 
 
+# 54/4 (AL5): the verdict of an item the other source lacks ("nincs szerződés", "no
+# agreement"), as opposed to one compared and found to differ
+_ABSENT = re.compile(
+    r"\bnincs\b|\bhianyz|\bnem talal|\bnem szerepel|\bnelkul\b|\bmissing\b|\babsent\b|"
+    r"\bnot found\b|\bno (?:signed |matching |executed |valid )?(?:agreement|contract|dpa|"
+    r"record|match)|\bwithout\b|\bkein|\bfehlt|\bfehlend|\bohne\b|\bingen\b|\bmangler|"
+    r"\buden\b")
+# a yes/no header asking whether the item has its counterpart ("Van-e aláírt szerződés?")
+_EXISTS = re.compile(r"\bvan(?:-| )?e\b|\bmegvan|\balairt|\bletezik|\bexist|\bsigned\b|"
+                     r"\bhas an?\b|\bpresent\b|\bavailable\b|\bvorhanden|\bliegt .*vor|"
+                     r"\bunterzeichnet|\bfindes|\bunderskrevet")
+
+
+def absent(value, header=""):
+    """Whether a verdict cell says the item has no counterpart in the other source."""
+    if not isinstance(value, str):
+        return False
+    said = value_compare._said(value)
+    if said == "no":
+        return bool(_EXISTS.search(_fold(header)))
+    if said in ("yes", "matches", "differs"):
+        return False
+    return bool(_ABSENT.search(_fold(value)))
+
+
 def _covered(rows, sources):
     """(source name, item count) of the source table whose every item the rows name
     (COVER_SHARE of its rows by a key column), with as many rows as it has; None."""
@@ -111,8 +190,39 @@ def _covered(rows, sources):
     return None
 
 
+def _data_row(row, keys):
+    """Whether a row of an output holds data: a cell that is not empty, not 0 and does
+    not only say that nothing was found (or name a total row)."""
+    for index, value in enumerate(row):
+        if value is None or (index < len(keys) and keys[index] == "_row"):
+            continue
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if value:
+                return True
+            continue
+        text = _fold(value).strip()
+        if text and not _NOTHING.match(text):
+            return True
+    return False
+
+
+def empty_lists(request, outputs):
+    """See the module docstring; the title named is the last output's (the result's
+    main table)."""
+    outputs = list(outputs or ())
+    if not outputs or not _LIST_REQUEST.search(_fold(request)):
+        return []
+    for output in outputs:
+        keys = list(output.get("keys") or [])
+        if any(_data_row(row, keys) for row in output.get("rows") or []):
+            return []
+    return [outputs[-1]["name"]]
+
+
 def verdicts(outputs, sources):
-    """See the module docstring."""
+    """See the module docstring. 54/4 (AL5): the rows of the items the other source lacks
+    ("nincs szerződés") are set aside first: every item that was compared found to differ
+    ("Nem" under "Adószám egyezik-e?" in each of its 6 rows) is the same sign."""
     out = []
     for output in outputs or ():
         headers = list(output.get("columns") or output.get("keys") or [])
@@ -120,16 +230,68 @@ def verdicts(outputs, sources):
         if len(rows) < MIN_ROWS or not headers:
             continue
         for index in range(len(headers) - 1, -1, -1):
-            values = {_fold(row[index]) if index < len(row) else "" for row in rows}
+            cells = [row[index] if index < len(row) else None for row in rows]
+            compared = [cell for cell in cells if not absent(cell, headers[index])]
+            if len(compared) < MIN_ROWS:
+                compared = cells
+            values = {_fold(cell) for cell in compared}
             if len(values) != 1 or not next(iter(values)):
                 continue
-            value = rows[0][index]
+            value = compared[0]
             if not isinstance(value, str) or not _finding(value, headers[index]):
                 continue
             covered = _covered(rows, sources)
             if covered:
-                out.append((output["name"], headers[index], value, len(rows), covered[0]))
+                out.append((output["name"], headers[index], value, len(compared),
+                            covered[0]))
                 break
+    return out
+
+
+def _clear(value):
+    return isinstance(value, str) and _fold(value).strip(" .!") in _CLEAR
+
+
+def clear_rows(outputs):
+    """(title, column, indexes of the rows, rows) of the outputs that list only the
+    exceptions (their title says so) but hold rows of an item with nothing wrong: a cell that
+    says "OK" and no cell that says a finding."""
+    out = []
+    for output in outputs or ():
+        title = str(output.get("name") or "")
+        if not _promises_exceptions(title):
+            continue
+        headers = list(output.get("columns") or output.get("keys") or [])
+        rows = [list(row) for row in output.get("rows") or []]
+        found = {}
+        for number, row in enumerate(rows):
+            if any(isinstance(cell, str) and (_finding(cell, "") or _PROBLEM.search(_fold(cell)))
+                   for cell in row):
+                continue
+            index = next((i for i, cell in enumerate(row) if _clear(cell)), None)
+            if index is not None:
+                found.setdefault(index, []).append(number)
+        if found:
+            index = max(found, key=lambda column: len(found[column]))
+            out.append((title, headers[index] if index < len(headers) else "",
+                        sorted(number for numbers in found.values() for number in numbers),
+                        len(rows)))
+    return out
+
+
+def full_lists(outputs, sources):
+    """(title, rows, source) of the outputs that list only the exceptions (their title says
+    so) but name every item of a source table: a list of the missing receipts with a row
+    for each of the 38 (54/10, AL13: the status of every position under that title)."""
+    out = []
+    for output in outputs or ():
+        title = str(output.get("name") or "")
+        rows = [list(row) for row in output.get("rows") or []]
+        if len(rows) < MIN_ROWS or not _promises_exceptions(title):
+            continue
+        covered = _covered(rows, sources)
+        if covered:
+            out.append((title, len(rows), covered[0]))
     return out
 
 

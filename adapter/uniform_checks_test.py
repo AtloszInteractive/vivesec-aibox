@@ -42,6 +42,17 @@ class VerdictsTest(unittest.TestCase):
         self.assertEqual(uniform_checks.verdicts([self.output(["van szerződés"] * 5)],
                                                  [REGISTER]), [])
 
+    def test_every_compared_item_differs_beside_the_unmatched_ones(self):
+        """AL5 (.69, HU): "Nem" under "Adószám egyezik-e" in every row with an agreement,
+        "Nincs szerződés" in the others."""
+        output = {"name": "Adatfeldolgozók", "columns": ["Adatfeldolgozó", "Adószám egyezik-e"],
+                  "rows": [[row[1], verdict] for row, verdict in zip(
+                      REGISTER[2], ["Nem"] * 4 + ["Nincs szerződés"])]}
+        self.assertEqual(uniform_checks.verdicts([output], [REGISTER]),
+                         [("Adatfeldolgozók", "Adószám egyezik-e", "Nem", 4, "register")])
+        output["rows"][0][1] = "Igen"
+        self.assertEqual(uniform_checks.verdicts([output], [REGISTER]), [])
+
 
 class LookupsTest(unittest.TestCase):
     """AK1 (.68, EN): USD 19, the first unit price, for every extra work item."""
@@ -67,17 +78,82 @@ class LookupsTest(unittest.TestCase):
         self.assertEqual(uniform_checks.lookups([self.output(rows)], [PRICES]), [])
 
 
+class ClearRowsTest(unittest.TestCase):
+    """AL13 (.69, DE): "Fehlende Belege" listing all 38 items, the fine ones with "OK"."""
+
+    COLUMNS = ["Belegnr.", "Betrag", "Status"]
+    FINE = [["B-2611-%d" % number, 50.0, "OK"] for number in range(101, 106)]
+
+    def test_a_list_of_the_missing_with_fine_rows_is_found(self):
+        rows = self.FINE + [["B-2611-108", 47.0, "Beleg fehlt"]]
+        for title in ("Fehlende Belege", "Hiányzó bizonylatok", "Missing receipts",
+                      "Fehlerhafte Abrechnungen"):
+            output = {"name": title, "columns": self.COLUMNS, "rows": rows}
+            self.assertEqual(uniform_checks.clear_rows([output]),
+                             [(title, "Status", [0, 1, 2, 3, 4], 6)])
+
+    def test_a_list_of_the_missing_naming_every_item_of_a_source_is_found(self):
+        # AL13 (.69 DE): the status of all 38 positions under "Fehlende Belege"
+        source = ("abrechnung", ["Belegnr.", "Betrag"],
+                  [["B-%d" % number, 50.0] for number in range(1, 7)])
+        every = [["B-%d" % number, "Ja" if number > 2 else "Nein"] for number in range(1, 7)]
+        output = {"name": "Fehlende Belege", "columns": ["Belegnr.", "Status"],
+                  "rows": every}
+        self.assertEqual(uniform_checks.full_lists([output], [source]),
+                         [("Fehlende Belege", 6, "abrechnung")])
+        some = dict(output, rows=every[:2])
+        status = dict(output, name="Fehlende Belege – Prüfstatus jeder Position")
+        self.assertEqual(uniform_checks.full_lists([some, status], [source]), [])
+
+    def test_only_the_exceptions_or_a_full_check_pass(self):
+        gaps = {"name": "Fehlende Belege", "columns": self.COLUMNS,
+                "rows": [["B-2611-108", 47.0, "Beleg fehlt"],
+                         ["B-2611-115", 133.0, "Betragsabweichung"]]}
+        every = {"name": "Prüfung aller Belege", "columns": self.COLUMNS,
+                 "rows": self.FINE + [["B-2611-108", 47.0, "Beleg fehlt"]]}
+        self.assertEqual(uniform_checks.clear_rows([gaps, every]), [])
+
+    def test_a_row_with_a_problem_in_another_cell_is_no_clear_row(self):
+        output = {"name": "Fehlerhafte Abrechnungen",
+                  "columns": ["Belegnr.", "Beleg", "Betrag"],
+                  "rows": [["B-2611-115", "OK", "Betragsabweichung"]]}
+        self.assertEqual(uniform_checks.clear_rows([output]), [])
+
+
+class EmptyListsTest(unittest.TestCase):
+    """AL7 (.69, patient leaflets): "done" with no item and "all fine"."""
+
+    REQUEST = "Melyik betegtájékoztatóban szerepel elavult ár? Készíts listát."
+
+    def test_a_list_asked_and_nothing_found(self):
+        empty = {"name": "Elavult árak", "keys": ["fajl", "ar"], "rows": []}
+        fine = {"name": "Összegzés", "keys": ["ellenorzes", "db"],
+                "rows": [["mind rendben", 0], ["Összesen", 0]]}
+        self.assertEqual(uniform_checks.empty_lists(self.REQUEST, [fine, empty]),
+                         ["Elavult árak"])
+        self.assertEqual(uniform_checks.empty_lists(
+            "Which devices are due? Make a list.", [{"name": "Due", "rows": [["None"]]}]),
+            ["Due"])
+
+    def test_a_row_of_data_or_no_list_asked_passes(self):
+        empty = {"name": "Elavult árak", "rows": []}
+        compared = {"name": "Összevetés", "rows": [["tajekoztato_1.pdf", "egyezik"]]}
+        self.assertEqual(uniform_checks.empty_lists(self.REQUEST, [compared, empty]), [])
+        self.assertEqual(uniform_checks.empty_lists(
+            "Van-e elavult ár? Válaszolj röviden.", [empty]), [])
+
+
 class AgentTest(unittest.TestCase):
     """AK5: an empty match or one looked-up value for all is not "done"."""
 
-    def run_task(self, tables, query, request, *replies):
+    def run_task(self, tables, query, request, *replies, title="Result"):
         store = TableStore()
         self.addCleanup(store.close)
         for name, headers, rows in tables:
             store.load(name, headers, rows, source={"file": name + ".xlsx"})
         model = ScriptedModel(
             plan(step("out", "the result", uses=[t[0] for t in tables], output=True,
-                      title="Result")), sql(query), *replies)
+                      title=title)), sql(query), *replies)
         return office_agent.run(request, store, "WORK PACK", (), model=model,
                                 lang="Hungarian", methods=False, rules=False)
 
@@ -99,6 +175,18 @@ class AgentTest(unittest.TestCase):
             key: value for key, value in control["wording"].items() if key != "key"})
         self.assertIn("nem minden tétel ítélete \u201enincs szerződés\u201d", rule)
 
+    def test_a_list_of_the_missing_that_holds_the_fine_ones_loses_them(self):
+        receipts = ("belege", ["Belegnr.", "Status"],
+                    [["B-1", "OK"], ["B-2", "OK"], ["B-3", "Beleg fehlt"], ["B-4", "OK"]])
+        query = "SELECT belegnr AS \"Belegnr.\", status AS \"Status\" FROM belege"
+        result = self.run_task([receipts], query, "Welche Belege fehlen?",
+                               title="Fehlende Belege")
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [["B-3", "Beleg fehlt"]])
+        control = next(control for control in result["controls"]
+                       if (control.get("wording") or {}).get("key") == "control_clear_trimmed")
+        self.assertEqual((control["status"], control["wording"]["n"]), ("passed", 3))
+
     def test_one_unit_price_for_all_is_partial(self):
         log = ("log", ["Item code", "Quantity"], [["PM-01", 45], ["PM-02", 20], ["PM-03", 30],
                                                   ["PM-04", 12], ["PM-06", 10]])
@@ -111,6 +199,18 @@ class AgentTest(unittest.TestCase):
                        if (control.get("wording") or {}).get("key") ==
                        "control_uniform_lookup")
         self.assertIn("PM-03: 25", control["wording"]["items"])
+
+    def test_an_empty_list_is_partial(self):
+        query = ("SELECT r.adatfeldolgozo AS \"Adatfeldolgozó\" FROM register r "
+                 "WHERE r.adatfeldolgozo = 'nincs ilyen'")
+        result = self.run_task([REGISTER], query, "Sorold fel a szerződés nélküli "
+                               "adatfeldolgozókat.", json.dumps({"cause": "-", "fixes": []}))
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        control = next(control for control in result["controls"]
+                       if (control.get("wording") or {}).get("key") == "control_empty_list")
+        rule = task_report.phrase("control_empty_list", "hu", **{
+            key: value for key, value in control["wording"].items() if key != "key"})
+        self.assertIn("listát kér", rule)
 
 
 if __name__ == "__main__":

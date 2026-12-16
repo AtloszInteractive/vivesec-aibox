@@ -21,6 +21,17 @@ class TableStoreTest(unittest.TestCase):
         self.entry = self.store.load("szamlaexport 2026-10", HEADER, ROWS,
                                      source={"file": "szamlaexport_2026-10.xlsx", "sheet": "2026-10"})
 
+    def test_lists_are_compared_by_their_items(self):
+        # 54/4 (AL5): "név; e-mail cím" against "név, e-mail cím" was a difference
+        self.store.load("l", ["a", "b"], [["név; e-mail cím", "Név, e-mail cím"],
+                                          ["név; születési dátum",
+                                           "név, születési dátum és egészségügyi adatok "
+                                           "(vizsgálat, eredmény)"]])
+        rows = self.store.query("SELECT same_list(a, b), list_missing(b, a), "
+                                "list_missing(a, b) FROM l ORDER BY _row")["rows"]
+        self.assertEqual(rows, [[1, None, None],
+                                [0, "egészségügyi adatok (vizsgálat, eredmény)", None]])
+
     def test_load_cleans_names_types_values_and_keeps_source_rows(self):
         self.assertEqual(self.entry["name"], "szamlaexport_2026_10")
         self.assertEqual([(c["name"], c["original"], c["type"]) for c in self.entry["columns"]], [
@@ -42,6 +53,21 @@ class TableStoreTest(unittest.TestCase):
         self.assertEqual([c["name"] for c in entry["columns"]][-2:], ["select_", "c_2026_09_huf"])
         self.assertEqual(self.store.table("t")["rows"][0][1:4], ["007", "1,234", 5])
         self.assertAlmostEqual(self.store.table("t")["rows"][1][6], 0.075)
+
+    def test_a_figure_with_one_group_of_three_reads_as_its_column_groups(self):
+        # 54/5 (AL6): "30.000" beside "1 500" was 30 ("Kontrollvizsgálat 30")
+        entry = self.store.load("arlista", ["Szolgáltatás", "Díj", "Díj (Ft)", "Ár", "Mérték"],
+                                [["Kontrollvizsgálat", "30.000", "30.000", "30,000", "1.250"],
+                                 ["Leletmásolat", "1 500", "1.500", "1,500", "2.5"],
+                                 ["EKG", "1.234.567", "8.000", "2.5", "1.500"]])
+        self.assertEqual([c["type"] for c in entry["columns"]],
+                         ["text", "number", "number", "number", "number"])
+        self.assertEqual([row[2:] for row in self.store.table("arlista")["rows"]], [
+            [30000, 30000, 30000, 1.25], [1500, 1500, 1500, 2.5], [1234567, 8000, 2.5, 1.5]])
+        # nothing tells the grouping: as before
+        entry = self.store.load("m", ["meres", "kod"], [["1.250", "1,234"], ["2.500", "2,345"]])
+        self.assertEqual([c["type"] for c in entry["columns"]], ["number", "text"])
+        self.assertEqual(self.store.table("m")["rows"][0][1:], [1.25, "1,234"])
 
     def test_a_column_loaded_as_text_keeps_clause_numbers_as_written(self):
         entry = self.store.load("p", ["point_no", "n"], [["6.1", "6.1"], ["6.10", 2]],
@@ -75,6 +101,13 @@ class TableStoreTest(unittest.TestCase):
         self.assertNotIn("values of", self.store.schema_text(["napi"], sample_rows=0))
         self.store.query("SELECT statusz, count(*) AS n FROM napi GROUP BY 1", name="r")
         self.assertNotIn("values of", self.store.schema_text(["r"], sample_rows=1))
+
+    def test_a_source_column_without_a_header_says_so(self):
+        # 54/12 (AL16): the planner named such a column after a meaning of its own
+        self.store.load("lap", ["kod", None, "osszeg"], [["A", 1, 2], ["B", 3, 4]])
+        text = self.store.schema_text(["lap"], sample_rows=0)
+        self.assertIn("col_2 number (no header in the file, column B)", text)
+        self.assertIn("kod text", text)
 
     def test_a_table_shown_by_its_first_rows_says_it_holds_them_all(self):
         """X21 (test 8): the planner saw 3 of the 12 requirements and asked whether the
@@ -305,6 +338,20 @@ class TableStoreTest(unittest.TestCase):
                          [(1, "cikkek", 3, ["szamlaexport_2026_10"]), (2, None, None, [])])
         self.assertIn("no such column", trace[1]["error"])
         self.assertGreaterEqual(trace[0]["seconds"], 0)
+
+    def test_a_clone_holds_the_tables_and_keeps_its_results_to_itself(self):
+        self.store.query("SELECT cikk FROM szamlaexport_2026_10")
+        copy = self.store.clone()
+        self.addCleanup(copy.close)
+        self.assertEqual(copy.table(self.entry["name"])["rows"],
+                         self.store.table(self.entry["name"])["rows"])
+        self.assertEqual([], copy.trace())
+        found = copy.query("SELECT SUM(netto_devizaban) s, days_between(MIN(datum), "
+                           "MAX(datum)) d FROM szamlaexport_2026_10")
+        self.assertEqual([[26079105.86, 2]], found["rows"])
+        self.assertEqual("r2", found["name"])
+        self.assertNotIn("r2", [entry["name"] for entry in self.store.catalog()])
+        self.assertEqual("r2", self.store.query("SELECT 1 x")["name"])
 
 
 class SummaryRowsTest(unittest.TestCase):

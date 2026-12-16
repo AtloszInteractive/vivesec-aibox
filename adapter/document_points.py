@@ -65,10 +65,24 @@ def _point(line):
 
 
 def points(text):
-    """[(number, text)] of the numbered points of one document, in order."""
-    found, current = [], None
+    """[(number, text)] of the numbered points of one document, in order. 54/4 (AL5): a
+    PDF's text has a blank line after every line it breaks; a point cut inside a sentence
+    runs on across it to a line that goes on in lower case ("The purpose of the" /
+    "processing: payroll")."""
+    found, current, gap = [], None, False
     for raw in str(text or "").replace("\r\n", "\n").split("\n"):
         line = raw.strip()
+        if not line and current is not None and not _SENTENCE_END.search(current[1]) and \
+                not _HEADING.match(raw):
+            gap = True
+            continue
+        if gap and current is not None:
+            gap = False
+            if line[:1].islower() and not _point(line) and len(current[1]) < MAX_POINT_CHARS:
+                current[1] = (current[1] + " " + line)[:MAX_POINT_CHARS]
+                continue
+            current = None
+        gap = False
         if not line or _HEADING.match(raw) or _TABLE_ROW.match(raw):
             point = _point(line) if line and _HEADING.match(raw) else None
             current = None

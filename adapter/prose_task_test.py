@@ -184,6 +184,30 @@ class FailedLetterStepTest(unittest.TestCase):
         self.assertEqual(report["editor"]["count_claims"],
                          ["Insgesamt wurden acht Ziffern geändert."])
 
+    def test_a_count_of_the_red_points_is_written_by_the_code(self):
+        # AL14 (.69 DE 08): "Fünf … Rot" over four red points, the model asked again leaves
+        # the number out; the one count the table gives is written, no second call
+        points = ["1.4", "6.2", "6.3", "7.1", "11.2", "14.2", "2.1", "9.3", "13.1"]
+        levels = ["Rot", "Gelb", "Gelb", "Rot", "Rot", "Rot", "Grün", "Grün", "Grün"]
+        result = fake_result(
+            request="Vergleiche die Versionen; was erwähnt das Begleitschreiben nicht?",
+            lang="German", steps=[{"name": "matrix", "title": "Abweichungsmatrix",
+                                   "status": "done", "sql": "SELECT 1", "rows": 9}],
+            tables=[{"name": "Abweichungsmatrix", "table": "matrix", "origin": "plan",
+                     "columns": ["Ziffer", "Ampelstufe"],
+                     "rows": [list(row) for row in zip(points, levels)]}])
+        text = "Davon sind fünf der neun Ziffern Rot: 1.4, 7.1, 11.2 und 14.2."
+        writer = ScriptedModel(NO_FINDINGS, json.dumps(
+            {"title": "Vertrag", "summary": "", "sections": [
+                {"heading": "", "text": "Sehr geehrte Frau Koch,"},
+                {"heading": "", "text": text},
+                {"heading": "", "text": "Mit freundlichen Grüßen"}]}, ensure_ascii=False))
+        report = prose_task.finish(result, writer, SOURCES)
+        self.assertEqual(report["sections"][1]["text"],
+                         "Davon sind 4 der neun Ziffern Rot: 1.4, 7.1, 11.2 und 14.2.")
+        self.assertEqual(len(writer.calls), 2)
+        self.assertEqual(report["editor"]["counts_fixed"], 1)
+
     def test_a_letter_written_while_another_step_failed_is_partial(self):
         result = cp5_result()
         report = prose_task.finish(result, ScriptedModel(NO_FINDINGS, LETTER_REPLY), SOURCES)

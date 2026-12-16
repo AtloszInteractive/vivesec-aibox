@@ -7,6 +7,7 @@ import { Loader2, X } from "lucide-react";
 
 import { AdminError } from "@/lib/auth/admin-client";
 import { CHANNEL_LOST_TEXT } from "@/lib/rag/frame-channel";
+import { FRAME_REFUSED_TEXT } from "@/lib/rag/frame-rejection";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "../brand";
 import type { Lang } from "../i18n";
 import { formatDateTime } from "../date-format";
@@ -59,8 +60,16 @@ export function levelLabel(level: string | null | undefined, tm: Tm): string {
 
 // Error codes of the authentication service, the adapter and the gate, mapped
 // to the English source text of the i18n table.
+/** A change of the account itself needs an administrator of each of its apps
+ *  (auth_service account_level). */
+export const ACCOUNT_LEVEL_TEXT =
+  "This account also belongs to another app of this AI Box. Its name, groups, status, password and two-factor authentication can be changed only by an administrator of each of its apps.";
+// The auth service's own English explanation of these is not shown next to the text.
+const NO_DETAIL = new Set(["account_level"]);
 const ERROR_TEXT: Record<string, string> = {
   network: "The AI Box could not be reached.",
+  refused: FRAME_REFUSED_TEXT,
+  account_level: ACCOUNT_LEVEL_TEXT,
   channel_lost: CHANNEL_LOST_TEXT,
   no_answer:
     "The AI Box did not answer this request through the ViVeSecBox; the connection itself works. Try again. If it happens again, the AI Box's log has the details.",
@@ -210,7 +219,7 @@ export function errorText(error: unknown, tm: Tm, library = false): string {
   if (error instanceof AdminError) {
     const known = (library && LIBRARY_ERROR_TEXT[error.code]) || ERROR_TEXT[error.code];
     const text = known ? tm(known) : `${tm("The request failed.")} (${error.code})`;
-    return error.detail ? `${text} ${error.detail}` : text;
+    return error.detail && !NO_DETAIL.has(error.code) ? `${text} ${error.detail}` : text;
   }
   return tm("The request failed.");
 }

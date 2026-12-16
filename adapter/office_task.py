@@ -16,6 +16,7 @@ heavy job may run.
 import os
 import re
 import sys
+import threading
 import time
 
 import drivestore
@@ -34,6 +35,8 @@ KIND = "office_task"
 FORMATS = ("docx", "xlsx", "pptx", "pdf")
 DEFAULT_RESULT_FOLDER = "agent_outputs"
 DEFAULT_QUEUE_MAX = 3
+# AK16 follow-up: the time of the report, the deck and the template phase, each
+DEFAULT_PHASE_SECONDS = 900.0
 DEFAULT_SUGGEST_SECONDS = 60.0
 DEFAULT_QUESTION_ROUNDS = 2
 MAX_ITEMS = 200
@@ -116,6 +119,13 @@ def settings(env=None):
                                 office_agent.DEFAULT_STEP_SECONDS, 60.0, 14400.0, float),
         "fix_seconds": _number(env, "ADAPTER_TASK_FIX_SECONDS",
                                office_agent.DEFAULT_FIX_SECONDS, 60.0, 14400.0, float),
+        # AK16 follow-up: the phases after the calculation, each within its own time
+        "report_seconds": _number(env, "ADAPTER_TASK_REPORT_SECONDS", DEFAULT_PHASE_SECONDS,
+                                  60.0, 14400.0, float),
+        "deck_seconds": _number(env, "ADAPTER_TASK_DECK_SECONDS", DEFAULT_PHASE_SECONDS,
+                                60.0, 14400.0, float),
+        "template_seconds": _number(env, "ADAPTER_TASK_TEMPLATE_SECONDS", DEFAULT_PHASE_SECONDS,
+                                    60.0, 14400.0, float),
         "sql_timeout": _number(env, "ADAPTER_TASK_SQL_TIMEOUT",
                                tablestore.DEFAULT_SQL_TIMEOUT, 0.5, 120.0, float),
         "queue_max": _number(env, "ADAPTER_TASK_QUEUE_MAX", DEFAULT_QUEUE_MAX, 1, 20),
@@ -426,6 +436,60 @@ class SlotModel:
         if slot_cancel.is_set():
             self.cancel.set()
         return reply
+
+
+class Phase:
+    """AK16 follow-up: a phase after the calculation (the report's editor, the deck, the
+    template fill) within its own time. Used as a context manager: its model calls and the
+    waits for the heavy slot and the GPU count in `seconds` (gpu_gate.within), and `stop`,
+    the event to give SlotModel (and the deck renderer's client), is set when the time ends
+    (`expired`) or the task is cancelled; a stop the slot itself raised cancels the task as
+    before. Nothing is cut after the block."""
+
+    TICK = 0.05
+
+    def __init__(self, cancel, seconds, clock=time.monotonic):
+        self.cancel = cancel
+        self.seconds = float(seconds)
+        self.clock = clock
+        self.stop = threading.Event()
+        self.expired = False
+        self._until = None
+        self._done = threading.Event()
+        self._within = None
+
+    def left(self):
+        return max(0.0, self._until - self.clock()) if self._until is not None else self.seconds
+
+    def timed_out(self):
+        """For a handler of an error in the block: whether the time is up (the watcher may
+        not have noticed yet, and the wait for the slot or the GPU ends at the same moment)."""
+        return self.expired or (self._until is not None and self.clock() >= self._until)
+
+    def __enter__(self):
+        self._until = self.clock() + self.seconds
+        self._within = gpu_gate.within(self.seconds)
+        self._within.__enter__()
+        threading.Thread(target=self._watch, name="task-phase", daemon=True).start()
+        return self
+
+    def __exit__(self, *exc):
+        self._done.set()
+        return self._within.__exit__(*exc)
+
+    def _watch(self):
+        while not self._done.is_set():
+            if self.cancel.is_set():
+                self.stop.set()
+                return
+            if self.stop.is_set():
+                self.cancel.set()
+                return
+            if self.clock() >= self._until and not self._done.is_set():
+                self.expired = True
+                self.stop.set()
+                return
+            self._done.wait(self.TICK)
 
 
 def progress(task):

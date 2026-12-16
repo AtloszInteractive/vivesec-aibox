@@ -120,6 +120,12 @@ class DeckVisionTest(unittest.TestCase):
         deck_vision.check(report, write, pictures, model)
         self.assertEqual([s["kind"] for s in report["deck"]["slides"]],
                          ["cover", "kpi", "chart", "closing"])
+        # AL11: a deck of the slides the request asks for keeps all of them
+        report = self.designed(SLIDES[0], SLIDES[1], SLIDES[2], SLIDES[5], SLIDES[6])
+        report["deck"]["count"] = 5
+        model = FakeModel({"issues": [{"slide": 5, "problem": "duplicate", "same_as": 3}]})
+        self.assertEqual(deck_vision.check(report, write, pictures, model), [])
+        self.assertEqual(len(report["deck"]["slides"]), 5)
 
     def test_without_pictures_or_a_usable_reply_the_deck_stays_as_it_was(self):
         cases = [(lambda data, width: None, FakeModel({"issues": []})),

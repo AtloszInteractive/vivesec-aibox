@@ -215,12 +215,98 @@ def _iso_written(digits, written, have):
     return any(h == year or (len(h) == 8 and h.startswith(year)) for h in have)
 
 
+# AL12 (test 22): a German or Danish answer writes the day first with dots ("20.01.2027",
+# "18.11."), the sources "2027-01-20" or "18 November 2026": the same day reformatted.
+_DMY = re.compile(r"(?<![\d.,])(\d{1,2})\.[ \u00a0]?(\d{1,2})\.(?:[ \u00a0]?(\d{4}))?(?![\d,])"
+                  r"(?!\.\d)")
+_YMD = re.compile(r"(?<!\d)(\d{4})(?:-|\.[ \u00a0]?)(\d{1,2})(?:-|\.[ \u00a0]?)(\d{1,2})(?!\d)")
+
+
+def _dmy_reformatted(answer, sources, written, have):
+    """{digits} of the day-first dates of `answer` whose day the sources write: as a
+    year-first date ("2027-01-20", "2027. 01. 20."), or with the month's name and the
+    year among the sources' figures. A date without its year counts only as the start of a
+    range that ends in one."""
+    days = set()
+    for text in sources:
+        for m in _YMD.finditer(text or ""):
+            days.add((m.group(1), int(m.group(2)), int(m.group(3))))
+    out = set()
+    for m in _DMY.finditer(answer or ""):
+        day, month, year = int(m.group(1)), int(m.group(2)), m.group(3)
+        if not (1 <= day <= 31 and 1 <= month <= 12):
+            continue
+        if year:
+            ok = (year, month, day) in days or (
+                (month, day) in written
+                and any(h == year or (len(h) == 8 and h.startswith(year)) for h in have))
+        else:
+            # only the start of a range ("18.11.–25.11.2026"): "7.1." is a clause too
+            rest = (answer or "")[m.end():]
+            ok = bool(re.match(r"[ \u00a0]?[-\u2010-\u2015][ \u00a0]?\d{1,2}\.[ \u00a0]?"
+                               r"\d{1,2}\.[ \u00a0]?\d{4}", rest)) and (
+                (month, day) in written or any(d[1:] == (month, day) for d in days))
+        if ok:
+            out.add(re.sub(r"\D", "", m.group(0)))
+    return out
+
+
 # AK12 (test 21): a number of hours or days a source writes in words, right before its unit
 # ("huszonnégy órán belül", "seventy-two hours", "dreißig Tage").
 _WORDED_COUNT = re.compile(
     r"([^\W\d_]+(?:-[^\W\d_]+)?)[ \t\u00a0]+(?:napt[aá]ri[ \t]+|calendar[ \t]+|kalender)?"
     r"(?=(?:[oó]r[aá]|hours?|stunden?|timer|nap|days?|tage?|dage?|dag)(?:[^\W\d_]{0,6})"
     r"(?![^\W\d_]))", re.IGNORECASE)
+
+
+# AL3 (test 22, pack v3 K08, K19): the source writes a figure in a form the answer writes
+# otherwise, and a short answer with one such figure was withheld whole:
+# - a range with a dash ("25–30", "18 – 22%"): the answer's "25-30" is one digit run;
+# - thousands apart by a no-break space ("1 500", digits of their own for _NUM_RE);
+# - a magnitude word or mark ("480 ezer Ft", "1,2 M Ft", "2,4 millió", "EUR 3 Mio."): the
+#   answer's "480 000 Ft", "1 200 000 Ft", "3,000,000".
+# Only the source side gains these forms: a figure the answer writes still has to be one of
+# the sources'.
+_DASH_RANGE = re.compile(r"(?<![\d.,])(\d+(?:[.,]\d+)?)[ \t\u00a0\u202f]*[\u2012\u2013\u2014\u2212]"
+                         r"[ \t\u00a0\u202f]*(\d+(?:[.,]\d+)?)(?![\d])")
+_SPACED_THOUSANDS = re.compile(r"(?<![\d.,])\d{1,3}(?:[\u00a0\u202f]\d{3})+(?![\d])")
+_MAGNITUDE = {
+    "ezer": 3, "e": 3, "eft": 3, "thousand": 3, "thousands": 3, "k": 3, "tsd": 3,
+    "tausend": 3, "tusind": 3,
+    "millió": 6, "millio": 6, "milliós": 6, "m": 6, "mio": 6, "mill": 6, "million": 6,
+    "millions": 6, "millionen": 6, "mn": 6, "mft": 6,
+    "milliárd": 9, "milliard": 9, "mrd": 9, "billion": 9, "billions": 9, "bn": 9,
+    "milliarden": 9, "mia": 9,
+}
+# "M", "k", "e" alone are a magnitude only beside a currency ("1,2 M Ft", "€ 3 M"): "5 m" is
+# a length, "3e" a code.
+_BARE_MARKS = frozenset(("m", "k", "e"))
+_CURRENCY = r"(?:ft|huf|eur|euro?|usd|\$|€|£|chf|dkk|kr)"
+_MAGNITUDE_RE = re.compile(
+    r"(?<![\d.,])(?P<cur>%s\.?[ \t\u00a0\u202f]*)?(?P<num>\d{1,3}(?:[.,]\d{1,3})?)[ \t\u00a0\u202f]*"
+    r"(?P<word>[^\W\d_]+)\.?(?P<after>[ \t\u00a0\u202f]*%s(?![^\W\d_]))?"
+    % (_CURRENCY, _CURRENCY), re.IGNORECASE)
+
+
+def _source_forms(text):
+    """AL3: the digit forms of a source's figures as an answer writes them otherwise (see
+    _DASH_RANGE above)."""
+    out = set()
+    text = text or ""
+    for m in _DASH_RANGE.finditer(text):
+        out.add(re.sub(r"\D", "", m.group(1)) + re.sub(r"\D", "", m.group(2)))
+    for m in _SPACED_THOUSANDS.finditer(text):
+        out.add(re.sub(r"\D", "", m.group(0)))
+    for m in _MAGNITUDE_RE.finditer(text):
+        word = m.group("word").lower()
+        power = _MAGNITUDE.get(word)
+        if power is None or (word in _BARE_MARKS and not (m.group("cur") or m.group("after"))):
+            continue
+        whole, _, part = m.group("num").replace(",", ".").partition(".")
+        if len(part) > power:
+            continue
+        out.add(str(int(whole + part.ljust(power, "0"))))
+    return out
 
 
 def _worded_counts(texts):
@@ -383,11 +469,16 @@ def _grounding(answer, contexts, question, history=None):
         sources.append(c.get("text") or "")
     # X1: "tizenkét havi díj" holds 12
     have |= {str(int(value)) for value in arith_check.word_values(sources)}
+    for text in sources:
+        have |= _source_forms(text)
     bad = sorted(n for n in need
                  if not any(n == h or n in h for h in have))
     if bad:
         written = _written_days(sources)
         bad = [n for n in bad if not _iso_written(n, written, have)]
+    if bad:
+        reformatted = _dmy_reformatted(cleaned, sources, written, have)
+        bad = [n for n in bad if n not in reformatted]
     # V1 (test 6): a number of days is held to arithmetic, not to digits found anywhere:
     # the difference of two dates the answer writes, or a figure a source writes.
     proven = date_check.proven(cleaned) | arithmetic.proven

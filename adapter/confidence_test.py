@@ -91,6 +91,20 @@ class NumberGroundingTest(unittest.TestCase):
         self.assertEqual(confidence._adherence("5. Dezember 2026: 2026-12-05",
                                                [ctx("Frist: 5. Dezember 2026")], "")[1], [])
 
+    def test_a_day_first_date_is_the_sources_date_reformatted(self):
+        # AL12 (test 22): a German answer wrote "20.01.2027" for "2027-01-20" and
+        # "24.11.2026" for "24 November 2026", and was withheld
+        sources = [ctx("due_date: 2027-01-20; alarms between 2026-11-18 and 2026-11-25"),
+                   ctx("Date received: 24 November 2026")]
+        answer = "Frist 20.01.2027; Eingang 24.11.2026; Alarme 18.11.–25.11.2026"
+        self.assertEqual(confidence._adherence(answer, sources, "")[1], [])
+        # another day, a day of another year, a clause number without a year stay ungrounded
+        self.assertEqual(confidence._adherence("Frist 21.01.2027", sources, "")[1],
+                         ["21012027"])
+        self.assertEqual(confidence._adherence("Eingang 24.11.2025", sources, "")[1],
+                         ["24112025"])
+        self.assertEqual(confidence._adherence("Ziffer 18.11. gilt", sources, "")[1], ["1811"])
+
     def test_the_fields_of_a_csv_row_are_figures_of_their_own(self):
         # Q10: the row's dates ran together into one digit string, and a day count
         # worked out by the model passed as a part of it.
@@ -532,6 +546,41 @@ class PruneTest(unittest.TestCase):
     def test_a_grounded_answer_is_not_pruned(self):
         answer = "A korai figyelmeztetés 24 órán belül jár [#1]."
         self.assertIsNone(confidence.prune(answer, [self.SOURCE], self.QUESTION))
+
+
+class SourceFormsTest(unittest.TestCase):
+    """AL3 (test 22, pack v3 K08, K19): a short answer to a count or margin question wrote the
+    source's figures in another form and was withheld whole."""
+
+    SOURCE = {"text": "Az AI Box egyszerre 25–30 aktív kérdezőt szolgál ki. Fiókok: legfeljebb "
+                      "1\u00a0500. Árrés a hardveren 18 – 22%, a licencen 30%. Listaár: 1,2 M "
+                      "Ft, az Üzleti 2,4 millió Ft, a licenc 480 ezer Ft. Partnerek: több mint "
+                      "2 ezer felhasználó. Hossz: 5 m.",
+              "source_path": "/d/pack/kapacitas.md", "score": 0.66}
+
+    def check(self, answer, question):
+        return confidence.score([self.SOURCE], answer, question=question, now=NOW)
+
+    def test_the_sources_figures_in_another_form_are_backed(self):
+        for question, answer in (
+                ("Hány felhasználó használhatja egyszerre?",
+                 "Egyszerre 25-30 kérdező [#1], legfeljebb 1 500 fiók [#1], több mint 2000 "
+                 "felhasználó [#1]."),
+                ("Mekkora árrést kap a viszonteladó?",
+                 "A hardveren 18-22 %, a licencen 30 % [#1]. Listaár 1 200 000 Ft [#1]."),
+                ("What does a reseller earn and pay?",
+                 "18-22% on hardware [#1]; HUF 2,400,000 and HUF 480,000 a year [#1].")):
+            result = self.check(answer, question)
+            self.assertFalse(result["suppress"], answer)
+            self.assertNotIn("ungrounded", result["components"]["context_adherence"], answer)
+
+    def test_a_figure_the_sources_do_not_write_is_still_withheld(self):
+        for question, answer in (
+                ("Mekkora árrést kap a viszonteladó?", "A hardveren 18-25 % [#1]."),
+                ("Mennyi a licenc?", "A licenc 490 000 Ft [#1]."),
+                ("Mennyi a listaár?", "A listaár 1 300 000 Ft [#1]."),
+                ("How long is it?", "It is 5 000 000 long [#1].")):
+            self.assertTrue(self.check(answer, question)["suppress"], answer)
 
 
 if __name__ == "__main__":

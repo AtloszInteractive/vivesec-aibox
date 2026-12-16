@@ -78,7 +78,8 @@ import { FolderPicker } from "./FolderPicker";
 import { ProfileSuggestions } from "./ProfileSuggestions";
 import { ProfileEditor } from "./ProfileEditor";
 import { AssignColumns, LearnSource } from "./SourceLearning";
-import { importHead, importParts } from "./import-parts";
+import { IMPORT_PART_BYTES, importHead, importParts } from "./import-parts";
+import { isWorkbook, workbookAsCsv } from "./xlsx-csv";
 
 const PANEL = "var(--surface-3)";
 const BG = "var(--surface-2)";
@@ -2581,6 +2582,7 @@ function ImportSection({
   // columns. The whole file is kept apart: the import sends it in parts.
   const [sample, setSample] = useState<GraphSampleFile | null>(null);
   const fileBytes = useRef<Uint8Array | null>(null);
+  const [split, setSplit] = useState(false);
   const [progress, setProgress] = useState<{ part: number; parts: number } | null>(null);
   const [inspect, setInspect] = useState<GraphImportInspect | null>(null);
   const [inspecting, setInspecting] = useState(false);
@@ -2629,6 +2631,7 @@ function ImportSection({
     setFile(next);
     setSample(null);
     fileBytes.current = null;
+    setSplit(false);
     setInspect(null);
     setPanel(null);
     setSaved("");
@@ -2640,11 +2643,24 @@ function ImportSection({
       setError(tm("The file is larger than 50 MB."));
       return;
     }
-    const bytes = new Uint8Array(await next.arrayBuffer());
+    let bytes = new Uint8Array(await next.arrayBuffer());
+    let filename = next.name;
+    // A workbook too large for one request goes as the CSV of its sheet: the
+    // column check gets its head, the import its parts.
+    if (bytes.length > IMPORT_PART_BYTES && isWorkbook(next.name)) {
+      setInspecting(true);
+      try {
+        const csv = await workbookAsCsv(next.name, bytes);
+        if (csv) ({ filename, bytes } = csv);
+      } finally {
+        setInspecting(false);
+      }
+    }
     fileBytes.current = bytes;
+    setSplit(importParts(filename, bytes).length > 1);
     const chosen = {
-      filename: next.name,
-      contentB64: toBase64(importHead(next.name, bytes)),
+      filename,
+      contentB64: toBase64(importHead(filename, bytes)),
     };
     setSample(chosen);
     await check(chosen);
@@ -2676,7 +2692,10 @@ function ImportSection({
 
   if (!canImport) return null;
   const source = sources?.find((s) => s.id === sourceId) ?? null;
-  const effectiveMode = mode || source?.mode || "delta";
+  // A file sent in parts cannot be a whole register (each part would remove the
+  // rest), so it goes as "Only the changes", which removes nothing.
+  const wantedMode = mode || source?.mode || "delta";
+  const effectiveMode = split && wantedMode === "full" ? "delta" : wantedMode;
 
   async function start(force = false) {
     const whole = fileBytes.current;
@@ -2684,7 +2703,7 @@ function ImportSection({
       setError(tm("Choose a source, a target folder and a file."));
       return;
     }
-    const parts = importParts(file.name, whole);
+    const parts = importParts(sample.filename, whole);
     if (parts.length > 1 && effectiveMode === "full") {
       // Each part would be a whole register of its own: the first would remove the rest.
       setError(
@@ -2706,9 +2725,11 @@ function ImportSection({
           source: source.id,
           asOf,
           folder: folder.trim(),
-          filename: file.name,
+          filename: sample.filename,
           contentB64: toBase64(parts[i].bytes),
-          mode: mode || undefined,
+          // The mode shown: a file in parts goes as "Only the changes" even when
+          // the source's own mode is the whole register.
+          mode: effectiveMode !== wantedMode ? effectiveMode : mode || undefined,
           force,
         });
         let waited = 0;
@@ -2821,7 +2842,12 @@ function ImportSection({
                 ref={fileRef}
                 type="file"
                 accept={formats.join(",")}
-                onChange={(e) => void choose(e.target.files?.[0] ?? null)}
+                onChange={(e) => {
+                  const next = e.target.files?.[0] ?? null;
+                  // Cleared, so choosing the same file again (after an error) reads it again.
+                  e.target.value = "";
+                  if (next) void choose(next);
+                }}
                 disabled={busy}
                 tabIndex={-1}
                 aria-hidden
@@ -3050,12 +3076,13 @@ function ImportSection({
               <div className="grid gap-2 sm:grid-cols-2">
                 {modes.map(([value, title, hint]) => {
                   const selected = effectiveMode === value;
+                  const locked = busy || (split && value === "full");
                   return (
                     <label
                       key={value}
                       className={`flex items-start gap-2 rounded-lg border p-2.5 transition-colors ${
                         selected ? "" : "border-ink/15 hover:bg-ink/5"
-                      } ${busy ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}
+                      } ${locked ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}
                       style={
                         selected
                           ? { borderColor: ACCENT, backgroundColor: `${ACCENT}14` }
@@ -3067,7 +3094,7 @@ function ImportSection({
                         name="import-mode"
                         checked={selected}
                         onChange={() => setMode(value)}
-                        disabled={busy}
+                        disabled={locked}
                         className="mt-0.5"
                         style={{ accentColor: ACCENT }}
                       />
@@ -3088,6 +3115,13 @@ function ImportSection({
                   );
                 })}
               </div>
+              {split && (
+                <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                  {tm(
+                    "This file is large, so it is sent in parts and can only be imported as “Only the changes”. Records the file does not list stay.",
+                  )}
+                </div>
+              )}
             </ImportStep>
           )}
           {sources.length > 0 && (

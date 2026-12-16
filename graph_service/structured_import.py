@@ -151,10 +151,23 @@ def read_table(raw: bytes, filename: str, sheet: str | None = None, expected=Non
     if not rows:
         raise StructuredImportError("the file is empty")
     header = rows[0][1]
-    folded = [fold(h) for h in header if h]
-    if len(set(folded)) != len(folded):
-        raise StructuredImportError("the header repeats a column name")
+    check_unique_header(header)
     return header, rows[1:]
+
+
+def check_unique_header(header) -> None:
+    """Refuse a header that names a column twice, naming the repeated ones."""
+    seen, repeated = {}, []
+    for h in header:
+        name = str(h or "").strip()
+        key = fold(name)
+        if not key:
+            continue
+        if key in seen and seen[key] not in repeated:
+            repeated.append(seen[key])
+        seen.setdefault(key, name)
+    if repeated:
+        raise StructuredImportError("the header repeats a column name: %s" % ", ".join(repeated))
 
 
 # -- one record ----------------------------------------------------------------------
@@ -730,7 +743,7 @@ def rag_text(source: dict, rec: Record, protected: bool = False) -> str:
 # identifiers of a row; a fault code, a date or a downtime may be no entity at all).
 # The adapter loads these rows into its table engine and queries them.
 
-MAX_RECORD_ROWS = 20000
+MAX_RECORD_ROWS = MAX_ROWS
 
 
 def _source_of_tag(tag: str) -> str:

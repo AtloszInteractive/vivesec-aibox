@@ -184,7 +184,7 @@ next request instead of when the token expires.
 | Tab | Backend | What it does |
 | --- | --- | --- |
 | Overview | `/auth/admin/system`, adapter `/api/v1/ui/admin/system` | The box time compared with the browser's clock (half the round trip), the kernel clock state (`clock.py`: `adjtimex` read-only, works in the container: synchronised / not / unknown), the virus definitions' age (`ADAPTER_CLAMAV_MAX_AGE_DAYS`), the directory state, the permission rules file. Anything not fine also puts a dot on the account menu. |
-| Users | `/auth/admin/users/*` | List (with live session counts and `vvs_users`, the ViVeSecBox users the tunnel map signs in as that account; the map itself is changed with `manage.py tunnel-map`), create (generated temporary password), edit display name, roles, groups and rooms (rooms are chosen from the adapter's room list), suspend / reactivate, unlock, new password, reset the TOTP, delete. Directory users: suspend, unlock, TOTP reset and delete only. |
+| Users | `/auth/admin/users/*` | List (with live session counts and `vvs_users`, the ViVeSecBox users the tunnel map signs in as that account; the map itself is changed with `manage.py tunnel-map`), create (generated temporary password), edit display name, roles, groups and rooms (rooms are chosen from the adapter's room list; roles and groups are stored in lower case, like the adapter's `group:` principals, and a group saved earlier in upper case counts as unchanged until it really changes), suspend / reactivate, unlock, new password, reset the TOTP, delete. Directory users: suspend, unlock, TOTP reset and delete only. |
 | Rooms and permissions | adapter `/api/v1/ui/admin/*` | See [adapter README](../adapter/README.md#administration-e27-s7). |
 | AD groups | `/auth/admin/directory*` | Settings without secrets, the group map editor, and a test: service account bind, whether each mapped group exists, what a user would get. |
 | Event log | `/auth/admin/events`, adapter `/api/v1/ui/admin/events` | Sign-in and administrative events (filter by user, paging with `before`), and the file store's events. |
@@ -281,7 +281,10 @@ roles and rooms into `main` once, at the first start.
   members of that app only. Changes of the account itself (status, name,
   groups, password, 2FA, unlock, deletion) need the admin role in every app of
   the account (`403 account_level`); `manage.py` is the box's root and may
-  make them. `grant` / `revoke` add or take an app of an existing account; the
+  make them. A name or groups sent unchanged (the edit form sends them with
+  every save) are no change of the account. The user list carries
+  `account_admin_missing`, the account's apps where the caller is no
+  administrator, so the page can say so before saving. `grant` / `revoke` add or take an app of an existing account; the
   last app taken ends its sessions. The directory settings and group map are
   the main administrator's (the group map writes main roles and rooms). The
   last administrator of each app stays.

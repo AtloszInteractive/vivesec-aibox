@@ -22,6 +22,7 @@ extractor works on the prose.
 
 Stdlib only.
 """
+import json
 import os
 import re
 import unicodedata
@@ -246,6 +247,28 @@ def batches(texts, chars=BATCH_CHARS, calls=MAX_CALLS):
 
 def prompt(group):
     return "\n\n".join("DOCUMENT %s:\n%s" % (path, text) for path, text in group)
+
+
+def salvage(reply):
+    """54/4 (AL5): the complete items of a reply cut before its end (the answer budget ran
+    out: EN O7 lost all 7 agreements' rules at 16 266 characters); [] when none."""
+    text = str(reply or "")
+    found = re.search(r'"items"\s*:\s*\[', text)
+    if not found:
+        return []
+    decoder = json.JSONDecoder()
+    items, at = [], found.end()
+    while True:
+        match = re.compile(r"\s*,?\s*").match(text, at)
+        at = match.end() if match else at
+        if at >= len(text) or text[at] != "{":
+            break
+        try:
+            item, at = decoder.raw_decode(text, at)
+        except ValueError:
+            break
+        items.append(item)
+    return items
 
 
 def table_rows(kept):

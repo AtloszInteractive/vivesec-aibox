@@ -149,7 +149,7 @@ ROUTES = {
     "/auth/logout": lambda a, b, c: a.logout(b.get("session"), c),
     "/auth/link/start": lambda a, b, c: a.link_start(b.get("session"), b.get("app"), c),
     "/auth/link/remove": lambda a, b, c: a.link_remove(b.get("session"), b.get("app"), c),
-    "/auth/admin/users": _admin(lambda a, b, c, actor, app: {"users": a.list_users(app)}),
+    "/auth/admin/users": _admin(lambda a, b, c, actor, app: {"users": a.list_users(app, actor)}),
     "/auth/admin/users/create": _admin(lambda a, b, c, actor, app: {"user": a.create_user(
         actor, b.get("username"), b.get("password"), b.get("display_name"),
         b.get("roles") or [], b.get("groups") or [], b.get("drives") or [],

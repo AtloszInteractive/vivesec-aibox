@@ -100,7 +100,7 @@ class LoginTest(AuthTestCase):
         who = verifier.resolve({"VVS-Identity": issued["token"], "VVS-User": "anna"})
         self.assertEqual((who.user, who.upn, who.source), ("anna", "anna", identity.SOURCE_TOKEN))
         self.assertEqual(list(who.roles), ["analyst"])
-        self.assertEqual(list(who.groups), ["Nyomozok"])
+        self.assertEqual(list(who.groups), ["nyomozok"])
         self.assertEqual(list(who.drives), ["/storage/drives/ugy-2026-17/", "/storage/drives/kozos/"])
         self.assertEqual(who.session, session["session_id"])
         claims = verifier.verify_token(issued["token"])

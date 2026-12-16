@@ -37,7 +37,10 @@ rejects the call, and not always with a value the page can read (AH12: a
 refused source draft reached the page as "frame transport error").
 `--reject-errors body` rejects a 4xx/5xx answer with {status, body: text},
 `--reject-errors bare` with nothing at all (the reason is lost); the default
-`off` resolves it like fetch.
+`off` resolves it like fetch. The page asks for an error answer as a 200 with
+`vivesec_http_status` (Accept `application/json;vivesec-errors=body`, 54/1), so
+with `bare` a refusal of the box still reaches it with its reason; only an
+answer that is not JSON is still lost.
 """
 import argparse
 import base64

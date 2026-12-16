@@ -88,6 +88,14 @@ class PointsTest(unittest.TestCase):
         self.assertEqual(document_points.merged_order(["1", "2", "3"], ["1", "3", "4"]),
                          ["1", "2", "3", "4"])
 
+    def test_a_pdf_line_break_with_a_blank_line_does_not_cut_a_point(self):
+        # 54/4 (AL5): "The purpose of the" was point 1 of the English agreements
+        text = ("1. Subject. The purpose of the\n\nprocessing: payroll.\n\n2. Personal data: "
+                "name.\n\nSignature\n\n3. Term:\n\nIndefinite.")
+        self.assertEqual(document_points.points(text),
+                         [("1", "Subject. The purpose of the processing: payroll."),
+                          ("2", "Personal data: name."), ("3", "Term:")])
+
 
 if __name__ == "__main__":
     unittest.main()

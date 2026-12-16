@@ -10,8 +10,10 @@ error or an empty result, the result and its records cited, what the caller may
 not see left out), not the quality of a real model's query.
 """
 import datetime
+import time
 import unittest
 
+import gpu_gate
 import orchestrator
 import record_table
 
@@ -264,6 +266,51 @@ class MultipliedTest(unittest.TestCase):
         out = record_table.compute("?", "", [source()], everything, Script(reply(share)))
         self.assertNotIn("multiplied", out["info"])
 
+    def test_a_sum_of_an_expression_or_a_rounded_sum_is_held_to_the_records(self):
+        # 54/1: SUM(a * b), SUM(CAST(x AS REAL)), ROUND(SUM(x), 1) over a join
+        for item in ("SUM(CAST(a.allasido_perc AS REAL)) AS allasido",
+                     "ROUND(SUM(a.allasido_perc), 1) AS allasido",
+                     "SUM(a.allasido_perc * 2) AS allasido"):
+            sql = PAIRED_SQL.replace("SUM(a.allasido_perc) AS allasido", item)
+            model = Script(reply(sql), reply(ONCE_SQL))
+            out = record_table.compute(self.QUESTION, "", [source()], everything, model)
+            self.assertIn("allasido", [m["column"] for m in out["info"]["multiplied"]], item)
+            self.assertEqual(ONCE_SQL, out["info"]["sql"], item)
+        # two records paired in one expression: nothing to hold it to
+        paired = PAIRED_SQL.replace("SUM(a.allasido_perc) AS allasido",
+                                    "SUM(a.allasido_perc * b.allasido_perc) AS allasido")
+        found = record_table._aggregates(paired, ["beszallito", "jegyek", "allasido",
+                                                  "record_rows"])
+        self.assertEqual(["jegyek"], [f["column"] for f in found])
+
+    def test_a_spent_budget_starts_no_call_and_keeps_what_was_computed(self):
+        # 54/1 (AL1): the question's shared budget (gpu_gate.within)
+        model = Script(reply(ONCE_SQL))
+        with gpu_gate.within(0):
+            out = record_table.compute(self.QUESTION, "", [source()], everything, model)
+        self.assertEqual(([], True), (model.seen, out["info"]["out_of_time"]))
+        self.assertIn("its time for this question ran out", out["notes"][0])
+
+        def slow(system, user):
+            time.sleep(0.7)
+            return Script(reply(PAIRED_SQL))(system, user)
+
+        with gpu_gate.within(1.5):
+            out = record_table.compute(self.QUESTION, "", [source()], everything, slow)
+        self.assertEqual((1, True), (out["info"]["tries"], out["info"]["out_of_time"]))
+        self.assertEqual(["jegyek", "allasido"], out["info"]["multiplied_left"])
+        self.assertEqual(["allasido", "jegyek"], out["contexts"][0]["withheld"])
+        self.assertIn("The box left out allasido, jegyek", out["contexts"][0]["text"])
+
+        def cut(system, user):
+            time.sleep(0.6)
+            raise TimeoutError("the model call was not done within its time")
+
+        with gpu_gate.within(1.5):
+            out = record_table.compute(self.QUESTION, "", [source()], everything, cut)
+        self.assertEqual(1, out["info"]["tries"])
+        self.assertIn("its time for this question ran out", out["notes"][0])
+
 
 class PlannerTest(unittest.TestCase):
     def test_the_tool_is_offered_only_with_a_visible_register(self):
@@ -284,14 +331,89 @@ class PlannerTest(unittest.TestCase):
 
 
 class FakeGraph:
-    def __init__(self):
+    def __init__(self, revision=None):
         self.posts = []
+        self.revision = revision
 
     def post(self, path, body):
         self.posts.append((path, body))
         if path == "/query/records":
-            return {"sources": [source()], "truncated": False}
+            return {"sources": [source()], "truncated": False, "revision": self.revision}
         return {}
+
+
+WINDOW_SQL = (
+    "WITH s AS (SELECT *, LEAD(_row) OVER w AS next_row, LEAD(datum) OVER w AS next_date "
+    "FROM hibajegyek WINDOW w AS (PARTITION BY gep, hibakod ORDER BY datum, _row)) "
+    "SELECT karbantarto, count(*) AS esetek, group_concat(_row || ',' || next_row) "
+    "AS record_rows FROM s WHERE next_row IS NOT NULL "
+    "AND days_between(datum, next_date) BETWEEN 0 AND 7 GROUP BY karbantarto "
+    "ORDER BY karbantarto")
+
+
+class CacheTest(unittest.TestCase):
+    """A large register is read and loaded once per graph revision, never past the
+    caller's own check."""
+
+    def run_question(self, client, cache, revision):
+        run = orchestrator.Run(client, {"corpus_ids": ["c1"], "access": None}, everything,
+                               "Hungarian", message="Melyik karbantartó után tér vissza a "
+                                                    "hiba 7 napon belül?",
+                               record_sources=[dict(source(), rows=None, revision=revision)],
+                               table_model=Script(reply(REPEAT_SQL)), table_cache=cache)
+        run.run([{"tool": "records", "args": {"source": "Hibajegyek"}}])
+        return run
+
+    @staticmethod
+    def reads(client):
+        return sum(path == "/query/records" for path, _ in client.posts)
+
+    def test_rows_are_read_again_only_when_the_revision_changes(self):
+        cache, client = record_table.Cache(2), FakeGraph("b.1")
+        first = self.run_question(client, cache, "b.1")
+        second = self.run_question(client, cache, "b.1")
+        self.assertEqual(1, self.reads(client))
+        self.assertEqual(first.summary(), second.summary())
+        self.assertEqual(2, second.info()["record_tables"][0]["rows"])
+        client.revision = "b.2"
+        self.run_question(client, cache, "b.2")
+        self.assertEqual(2, self.reads(client))
+        # a read the graph could not name a revision for is never kept
+        client.revision = None
+        self.run_question(client, cache, None)
+        self.run_question(client, cache, None)
+        self.assertEqual(4, self.reads(client))
+
+    def test_kept_tables_follow_the_callers_check_and_each_question_has_its_own(self):
+        cache, rows = record_table.Cache(2), source()
+        hidden = {rows["rows"][0]["path"]}  # Kovács's first repair
+        for _ in range(2):
+            out = record_table.compute("?", "", [rows], everything, Script(reply(REPEAT_SQL)),
+                                       cache=cache)
+            self.assertEqual(120, out["info"]["records"])
+            self.assertIn("Kovács Béla", out["contexts"][0]["text"])
+        out = record_table.compute("?", "", [rows], lambda p: p not in hidden,
+                                   Script(reply(REPEAT_SQL)), cache=cache)
+        self.assertEqual(119, out["info"]["records"])
+        self.assertNotIn("Kovács Béla", out["contexts"][0]["text"])
+        self.assertEqual(2, len(cache._tables))
+
+    def test_a_large_register_pairs_records_with_a_window_function(self):
+        self.assertIn("never join a table to itself", record_table.prompt(
+            record_table.LARGE_TABLE_ROWS + 1))
+        self.assertIn("join the table to itself (FROM", record_table.prompt(120))
+        out = record_table.compute("?", "", [source()], everything, Script(reply(WINDOW_SQL)))
+        self.assertNotIn("error", out["info"])
+        self.assertIn("Kovács Béla", out["contexts"][0]["text"])
+        self.assertIn("Tóth Gergely", out["contexts"][0]["text"])
+
+    def test_settings_fall_back_safely(self):
+        self.assertEqual((4, 0, 32, 4), tuple(record_table.cache_size(v) for v in (
+            None, "0", "999", "sok")))
+        self.assertEqual((15.0, 1.0, 120.0, 15.0), tuple(record_table.sql_timeout(v) for v in (
+            None, "0", "1e9", "nan")))
+        self.assertEqual((200000, 200000), (record_table.max_rows(None),
+                                            record_table.max_rows("999999")))
 
 
 class RunTest(unittest.TestCase):
@@ -307,13 +429,41 @@ class RunTest(unittest.TestCase):
         contexts = run.output()
         self.assertEqual(record_table.ORIGIN, contexts[0]["origin"])
         self.assertEqual(5, len(contexts))
-        self.assertEqual(("/query/records", "hibajegyek", 5000),
+        self.assertEqual(("/query/records", "hibajegyek", 200000),
                          (client.posts[0][0], client.posts[0][1]["source"],
                           client.posts[0][1]["limit"]))
         info = run.info()
         self.assertEqual(2, info["record_tables"][0]["rows"])
         self.assertEqual("records", info["calls"][0]["tool"])
         self.assertIn("Kovács Béla", run.summary())
+
+    def test_a_spent_budget_ends_the_rounds_and_says_so_under_the_answer(self):
+        # 54/1 (AL1): the planning rounds and the tools share ADAPTER_ANALYST_BUDGET
+        run = orchestrator.Run(FakeGraph(), {"corpus_ids": ["c1"], "access": None},
+                               everything, "Hungarian", message="Melyik beszállító?",
+                               record_sources=[dict(source(), rows=None)],
+                               table_model=Script(reply(REPEAT_SQL)))
+        first = {"action": "tools", "more": True,
+                 "calls": [{"tool": "records", "args": {"source": "Hibajegyek"}}]}
+        with gpu_gate.within(0):
+            _, info = orchestrator.orchestrate(run, first,
+                                               lambda results: self.fail("replanned"))
+        self.assertEqual("out_of_time", info["stop"])
+        self.assertTrue(info["record_tables"][0]["out_of_time"])
+        self.assertTrue(orchestrator.budget_note(info, "Hungarian").startswith("A box azzal"))
+        self.assertIsNone(orchestrator.budget_note({"stop": "complete"}, "Hungarian"))
+        self.assertEqual((180, 300, 180, 180), tuple(orchestrator.analyst_budget(v) for v in (
+            None, "300", "5", "soon")))
+
+    def test_a_plan_that_ran_out_of_time_is_told_apart(self):
+        import socket
+        from unittest import mock
+        for error, timed_out in ((socket.timeout("slow"), True),
+                                 (gpu_gate.OutOfTime("spent"), True),
+                                 (ValueError("bad"), False)):
+            with mock.patch.object(orchestrator.llm, "_chat", side_effect=error):
+                self.assertIsNone(orchestrator.plan("Melyik?", []))
+            self.assertEqual(timed_out, orchestrator.plan_timed_out(), error)
 
     def test_without_a_register_the_tool_says_so(self):
         run = orchestrator.Run(FakeGraph(), {"corpus_ids": ["c1"]}, everything)

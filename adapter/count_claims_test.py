@@ -87,6 +87,41 @@ class WrongTest(unittest.TestCase):
         self.assertEqual(said("8 Punkte", [{"name": "T", "columns": ["Punkte"],
                                              "rows": [["1.234"], ["12.450,00"]]}]), [])
 
+    def test_a_count_with_a_word_between_or_a_value_after_it_is_held_too(self):
+        # AL14 (.69 DE 08): "Fünf … Rot" over four red points passed: the count was written
+        # "fünf der neun Ziffern", "davon sind fünf Rot", "fünf Änderungen sind kritisch (Rot)"
+        levels = ["Rot", "Rot", "Rot", "Rot", "Gelb", "Gelb", "Grün", "Grün", "Grün"]
+        points = ["1.4", "7.1", "11.2", "14.2", "6.2", "6.3", "2.1", "9.3", "13.1"]
+        de = [{"name": "Ampel", "columns": ["Ziffer", "Ampelstufe"],
+               "rows": [[point, level] for point, level in zip(points, levels)]}]
+        for text in ["Fünf der neun Ziffern tragen die Ampelstufe Rot.",
+                     "Von den neun Ziffern sind fünf Rot.", "Davon sind fünf Rot.",
+                     "Fünf Änderungen sind kritisch (Rot)."]:
+            [item] = count_claims.wrong(text, de)
+            self.assertEqual((item["said"], item["fix"]), ("Fünf" if text[0] == "F" else
+                                                           "fünf", 4), text)
+        for text in ["Vier der neun Ziffern tragen die Ampelstufe Rot.",
+                     "Davon sind vier Rot.", "Neun der neun Ziffern wurden geprüft.",
+                     "Zwei Ziffern sind Gelb.", "Fünf Änderungen betreffen den Preis.",
+                     "Sie erhalten zwei Rot-Hinweise pro Monat."]:
+            self.assertEqual(said(text, de), [], text)
+
+    def test_the_code_writes_the_one_count_the_tables_give(self):
+        levels = ["Rot", "Rot", "Rot", "Rot", "Gelb", "Gelb", "Grün", "Grün", "Grün"]
+        points = ["1.4", "7.1", "11.2", "14.2", "6.2", "6.3", "2.1", "9.3", "13.1"]
+        de = [{"name": "Ampel", "columns": ["Ziffer", "Ampelstufe"],
+               "rows": [[point, level] for point, level in zip(points, levels)]}]
+        text = "Fünf Ziffern sind Rot: 1.4, 7.1, 11.2, 14.2. Neun der neun Ziffern sind geprüft."
+        found = count_claims.wrong(text, de)
+        self.assertEqual(count_claims.repair(text, found),
+                         ("4 Ziffern sind Rot: 1.4, 7.1, 11.2, 14.2. Neun der neun Ziffern sind "
+                          "geprüft.", 1))
+        # two counts the tables give (the rows of the value, the points listed): none is written
+        text = "Fünf Ziffern sind Rot: 1.4, 7.1."
+        found = count_claims.wrong(text, de)
+        self.assertEqual([item["fix"] for item in found], [None])
+        self.assertEqual(count_claims.repair(text, found), (text, 0))
+
     def test_the_editor_is_told_the_tables_count(self):
         found = count_claims.wrong("Hat munkavállaló elszámolása.", TABLES)
         self.assertEqual(count_claims.ask(found),

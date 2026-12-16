@@ -206,6 +206,8 @@ The RAG service is reached over the loopback/host network and is never exposed
 externally; this adapter is the only thing in front of it.
 """
 import json
+import atexit
+import signal
 import base64
 import binascii
 import datetime
@@ -219,6 +221,7 @@ import ssl
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -523,7 +526,12 @@ _WD_ARMED = [False]
 
 CONTENT_PREFIX = "/api/v1/index/upsert/file/content/"
 
-MIRROR = MetaMirror(persist_path=META_PATH)
+try:
+    META_SAVE_DELAY = max(0.0, float(os.environ.get("ADAPTER_META_SAVE_DELAY", "2") or 0))
+except ValueError:
+    META_SAVE_DELAY = 0.0  # invalid: save synchronously, the safest
+MIRROR = MetaMirror(persist_path=META_PATH, save_delay=META_SAVE_DELAY)
+atexit.register(MIRROR.flush)
 _LAST_STATUS_TS = [time.time()]
 # Maps a pending RAG upload token -> the path it belongs to, so the mirror can
 # be finalized when the content is committed.
@@ -1160,6 +1168,16 @@ RECORD_PIN = (os.environ.get("ADAPTER_RECORD_PIN", "on") or "on").strip().lower(
 # windows, distinct counts. Only "off" switches it off.
 RECORD_TABLE = record_table.enabled(os.environ.get("ADAPTER_RECORD_TABLE"))
 RECORD_TABLE_ROWS = record_table.max_rows(os.environ.get("ADAPTER_RECORD_TABLE_ROWS"))
+# The rows and loaded tables of the last registers asked (per request and graph
+# revision): only the first question after an import waits for them. 0 keeps none.
+RECORD_TABLE_CACHE = record_table.Cache(
+    record_table.cache_size(os.environ.get("ADAPTER_RECORD_TABLE_CACHE")))
+# Seconds one query of the table tool may run (a time window over 200000 records).
+RECORD_TABLE_SQL_TIMEOUT = record_table.sql_timeout(
+    os.environ.get("ADAPTER_RECORD_TABLE_SQL_TIMEOUT"))
+# 54/1 (AL1): seconds the analyst planning rounds and tools of one question share
+# (orchestrator.analyst_budget); the answer is then made from what was worked out.
+ANALYST_BUDGET = orchestrator.analyst_budget(os.environ.get("ADAPTER_ANALYST_BUDGET"))
 # AJ12 (test 20): the register rows the codes of the chat's documents point to (a fault
 # code, a lot inside a lot range) go into its context (linked_records.py). Only "off"
 # switches it off.
@@ -3147,6 +3165,7 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     deep_info = None
     deep_note = []
     orchestrated = None  # (contexts, info) of the analyst-mode plan
+    plan_timed_out = False
     domain = None
     if action is None and APP_MODE == APP_ANALYST and GRAPH.enabled:
         try:
@@ -3164,9 +3183,13 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
         examples = orchestrator.planner_examples(domain)
         record_sources = _record_sources(req_scope, access)
         table_line = record_table.planner_line(record_sources)
-        planned = orchestrator.plan(query, history, lang, vocab, deep=DEEP_READ,
-                                    investigate=investigate_line, examples=examples,
-                                    table=table_line)
+        # 54/1 (AL1): the planning rounds and the tools share one budget
+        analysis_until = time.monotonic() + ANALYST_BUDGET
+        with gpu_gate.within(ANALYST_BUDGET):
+            planned = orchestrator.plan(query, history, lang, vocab, deep=DEEP_READ,
+                                        investigate=investigate_line, examples=examples,
+                                        table=table_line)
+        plan_timed_out = planned is None and orchestrator.plan_timed_out()
     deep_call = None
     doc_call = None
     if planned is not None and planned["action"] == "tools":
@@ -3185,7 +3208,8 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             lambda path: req_scope.contains_path(path) and check(path), lang,
             ORCHESTRATOR_MAX_FACTS, domain, name_join=GRAPH_NAME_JOIN, message=query,
             investigate=investigate, doc_refs=DOCUMENT_REFS, record_sources=record_sources,
-            table_rows=RECORD_TABLE_ROWS, followup=bool(history))
+            table_rows=RECORD_TABLE_ROWS, followup=bool(history),
+            table_cache=RECORD_TABLE_CACHE, table_timeout=RECORD_TABLE_SQL_TIMEOUT)
         if planned["action"] == "clarify":
             question = planned["question"]
             try:
@@ -3201,12 +3225,14 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             retrieval_query = planned["search"] or query
         if planned["calls"]:
             try:
-                orchestrated = orchestrator.orchestrate(
-                    run, planned,
-                    lambda results: orchestrator.plan(query, history, lang, vocab, results,
-                                                      deep=False,
-                                                      investigate=investigate_line,
-                                                      examples=examples, table=table_line))
+                with gpu_gate.within(max(0.0, analysis_until - time.monotonic())):
+                    orchestrated = orchestrator.orchestrate(
+                        run, planned,
+                        lambda results: orchestrator.plan(query, history, lang, vocab, results,
+                                                          deep=False,
+                                                          investigate=investigate_line,
+                                                          examples=examples,
+                                                          table=table_line))
             except orchestrator.Clarify as e:
                 return _clarify_result(user, drive, query, e.question, req_scope,
                                        session_scope, profile, conversation_id, agent, lang)
@@ -3844,6 +3870,19 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
                 answer, [context.get("text") for context in contexts or []], used_refs))
         citations = [citation for citation in citations
                      if str(citation["ref"]) in used_refs & valid_refs]
+    elif answer and office_arg is not None and gen_profile == "grounded":
+        # 54/12 (AL17, demo 02): the Office answer's source list holds the passages it cites,
+        # not every file the search brought (the reseller pack beside the demo folder);
+        # an answer citing none keeps the whole list; a profile is no file and stays, a
+        # figure of an uncited passage keeps that passage.
+        used_refs = {number for group in re.findall(r"\[[^\]\n]*#\d+[^\]\n]*\]", answer)
+                     for number in re.findall(r"#(\d+)", group)} & valid_refs
+        if used_refs:
+            used_refs |= set(office_grounding.figure_refs(
+                answer, [context.get("text") for context in contexts or []], used_refs))
+            citations = [citation for citation in citations
+                         if str(citation["ref"]) in used_refs
+                         or citation.get("origin") in llm.PROFILE_ORIGINS]
     # Only completed exchanges go into the conversation memory (an empty answer
     # from a disabled/unreachable model is not a turn worth remembering). The
     # history stays footer-free so audit blocks never leak into later prompts.
@@ -3872,6 +3911,13 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
     if claim_note:
         # B1 (Q10): "each only one" drawn from a cut table, whatever the prompt said.
         display = display + "\n\n> " + claim_note
+    budget_note = orchestrator.budget_note(
+        orchestrated[1] if orchestrated is not None else {"stop": "out_of_time"},
+        lang if lang is not None else llm.ANSWER_LANG) \
+        if display and (orchestrated is not None or plan_timed_out) else None
+    if budget_note:
+        # 54/1 (AL1): an honest partial answer: the analysis ran out of its time
+        display = display + "\n\n> " + budget_note
     if display and orchestrated is None and graph_info and graph_info.get("namesakes"):
         # Two people of one name must not read as one, whatever the model wrote.
         display = display + "\n\n" + "\n".join("> " + line for line in graph_info["namesakes"])
@@ -4177,7 +4223,12 @@ def _run_job(job_id, user, drive, query, top_k, lang, action=None, mode=None,
     except RagError as e:
         code, payload = e.status, e.body
     except Exception as e:  # noqa: BLE001
-        code, payload = 500, {"ok": False, "error": str(e)}
+        # AL1: the details go to the log, the user gets a code the UI words (no raw
+        # exception text), as for a task (Q6)
+        sys.stderr.write("[adapter] job %s failed: %s\n" % (job_id, "".join(
+            traceback.format_exception(type(e), e, e.__traceback__)).rstrip()))
+        code, payload = 500, {"ok": False, "error": "internal_error",
+                              "message": "the answer stopped on an internal error"}
     summary = dict(_answer_summary(payload if isinstance(payload, dict) else {}), status=code)
     if decision is not None:
         summary["task_recognition"] = _suggest_summary(decision, record)
@@ -5045,26 +5096,65 @@ def _task_job(job_id, user, drive, cancel_event=None):
         on_call()
         report = None
 
+        def run_phase(seconds, work):
+            """AK16 follow-up: `work(phase)` within its own time (the report, the deck and
+            the template fill each get one): (its value, whether the time ran out). A
+            model call or wait cut by the time comes up as a cancel of the task's model
+            and is told from a real cancel here: the value is then None."""
+            with office_task.Phase(cancel_event, seconds) as phase:
+                try:
+                    return work(phase), phase.expired
+                except Exception as e:  # noqa: BLE001 -- a stop the time caused
+                    if cancel_event.is_set() or not phase.timed_out():
+                        raise
+                    if not isinstance(e, (office_agent.AgentError, gpu_gate.OutOfTime,
+                                          gpu_gate.Aborted, llm.GenerationCancelled)) and \
+                            getattr(e, "code", None) != "cancelled":
+                        sys.stderr.write("[adapter] task %s: a phase out of time stopped on "
+                                         "%s: %s\n" % (job_id, type(e).__name__, e))
+                    return None, True
+
+        def written_report(work):
+            """The report of `work(phase)`; past the report phase's time the editor's text is
+            left out (the code words the report) and the result is partial."""
+            found, expired = run_phase(conf["report_seconds"], work)
+            if found is None:
+                found = task_report.describe(result, None, store=store, texts=texts)
+            if expired:
+                task_report.phase_limited(found, result, "report")
+            return found
+
         def plan_deck(report):
             # B3: a deck follows the slides the request or an outline file lists.
-            deck = deck_outline.plan(
-                report, result, query, texts,
-                office_task.SlotModel(slot, cancel_event, inner),
-                company=company_profile.document_facts(COMPANY.facts(),
-                                                       _clearance_of(access)),
-                store=store, sample=sample)
-            if deck:
-                report["deck"] = deck
-            if deck and DECK_RENDER.enabled and deck_vision.applies(report) and \
-                    not cancel_event.is_set():
-                # item 7: the model looks at the drawn slides; the code fixes what it names
-                JOBS.stage(user, drive, job_id, "deck_check", 0, 0)
-                deck_vision.check(
-                    report,
-                    lambda checked: office_task.render(
-                        checked, "pptx", master=_schedule_master(req_scope, access),
-                        logo=_company_logo()),
-                    DECK_RENDER.render, office_task.SlotModel(slot, cancel_event, inner))
+            def work(phase):
+                model = office_task.SlotModel(slot, phase.stop, inner)
+                deck = deck_outline.plan(
+                    report, result, query, texts, model,
+                    company=company_profile.document_facts(COMPANY.facts(),
+                                                           _clearance_of(access)),
+                    store=store, sample=sample)
+                if phase.expired:
+                    # a deck the time cut short is left out, not half made
+                    return
+                if deck:
+                    report["deck"] = deck
+                if deck and DECK_RENDER.enabled and deck_vision.applies(report) and \
+                        not cancel_event.is_set():
+                    # item 7: the model looks at the drawn slides; the code fixes what it names
+                    JOBS.stage(user, drive, job_id, "deck_check", 0, 0)
+                    deck_vision.check(
+                        report,
+                        lambda checked: office_task.render(
+                            checked, "pptx", master=_schedule_master(req_scope, access),
+                            logo=_company_logo()),
+                        lambda data, width=None: DECK_RENDER.render(
+                            data, width, abort=phase.stop, seconds=phase.left()),
+                        model)
+
+            _, expired = run_phase(conf["deck_seconds"], work)
+            if expired and not cancel_event.is_set():
+                task_report.phase_limited(report, result,
+                                          "deck_check" if report.get("deck") else "deck")
 
         if mode == "inventory" and not cancel_event.is_set():
             # The inventory's tables and texts are worded by the code: no editor call.
@@ -5077,19 +5167,20 @@ def _task_job(job_id, user, drive, cancel_event=None):
             # written from the result it refines and keeps its unnamed parts. X20: so is
             # a task over documents only whose planner found nothing to compute.
             JOBS.stage(user, drive, job_id, "report", 0, 0)
-            report = prose_task.finish(result, office_task.SlotModel(slot, cancel_event, inner),
-                                       texts, store=store, background=background,
-                                       context=request.get("context"),
-                                       previous=_refined_report(user, drive, request),
-                                       sender=_letter_sender(mine, access))
+            report = written_report(lambda phase: prose_task.finish(
+                result, office_task.SlotModel(slot, phase.stop, inner),
+                texts, store=store, background=background,
+                context=request.get("context"),
+                previous=_refined_report(user, drive, request),
+                sender=_letter_sender(mine, access)))
             if result["status"] == office_agent.DONE:
                 plan_deck(report)
         elif not cancel_event.is_set() and result["status"] in (office_agent.DONE,
                                                                 office_agent.PARTIAL):
             JOBS.stage(user, drive, job_id, "report", 0, 0)
-            report = task_report.describe(result, office_task.SlotModel(slot, cancel_event,
-                                                                        inner),
-                                          store=store, texts=texts, background=background)
+            report = written_report(lambda phase: task_report.describe(
+                result, office_task.SlotModel(slot, phase.stop, inner),
+                store=store, texts=texts, background=background))
             plan_deck(report)
         elif not cancel_event.is_set() and result["status"] == office_agent.FAILED:
             # K1: nothing was computed: the panel still says why and what is missing,
@@ -5104,9 +5195,14 @@ def _task_job(job_id, user, drive, cancel_event=None):
             if problem:
                 fill = sample_fill.broken(library, sample_fill.format_of(sample), problem)
             else:
-                fill = _task_fill(sample, sample_raw, result, store, texts, request,
-                                  office_task.SlotModel(slot, cancel_event, inner),
-                                  library, report, access)
+                fill, expired = run_phase(conf["template_seconds"], lambda phase: _task_fill(
+                    sample, sample_raw, result, store, texts, request,
+                    office_task.SlotModel(slot, phase.stop, inner),
+                    library, report, access))
+                if expired and not cancel_event.is_set() and (
+                        fill is None or fill.get("status") != sample_fill.FILLED):
+                    fill = sample_fill.timed_out(sample, sample_raw, library)
+                    task_report.phase_limited(report, result, "template")
         if cancel_event.is_set():
             code, payload = 499, {"ok": False, "kind": office_task.KIND, "error": "cancelled"}
         else:
@@ -6422,7 +6518,8 @@ def _suggest_passages(query, req_scope, access, within=None):
     score and whether it is written in another language than the request), its
     passages kept to the files of `within` when given. A search that fails gives
     none (the proposal goes by the file names)."""
-    out = {"content_paths": [], "content_scores": None, "content_foreign": None}
+    out = {"content_paths": [], "content_scores": None, "content_foreign": None,
+           "content_texts": None, "subject_passages": []}
     try:
         res = rag_post_json("/rag/search_context",
                             {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
@@ -6439,7 +6536,32 @@ def _suggest_passages(query, req_scope, access, within=None):
     out["content_paths"] = [c["source_path"] for c in contexts]
     out["content_scores"] = chat_focus.scores_of(contexts)
     out["content_foreign"] = chat_focus.foreign(query, contexts, llm.detect_lang)
+    out["content_texts"] = [c.get("text") or "" for c in contexts]
+    out["subject_passages"] = _subject_passages(query, req_scope, access, within)
     return out
+
+
+def _subject_passages(query, req_scope, access, within=None):
+    """AL9: [(path, text)] of a content search for the request's subject words alone
+    (office_suggest.subject_query), inside the caller's scope and access, for the
+    proposal's word evidence; [] when there are none or the search fails."""
+    subject = office_suggest.subject_query(query)
+    if not subject:
+        return []
+    try:
+        res = rag_post_json("/rag/search_context",
+                            {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
+                             "corpus_ids": list(req_scope.corpus_ids), "question": subject,
+                             "top_k": office_suggest.CONTENT_TOP_K,
+                             "max_context_tokens": office_suggest.CONTENT_TOKENS,
+                             "access": access.as_rag(), **chat_focus.SEARCH_OPTIONS})
+    except (RagError, OSError, ValueError) as e:
+        sys.stderr.write("[adapter] task proposal: subject search failed: %s\n" % e)
+        return []
+    return [(c["source_path"], c.get("text") or "")
+            for c in _visible_contexts(res.get("contexts") or [], access)
+            if c.get("source_path") and req_scope.contains_path(c["source_path"])
+            and (within is None or c["source_path"] in within)]
 
 
 def _suggest_identified(query, req_scope, access):
@@ -7333,6 +7455,37 @@ def _rag_call(req, timeout=600):
         raise RagError(e.code, body)
 
 
+# AL1: the ViVeSecBox frame socket rejects an HTTP error answer without its body, so the
+# page could only say that the box refused, not why. A page that asks for it (this
+# media type parameter in Accept, which the frame socket carries) gets a JSON error
+# answer as a 200 with its status under ERRORS_STATUS_KEY, and turns it back into the
+# error it was (src/lib/rag/frame-rejection.ts). Other callers keep the real status.
+ERRORS_IN_BODY = "vivesec-errors=body"
+ERRORS_STATUS_KEY = "vivesec_http_status"
+
+
+def _errors_in_body(headers):
+    return ERRORS_IN_BODY in (headers.get("Accept") or "").replace(" ", "").lower()
+
+
+# The real ViVeSecBox frame socket does not pass the Accept parameter on (a 400 of a
+# learnt source's save lost its reason through it), so the page also asks in the JSON
+# body: its first member is ERRORS_FIELD, taken off here before the body is read.
+ERRORS_FIELD = b'"vivesec_errors":"body"'
+
+
+def unmark_errors(raw):
+    """(asked, the body as the page meant it): the ERRORS_FIELD the page put first
+    in a JSON object body is taken off byte for byte."""
+    if raw[:1] == b"{" and raw[1:1 + len(ERRORS_FIELD)] == ERRORS_FIELD:
+        rest = raw[1 + len(ERRORS_FIELD):]
+        if rest[:1] == b",":
+            return True, b"{" + rest[1:]
+        if rest[:1] == b"}":
+            return True, b"{" + rest
+    return False, raw
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ViVeSecAIBox/1.0"
 
@@ -7343,6 +7496,11 @@ class Handler(BaseHTTPRequestHandler):
             # The number a new case was given (casenum.py) goes back with any
             # reply, a refusal after it included: the next request then names it.
             obj = dict(obj, case_ref_issued=issued)
+        if code >= 400 and isinstance(obj, dict) and (
+                getattr(self, "_errors_asked", False) or _errors_in_body(self.headers)):
+            # AL1: the tile's frame socket drops an error answer's body; the page asked
+            # for the error as a 200 with its status (ERRORS_IN_BODY)
+            obj, code = dict(obj, **{ERRORS_STATUS_KEY: code}), 200
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -7397,11 +7555,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise BodyTooLarge()
                 parts.append(self.rfile.read(n))
                 self.rfile.read(2)  # trailing CRLF of the chunk
-            return b"".join(parts)
+            return self._unmark(b"".join(parts))
         length = int(self.headers.get("Content-Length", "0") or 0)
         if length > MAX_BODY_BYTES:
             raise BodyTooLarge()
-        return self.rfile.read(length) if length else b""
+        return self._unmark(self.rfile.read(length) if length else b"")
+
+    def _unmark(self, raw):
+        asked, raw = unmark_errors(raw)
+        if asked:
+            self._errors_asked = True
+        return raw
 
     def _read_json(self):
         raw = self._read_body()
@@ -7431,6 +7595,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def parse_request(self):
         self._began = time.monotonic()
+        self._errors_asked = False
         return super().parse_request()
 
     def log_request(self, code="-", size="-"):
@@ -7953,6 +8118,9 @@ class Handler(BaseHTTPRequestHandler):
         if len(body) > matrix_relay.MAX_BODY:
             self._send(413, {"ok": False, "error": "request body too large"})
             return
+        if self._errors_asked:
+            # The gateway behind answers the page: it reads the same request.
+            body = b"{" + ERRORS_FIELD + (b"," + body[1:] if body[1:2] != b"}" else body[1:])
         MATRIX_RELAY.forward(self, body)
 
     def _ui_init(self):
@@ -12372,7 +12540,8 @@ class Handler(BaseHTTPRequestHandler):
                        {"ok": False, "error": "bad_request"})
             return
         try:
-            body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            body = json.loads(self._unmark(self.rfile.read(length)).decode("utf-8")) \
+                if length else {}
         except (ValueError, UnicodeDecodeError):
             body = None
         if not isinstance(body, dict):
@@ -13105,6 +13274,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 self._send(400, {"ok": False, "error": "incomplete"})
                 return None
+        raw = self._unmark(raw)
         try:
             payload = json.loads(raw.decode("utf-8")) if raw else {}
         except (UnicodeDecodeError, ValueError):
@@ -14367,6 +14537,13 @@ def main():
     print("  GPU broker  :", "127.0.0.1:%d (background model calls wait for chat)"
           % broker_port if broker_port else "off")
     print("  Graph       :", GRAPH.url or "off")
+    def _on_sigterm(signum, frame):
+        raise KeyboardInterrupt
+
+    try:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    except (ValueError, OSError):
+        pass
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -14374,6 +14551,7 @@ def main():
         httpd.shutdown()
     finally:
         httpd.server_close()
+        MIRROR.flush()
 
 
 if __name__ == "__main__":

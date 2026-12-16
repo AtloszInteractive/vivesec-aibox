@@ -394,7 +394,63 @@ class TaskScopeTest(TaskHttpCase):
         self.assertEqual((status, body["error"]), (404, "missing"))
 
 
+class Hanging:
+    """AK16 follow-up: the model of a task whose calls that `hangs(system)` says wait, as a
+    stuck model server would, until the call's abort event is set (the cut the gate makes)."""
+
+    def __init__(self, inner, hangs):
+        self.inner, self.hangs = inner, hangs
+        self.hung = []
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def __call__(self, system, user, **kwargs):
+        if self.hangs(system):
+            self.hung.append(system[:40])
+            event = gpu_gate.abort_event()
+            if event is None or not event.wait(20):
+                raise AssertionError("a hung call was never cut")
+            raise llm.GenerationCancelled("generation cancelled")
+        return self.inner(system, user, **kwargs)
+
+
+def _is_editor(system):
+    return not system.startswith(("You choose", "You are the planner",
+                                  "You are the table analyst"))
+
+
 class TaskRunTest(TaskHttpCase):
+    def test_a_report_phase_past_its_time_leaves_the_editors_text_out_and_the_result_partial(self):
+        # AK16 follow-up (53/6): the editor's call stuck; the task is not "running" for 2 hours
+        self.model = Hanging(RoleModel(group_plan()), _is_editor)
+        with patch.object(self.service, "OFFICE_TASK",
+                          dict(self.service.OFFICE_TASK, report_seconds=1.0)):
+            started = time.monotonic()
+            job_id = self.finished()
+        self.assertLess(time.monotonic() - started, 12)
+        status, view = self.task("get", job_id)
+        self.assertEqual((status, view["task_status"]), (200, "partial"))
+        self.assertEqual(self.call("GET", "/api/v1/ui/jobs")[1]["jobs"][0]["status"], "done")
+        draft = view["draft"]
+        self.assertEqual(draft["editor"]["status"], "failed")
+        self.assertEqual(draft["stop_code"], task_report.PHASE_LIMIT)
+        self.assertIn(task_report.phrase("stop_phase_report", draft["lang"]), draft["stop_line"])
+        self.assertEqual(view["result"]["tables"][0]["rows"], [["X", 15], ["Y", 7]])
+        self.assertEqual(view["outputs"], ["report"])
+
+    def test_a_cancel_in_the_report_phase_is_still_a_cancel(self):
+        self.model = Hanging(RoleModel(group_plan()), _is_editor)
+        status, body = self.ask()
+        self.assertEqual(status, 202, body)
+        deadline = time.time() + 10
+        while not self.model.hung and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(self.model.hung)
+        status, body = self.call("POST", "/api/v1/ui/jobs/cancel", {"job_id": body["job_id"]})
+        self.assertEqual((status, body["cancel_requested"]), (202, True))
+        status, done = self.wait(body["job_id"])
+        self.assertEqual((done["status"], done["error"]), ("cancelled", "cancelled"))
     def test_a_task_runs_in_the_task_class_and_keeps_its_draft(self):
         status, body = self.ask()
         self.assertEqual((status, body["kind"], body["files"]), (202, office_task.KIND, 1))
@@ -1645,6 +1701,25 @@ class TaskProseTest(TaskHttpCase):
         return ["|".join(part for part in re.findall(r"<a:t>([^<]*)</a:t>", z.read(n).decode())
                          if part) for n in names]
 
+    def test_a_deck_phase_past_its_time_leaves_the_deck_out_and_the_result_partial(self):
+        # AK16 follow-up (53/6): the deck's writer stuck; the text of the report stays
+        self.model = Hanging(
+            ProseModel(plan(steps=[]), prose_text(), deck_fill({}, {})),
+            lambda system: system.startswith(("You fill the slides", "You design a presentation",
+                                              "You choose the OUTLINE")))
+        with patch.object(self.service, "OFFICE_TASK",
+                          dict(self.service.OFFICE_TASK, deck_seconds=1.0)):
+            started = time.monotonic()
+            _, view = self.run_task(FIVE_SLIDES)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertTrue(self.model.hung)
+        draft = view["draft"]
+        self.assertEqual((view["task_status"], draft["stop_code"]),
+                         ("partial", task_report.PHASE_LIMIT))
+        self.assertIn(task_report.phrase("stop_phase_deck", draft["lang"]), draft["stop_line"])
+        self.assertFalse(draft.get("deck"))
+        self.assertTrue(draft["summary"])
+
     def test_a_deck_on_the_requested_five_slides_from_one_product_sheet(self):
         self.model = ProseModel(
             plan(steps=[]), prose_text(),
@@ -1697,7 +1772,7 @@ class TaskProseTest(TaskHttpCase):
         class Renderer:
             enabled = True
 
-            def render(self, data, width=None):
+            def render(self, data, width=None, **bounds):
                 drawn.append(width)
                 return [png] * len(zipfile.ZipFile(io.BytesIO(data)).read(
                     "ppt/presentation.xml").split(b"<p:sldId ")[1:])
@@ -1726,6 +1801,45 @@ class TaskProseTest(TaskHttpCase):
         _, view = self.run_task("Készíts prezentációt a termékadatlapból.")
         self.assertNotIn("vision", self.model.roles())
         self.assertEqual(len(view["draft"]["deck"]["slides"]), 5)
+
+    def test_a_deck_check_past_its_time_keeps_the_deck_as_planned_and_the_result_partial(self):
+        # AK16 follow-up (53/6): the renderer stuck on the slide pictures
+        drawn = []
+
+        class StuckRenderer:
+            enabled = True
+
+            def render(self, data, width=None, abort=None, seconds=None):
+                drawn.append(seconds)
+                self.stopped = abort.wait(20)
+                return None
+
+        design = json.dumps({"title": "FL-Konzol", "company": None, "slides": [
+            {"kind": "cover", "title": "Az FL-200 bírja a terhet"},
+            {"kind": "bullets", "title": "Erős és tartós", "bullets": ["Porszórt acél"]},
+            {"kind": "bullets", "title": "Teherbírás", "bullets": ["45 kg"]},
+            {"kind": "bullets", "title": "Garancia", "bullets": ["5 év"]},
+            {"kind": "closing", "title": "Kérdések"}]}, ensure_ascii=False)
+        self.model = ProseModel(plan(steps=[]), prose_text(), design=design,
+                                vision=json.dumps({"issues": []}))
+        renderer = StuckRenderer()
+        renderer.stopped = None
+        with patch.object(self.service, "DECK_RENDER", renderer), \
+                patch.object(self.service, "OFFICE_TASK",
+                             dict(self.service.OFFICE_TASK, deck_seconds=5.0)):
+            started = time.monotonic()
+            _, view = self.run_task("Készíts prezentációt a termékadatlapból.")
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertTrue(renderer.stopped, (view["draft"]["stop_line"], self.model.roles()))
+        self.assertEqual(len(drawn), 1)
+        self.assertLessEqual(drawn[0], 5.0)
+        draft = view["draft"]
+        self.assertEqual((view["task_status"], draft["stop_code"]),
+                         ("partial", task_report.PHASE_LIMIT))
+        self.assertIn(task_report.phrase("stop_phase_deck_check", draft["lang"]),
+                      draft["stop_line"])
+        self.assertEqual(len(draft["deck"]["slides"]), 5)
+        self.assertNotIn("vision", self.model.roles())
 
     def test_no_usable_text_is_never_done(self):
         self.model = ProseModel(
@@ -1869,8 +1983,10 @@ class TaskDocxSampleTest(TaskHttpCase):
             self.assertEqual(self.upload(path, raw)[0], 202)
         self.worker.drain()
 
-    def run_task(self, sample, marking, filling):
+    def run_task(self, sample, marking, filling, wrap=None):
         self.model = DocxFillModel(marking, filling)
+        if wrap is not None:
+            self.model = wrap(self.model)
         status, body = self.call("POST", "/api/v1/ui/ask", {
             "query": "Készítsd el a 2026. december 3-i napi jelentést a minta szerint.",
             "task": {"folders": [], "files": [DAILY], "sample": {"path": sample}}})
@@ -1910,6 +2026,25 @@ class TaskDocxSampleTest(TaskHttpCase):
             score = template_score.score(os.path.join(folder, "napi_jelentes"), path)
         self.assertTrue(template_score.clean(score), template_score.summary_line(score))
         self.assertEqual(score["blocks"]["output"], score["blocks"]["sample"])
+
+    def test_a_template_phase_past_its_time_gives_the_own_report_and_a_partial_result(self):
+        # AK16 follow-up (53/6): the sample's marker call stuck; the finished report stays
+        with patch.object(self.service, "OFFICE_TASK",
+                          dict(self.service.OFFICE_TASK, template_seconds=1.0)):
+            started = time.monotonic()
+            _, view = self.run_task(DOCX_SAMPLE, {"variable": [], "repeat": []}, {"slots": {}},
+                                    wrap=lambda model: Hanging(
+                                        model, lambda system: system.startswith(
+                                            "You read a Word document")))
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual((view["template"]["status"], view["template"]["notices"]),
+                         ("fallback", [{"code": "template_time_limit"}]))
+        self.assertEqual((view["task_status"], view["outputs"]), ("partial", ["report"]))
+        draft = view["draft"]
+        self.assertEqual(draft["stop_code"], task_report.PHASE_LIMIT)
+        self.assertIn(task_report.phrase("stop_phase_template", draft["lang"]),
+                      draft["stop_line"])
+        self.assertEqual(view["result"]["tables"][0]["name"], "Napi mutatók")
 
     def test_the_planner_reads_what_the_sample_asks_for(self):
         self.run_task(DOCX_SAMPLE, {"variable": [], "repeat": []}, {"slots": {}})

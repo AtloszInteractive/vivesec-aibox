@@ -33,6 +33,7 @@ import asked_figures
 import billed_offset
 import figure_owner
 import name_guard
+import name_anchor
 import net_gross
 import prompt_echo
 import record_twice
@@ -578,7 +579,15 @@ _LANG_MARKERS = {
                   "hogy", "meg", "mikor", "hol", "miért", "vagy", "csak"),
     "English": ("the", "is", "was", "are", "what", "which", "how", "much",
                 "many", "does", "did", "and", "of", "in", "to", "for", "a",
-                "who", "when", "where"),
+                "who", "when", "where",
+                # AL15: imperative and wh-less English questions ('Show me the
+                # átvételi jegyzőkönyv for the Győr project') carried no marker, so the
+                # Hungarian terms in them made the answer Hungarian.
+                "me", "with", "about", "from", "that", "this", "it", "have", "has",
+                "had", "show", "give", "tell", "find", "summarize", "summarise",
+                "explain", "compare", "between", "there", "can", "could", "should",
+                "would", "do", "whose", "their", "its", "any", "whom", "if", "or",
+                "my", "our"),
     "Danish": ("er", "var", "og", "hvad", "hvilket", "hvilken", "hvor",
                "mange", "meget", "har", "en", "et", "på", "af", "til", "ikke",
                "med", "om", "der", "det"),
@@ -593,6 +602,7 @@ _LANG_TIEBREAK = {"Hungarian": "áíóúÁÍÓÚ"}
 # A unique letter can come from a name ('What did the Győr office report?'): the
 # function words of another language outweigh it only by at least this margin.
 _LANG_CHAR_MARGIN = 2
+_ENGLISH_OVER_TERMS = 1.5
 # Test 5 (Q1, UC26): a Hungarian question naming English terms or titles ('a chain of
 # custody és a statute of limitations követelményeit') must stay Hungarian. The words
 # inside such a phrase (articles, prepositions, 'and') weigh half; the article 'a' of
@@ -624,6 +634,12 @@ def detect_lang(text):
         scores[lang] = sum(0.5 if t in weak else 1 for t in tokens if t in marks)
     best = max(scores, key=lambda k: scores[k])
     tied = [k for k, v in scores.items() if v == scores[best]]
+    # AL15: Hungarian words inside an English question (names, terms) are not a Hungarian
+    # question: with no Hungarian function word and English ones present, it is English.
+    if (lettered == "Hungarian" or not lettered) and not scores["Hungarian"] \
+            and scores["English"] >= _ENGLISH_OVER_TERMS and best == "English" \
+            and len(tied) == 1:
+        return "English"
     if lettered:
         if (best != lettered and len(tied) == 1
                 and scores[best] >= scores[lettered] + _LANG_CHAR_MARGIN):
@@ -1499,6 +1515,9 @@ def condense(question, history, lang=None):
         return question, False
     if _CHAT_ONLY_MARKER in line.upper():
         return question, True
+    # the rewrite's "Sava György" for the user's "Száva György" (name_anchor)
+    line, _ = name_anchor.anchor(line, name_anchor.Reference(
+        name_anchor.user_texts(question, history)))
     return line, False
 
 
@@ -1862,6 +1881,7 @@ def lead_note(left, lang):
 
 GROUPING_FIXED_LABEL = "(number grouping: fixed)"
 GROUPING_NOTED_LABEL = "(number grouping: noted)"
+NAME_ANCHORED_LABEL = "(names: set to the sources' spelling)"
 # 35/4: a broken grouping no reading restores does not go out unmarked.
 GROUPING_NOTES = {
     "Hungarian": "A válaszban hibásan tagolt szám szerepel (%s): egy számjegy hiányozhat "
@@ -2123,7 +2143,8 @@ def _faults_41(answer, question, contexts):
     """The 41/3 checks' weight of an answer asked again (see _checked_answer)."""
     return 3 * (len(asked_figures.missing(answer, question, _source_texts(contexts),
                                           asked_figures.box_margins(contexts),
-                                          asked_figures.box_surpluses(contexts)))
+                                          asked_figures.box_surpluses(contexts),
+                                          asked_figures.box_withheld(contexts)))
                 + len(record_twice.found(answer, contexts) if contexts else [])
                 + len(billed_offset.found(answer, contexts or ()))) + \
         _absent_weight(absence_check.found(answer, contexts) if contexts else [])
@@ -2167,7 +2188,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
     # (AD6, UC29) a record called missing from a file that holds it
     unasked = asked_figures.missing(content, question, documents,
                                     asked_figures.box_margins(contexts),
-                                    asked_figures.box_surpluses(contexts)) if content else []
+                                    asked_figures.box_surpluses(contexts),
+                                    asked_figures.box_withheld(contexts)) if content else []
     twice = record_twice.found(content, contexts) if content and contexts else []
     offset = billed_offset.found(content, contexts or ()) if content else []
     absent = absence_check.found(content, contexts) if content and contexts else []
@@ -2351,7 +2373,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                 notes.extend(fixed)
         left = (asked_figures.missing(content, question, documents,
                                       asked_figures.box_margins(contexts),
-                                      asked_figures.box_surpluses(contexts))
+                                      asked_figures.box_surpluses(contexts),
+                                      asked_figures.box_withheld(contexts))
                 if asked_41[0] else [],
                 record_twice.found(content, contexts) if asked_41[1] else [],
                 billed_offset.found(content, contexts) if asked_41[2] else [],
@@ -2431,6 +2454,13 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
         content, collapsed = answer_guard.collapse_degenerate(content)
         if collapsed:
             sys.stderr.write("[adapter] answer: %d degenerate runs collapsed\n" % collapsed)
+        # a name the question and the sources write, misspelt by the model ("Sava" for
+        # "Száva"); the earlier answers are no reference (one may hold the slip itself)
+        content, renamed = name_anchor.anchor(content, name_anchor.Reference(
+            name_anchor.user_texts(question, history) + _source_texts(contexts),
+            names_only=True))
+        if renamed:
+            labels.append(NAME_ANCHORED_LABEL)
     if content and spelling.mode() != "off":
         spelled = lang or detect_lang(answer_guard.prose(content)) or script_lang
         content, stats = spelling.check(content, spelled, allowed, ask=_spell_ask)

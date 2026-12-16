@@ -18,10 +18,14 @@ come from the graph, never from the model.
 """
 import json
 import re
+import sys
+import threading
 import time
 import unicodedata
 
+import gpu_gate
 import llm
+import name_anchor
 import record_table
 from dossier import TEXT as DOSSIER_TEXT
 
@@ -310,6 +314,23 @@ _TEXT = {
               "foresp\u00f8rgslen blev sprunget over.",
         "de": "Graphsuche: \u201e%s\u201c ist keine bekannte Art oder Beziehung, daher wurde "
               "diese Abfrage \u00fcbersprungen.",
+    },
+    # 54/1 (AL1): the analysis ran out of its shared time (ADAPTER_ANALYST_BUDGET)
+    "budget": {
+        "en": "The box answered with what it could work out within its time for this "
+              "question; some of the computation did not finish. Ask a narrower question "
+              "(one figure at a time) for the rest.",
+        "hu": "A box azzal v\u00e1laszolt, amit a k\u00e9rd\u00e9sre sz\u00e1nt "
+              "idej\u00e9n bel\u00fcl ki tudott sz\u00e1molni; a sz\u00e1m\u00edt\u00e1s "
+              "egy r\u00e9sze nem k\u00e9sz\u00fclt el. A t\u00f6bbihez tegyen fel "
+              "sz\u0171kebb k\u00e9rd\u00e9st (egyszerre egy adatra).",
+        "da": "Boksen svarede med det, den kunne beregne inden for sin tid til "
+              "sp\u00f8rgsm\u00e5let; en del af beregningen blev ikke f\u00e6rdig. Stil et "
+              "sn\u00e6vrere sp\u00f8rgsm\u00e5l (et tal ad gangen) for resten.",
+        "de": "Die Box hat mit dem geantwortet, was sie in der f\u00fcr diese Frage "
+              "vorgesehenen Zeit berechnen konnte; ein Teil der Berechnung wurde nicht "
+              "fertig. Stellen Sie f\u00fcr den Rest eine engere Frage (eine Zahl auf "
+              "einmal).",
     },
     "ranking": {
         "en": "Graph statistics -- number of distinct linked entities, counted over the "
@@ -753,6 +774,46 @@ def partial_claim_note(answer, info, lang=None):
     return _t("partial_claim", LANG_CODES.get(lang or "", "en")) % ", ".join(claims[:3])
 
 
+# 54/1 (AL1): the planning rounds and the tools of one question share one time budget.
+# M10 ("beszállító több soron") ran ~11 minutes: every planning call (PLAN_TIMEOUT), every
+# query try of every register call (record_table) and every round had its own time-out,
+# and they added up, with the GPU queue's wait inside each. When the budget is spent no
+# further call starts; the answer is made from what was worked out, with budget_note.
+DEFAULT_BUDGET = 180
+
+
+def analyst_budget(raw):
+    """ADAPTER_ANALYST_BUDGET: seconds the planning and the tools of one question may take
+    together (30-1800). Unset or invalid: DEFAULT_BUDGET (invalid logged)."""
+    text = (raw or "").strip()
+    if not text:
+        return DEFAULT_BUDGET
+    try:
+        value = int(text)
+    except ValueError:
+        value = None
+    if value is None or not 30 <= value <= 1800:
+        sys.stderr.write("[adapter] ADAPTER_ANALYST_BUDGET=%r is not 30-1800 seconds: %d\n"
+                         % (raw, DEFAULT_BUDGET))
+        return DEFAULT_BUDGET
+    return value
+
+
+def out_of_time():
+    """The question's budget (gpu_gate.within) has no room for another model call."""
+    left = gpu_gate.remaining()
+    return left is not None and left < gpu_gate.MIN_CALL_SECONDS
+
+
+def budget_note(info, lang=None):
+    """The note under an answer whose analysis ran out of its budget; None otherwise."""
+    info = info or {}
+    if info.get("stop") != "out_of_time" and not any(
+            t.get("out_of_time") for t in info.get("record_tables") or ()):
+        return None
+    return _t("budget", LANG_CODES.get(lang or "", "en"))
+
+
 # -- the domain profile ----------------------------------------------------------
 _PROFILE = {"at": 0.0, "profile": None, "client": None}
 
@@ -1008,6 +1069,7 @@ def plan(question, history, lang=None, vocab="", results="", deep=False, investi
     register is visible. `examples`: planner_examples(profile); None: the neutral ones."""
     if llm.GENERATE == "off":
         return None
+    _PLAN.timed_out = False
     values = _example_values(examples)
     system = _fill(PLANNER, dict(
         values, vocabulary=vocab, investigate=investigate or "", table=table or "",
@@ -1027,9 +1089,59 @@ def plan(question, history, lang=None, vocab="", results="", deep=False, investi
     try:
         content, _, _ = llm._chat(system, user, timeout=PLAN_TIMEOUT, stream=False,
                                   num_predict=600, response_format="json")
-    except Exception:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001
+        # 54/1 (AL1): a plan that did not fit its time is said under the answer
+        _PLAN.timed_out = isinstance(e, TimeoutError) or \
+            isinstance(getattr(e, "reason", None), TimeoutError)
         return None
-    return parse_plan(content)
+    parsed = parse_plan(content)
+    if parsed is None:
+        return None
+    # "Sava György" for the "Száva György" the user wrote finds nobody (name_anchor)
+    return anchor_plan(parsed, name_anchor.Reference(
+        name_anchor.user_texts(question, history) + [results or ""]))
+
+
+_NAME_ARGS = ("entity", "a", "b", "name", "start")
+
+
+def anchor_plan(parsed, reference):
+    """The plan with the names its calls and its search misspell set to the spelling of
+    `reference` (name_anchor)."""
+    def name(value):
+        return name_anchor.anchor(value, reference, capitalized_only=False)[0] \
+            if isinstance(value, str) else value
+
+    def side(value):
+        return dict(value, name=name(value["name"])) \
+            if isinstance(value, dict) and "name" in value else value
+
+    calls = []
+    for call in parsed["calls"]:
+        args = dict(call["args"])
+        for key in _NAME_ARGS:
+            if key in args:
+                args[key] = side(args[key]) if isinstance(args[key], dict) else name(args[key])
+        if "steps" in args:
+            args["steps"] = [side(step) for step in args["steps"]]
+        if "terms" in args:
+            args["terms"] = [name(term) for term in args["terms"]]
+        if "question" in args:
+            args["question"] = name_anchor.anchor(args["question"], reference)[0]
+        calls.append(dict(call, args=args))
+    out = dict(parsed, calls=calls)
+    for key in ("search", "question"):
+        if out.get(key):
+            out[key] = name_anchor.anchor(out[key], reference)[0]
+    return out
+
+
+_PLAN = threading.local()
+
+
+def plan_timed_out():
+    """Whether this thread's last plan() call ran out of time (54/1)."""
+    return bool(getattr(_PLAN, "timed_out", False))
 
 
 def orchestrate(run, first, replan, max_rounds=MAX_ROUNDS):
@@ -1049,9 +1161,14 @@ def orchestrate(run, first, replan, max_rounds=MAX_ROUNDS):
         if round_no == max_rounds:
             run.stop = "max_rounds"
             break
+        if out_of_time():
+            # 54/1: the question's budget is spent: no further planning round
+            run.stop = "out_of_time"
+            break
         nxt = replan(run.summary())
         if not nxt or nxt["action"] != "tools":
-            run.stop = (nxt or {}).get("action") or "invalid"
+            run.stop = "out_of_time" if nxt is None and plan_timed_out() else \
+                (nxt or {}).get("action") or "invalid"
             break
         # A planner that repeats itself has nothing further to look up.
         nxt = dict(nxt, calls=run.fresh(nxt["calls"]))
@@ -1096,7 +1213,8 @@ class Run:
 
     def __init__(self, client, scope_body, visible, lang=None, max_facts=40, prof=None,
                  name_join=False, message="", investigate=None, doc_refs=(),
-                 record_sources=None, table_model=None, table_rows=None, followup=False):
+                 record_sources=None, table_model=None, table_rows=None, followup=False,
+                 table_cache=None, table_timeout=None):
         self.client = client
         self.scope = scope_body
         self.visible = visible
@@ -1107,6 +1225,10 @@ class Run:
         self.record_sources = list(record_sources or [])
         self.table_model = table_model or _table_model
         self.table_rows = table_rows or record_table.DEFAULT_MAX_ROWS
+        # record_table.Cache shared by the questions (None: rows read on each), and the
+        # seconds one of its queries may run.
+        self.table_cache = table_cache
+        self.table_timeout = table_timeout or record_table.SQL_TIMEOUT
         self.record_tables = []
         # A message that continues the conversation (the planner's wording resolves it).
         self.followup = bool(followup)
@@ -2149,19 +2271,34 @@ class Run:
             return 0
         sources, truncated = [], False
         for chosen in record_table.pick(self.record_sources, args.get("source")):
-            res = self.query("records", source=chosen["id"], limit=self.table_rows)
+            res = self._record_rows(chosen)
             sources += res.get("sources") or []
             truncated = truncated or bool(res.get("truncated"))
         question = self.message or args.get("question") or ""
         # The planner's standalone wording resolves a follow-up; on a first question it
         # only adds its own reading ("több gyártósoron (különböző gépeken)").
         out = record_table.compute(question, (args.get("question") or "") if self.followup
-                                   else "", sources, self.visible, self.table_model, truncated)
+                                   else "", sources, self.visible, self.table_model, truncated,
+                                   cache=self.table_cache, timeout=self.table_timeout)
         self.record_tables.append(out["info"])
         self.notes.extend(out["notes"])
         self.table.extend(out["contexts"])
         self._call_labels = set(out["labels"])
         return len(out["contexts"])
+
+    def _record_rows(self, chosen):
+        """The rows of one register (/query/records), from the table cache while the
+        graph's revision of them is the one this question's summary was read at."""
+        params = {"source": chosen["id"], "limit": self.table_rows}
+        if self.table_cache is None:
+            return self.query("records", **params)
+        request = dict(self.scope, **params)
+        if self.doc_refs:
+            request["doc_refs"] = list(self.doc_refs)
+        res = self.table_cache.rows(request, chosen.get("revision"),
+                                    lambda: self.query("records", **params))
+        self.documents.update(res.get("documents") or {})
+        return res
 
     def investigate(self, args):
         """The level-by-level investigation table of one starting point: one row

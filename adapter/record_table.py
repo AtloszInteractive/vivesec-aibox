@@ -32,18 +32,32 @@ multiplied by a constant is asked again once with what is wrong; a figure still 
 left out of the result, and the answer is told not to state it.
 
 The model never writes into the tables and sees only what the caller may see.
+
+A register of 200000 records takes seconds to fetch and load, so the rows and the
+loaded tables are kept (Cache): the rows under the graph's revision of them and
+the exact request (the caller's scope and access in it), the tables also under
+the records this caller's own check let through on this question; a question
+works on its own copy of them (TableStore.clone), so nothing of one shows in
+another. A write in the graph gives a new revision and the rows are read again.
 Stdlib only.
 """
+import collections
+import hashlib
 import json
 import re
+import threading
 import unicodedata
 
 import group_checks
+import gpu_gate
 import sql_repair
 import tablestore
 
 ORIGIN = "record-table"
-DEFAULT_MAX_ROWS = 5000
+MAX_ROWS = 200000
+DEFAULT_MAX_ROWS = MAX_ROWS
+DEFAULT_CACHE = 4
+MAX_CACHE = 32
 MAX_SOURCES = 4
 MAX_LISTED_SOURCES = 6
 MAX_LISTED_COLUMNS = 30
@@ -54,7 +68,30 @@ MAX_IDS_PER_ROW = 12
 MAX_CITED = 30
 ROWS_COLUMN = "record_rows"
 NUM_PREDICT = 900
-SQL_TIMEOUT = 5.0
+SQL_TIMEOUT = 15.0
+MAX_SQL_TIMEOUT = 120.0
+# Above this many records a self-join for "follows within N days" runs for
+# minutes (each record paired with every other of its group): the prompt asks
+# for a window function instead.
+LARGE_TABLE_ROWS = 20000
+
+PAIRING_JOIN = (
+    "- records that follow or repeat each other: join the table to itself (FROM t a JOIN t b "
+    "ON a._row <> b._row AND ...), pair the records the question pairs (the same thing, the "
+    "same code ...), keep b after a, and for \"within N days\" days_between(a.date, b.date) "
+    "BETWEEN 0 AND N (a gap of N+1 days is outside); a value the question attributes to the "
+    "first event (who did it, what it was) comes from a, one attributed to the later one "
+    "from b;\n")
+PAIRING_WINDOW = (
+    "- records that follow or repeat each other: the tables are large, so never join a table "
+    "to itself; take each record's next one with a window function over the records the "
+    "question pairs (the same thing, the same code ...): WITH s AS (SELECT *, LEAD(_row) "
+    "OVER w AS next_row, LEAD(date) OVER w AS next_date FROM t WINDOW w AS (PARTITION BY "
+    "thing, code ORDER BY date, _row)) SELECT ... FROM s WHERE next_row IS NOT NULL, and for "
+    "\"within N days\" days_between(date, next_date) BETWEEN 0 AND N (a gap of N+1 days is "
+    "outside); a value the question attributes to the first event (who did it, what it was) "
+    "comes from the record itself, one attributed to the later one from LEAD(column) OVER w; "
+    "the records of a pair: _row || ',' || next_row;\n")
 
 PROMPT = (
     "You answer a question about a register of records by writing ONE SQLite query. The "
@@ -63,12 +100,7 @@ PROMPT = (
     "The query computes the whole answer:\n"
     "- grouping and counting: GROUP BY, COUNT(*), COUNT(DISTINCT column), SUM, HAVING (\"which "
     "X appears with more than one Y\" = GROUP BY X HAVING COUNT(DISTINCT Y) > 1);\n"
-    "- records that follow or repeat each other: join the table to itself (FROM t a JOIN t b "
-    "ON a._row <> b._row AND ...), pair the records the question pairs (the same thing, the "
-    "same code ...), keep b after a, and for \"within N days\" days_between(a.date, b.date) "
-    "BETWEEN 0 AND N (a gap of N+1 days is outside); a value the question attributes to the "
-    "first event (who did it, what it was) comes from a, one attributed to the later one "
-    "from b;\n"
+    "{pairing}"
     "- a record with an empty value stays out of a grouping or pairing by that column "
     "(column IS NOT NULL AND column <> ''), never out of a count or sum by another "
     "column;\n"
@@ -122,14 +154,91 @@ def max_rows(raw):
         value = int(str(raw or "").strip())
     except ValueError:
         return DEFAULT_MAX_ROWS
-    return max(1, min(value, 20000))
+    return max(1, min(value, MAX_ROWS))
+
+
+def cache_size(raw):
+    """How many requests' rows (and as many loaded tables) are kept; 0 keeps none.
+    Unset or invalid: DEFAULT_CACHE."""
+    try:
+        value = int(str(raw if raw is not None else "").strip())
+    except ValueError:
+        return DEFAULT_CACHE
+    return max(0, min(value, MAX_CACHE))
+
+
+def sql_timeout(raw):
+    """Seconds one query may run; unset or invalid: SQL_TIMEOUT."""
+    try:
+        value = float(str(raw or "").strip())
+    except ValueError:
+        return SQL_TIMEOUT
+    if value != value:
+        return SQL_TIMEOUT
+    return max(1.0, min(value, MAX_SQL_TIMEOUT))
 
 
 def visible_sources(res, visible):
     """The sources of a /query/records answer (rows: false) with a folder the
-    caller may see (`visible(path)`)."""
-    return [s for s in (res or {}).get("sources") or []
+    caller may see (`visible(path)`), each with the answer's `revision` (None:
+    its rows are read again on every question)."""
+    revision = (res or {}).get("revision")
+    return [dict(s, revision=revision) for s in (res or {}).get("sources") or []
             if any(visible(f) for f in s.get("folders") or [])]
+
+
+class Cache:
+    """The rows of the last /query/records requests and the tables loaded of them.
+
+    rows(request, revision, fetch): the answer of `request` (the whole body: the
+    caller's scope and access are in it), kept while the graph's revision of the
+    data is `revision`; a None revision is never kept. The loaded tables are kept
+    under those rows and the records the caller's own check let through, so a
+    question never sees a row its check hides. Thread-safe."""
+
+    def __init__(self, size=DEFAULT_CACHE):
+        self.size = max(0, min(int(size), MAX_CACHE))
+        self._lock = threading.Lock()
+        self._rows = collections.OrderedDict()    # request -> (revision, answer)
+        self._tables = collections.OrderedDict()  # (sources, visible rows) -> _Loaded
+        self.hits = self.misses = 0
+
+    def rows(self, request, revision, fetch):
+        if not self.size or revision is None:
+            return fetch()
+        key = json.dumps(request, sort_keys=True, default=str)
+        with self._lock:
+            kept = self._rows.get(key)
+            if kept is not None and kept[0] == revision:
+                self._rows.move_to_end(key)
+                self.hits += 1
+                return kept[1]
+            self.misses += 1
+        res = fetch()
+        with self._lock:
+            if res.get("revision") is not None:
+                self._rows[key] = (res["revision"], res)
+                self._rows.move_to_end(key)
+            else:
+                self._rows.pop(key, None)
+            while len(self._rows) > self.size:
+                self._rows.popitem(last=False)
+        return res
+
+    def table(self, key, build):
+        """The tables loaded under `key`, built once; the caller clones them."""
+        with self._lock:
+            kept = self._tables.get(key)
+            if kept is not None:
+                self._tables.move_to_end(key)
+                return kept
+        built = build()
+        with self._lock:
+            self._tables[key] = built
+            self._tables.move_to_end(key)
+            while len(self._tables) > self.size:
+                self._tables.popitem(last=False)
+        return built
 
 
 def planner_line(sources):
@@ -204,17 +313,42 @@ def _shown(value):
 
 
 class _Loaded:
-    def __init__(self):
-        self.store = tablestore.TableStore(sql_timeout=SQL_TIMEOUT)
+    def __init__(self, timeout=SQL_TIMEOUT, store=None):
+        self.store = store or tablestore.TableStore(sql_timeout=timeout)
         self.records = {}  # (table, _row) -> (source, row)
         self.by_row = {}   # _row -> [(table, source, row)], for a result naming no table
         self.tables = []
+        # every source it was loaded of: kept alive while it is cached (its key holds
+        # their id())
+        self.sources = []
+
+    def copy(self):
+        """These tables in a store of their own (the records, never written, shared)."""
+        other = _Loaded(store=self.store.clone())
+        other.records, other.by_row, other.tables = self.records, self.by_row, self.tables
+        other.sources = self.sources
+        return other
 
 
-def _load(sources, visible):
-    loaded = _Loaded()
+def _load(sources, visible, timeout=SQL_TIMEOUT, cache=None):
+    shown, digest = [], hashlib.sha256()
+    keep = cache is not None and cache.size > 0
     for source in sources:
-        rows = [r for r in source.get("rows") or [] if visible(r.get("path") or "")]
+        rows = source.get("rows") or []
+        kept = [n for n, r in enumerate(rows) if visible(r.get("path") or "")]
+        shown.append((source, [rows[n] for n in kept]))
+        if keep:
+            digest.update(("%d:%d:%s;" % (id(source), len(rows), ",".join(map(str, kept))))
+                          .encode())
+    if not keep:
+        return _fill(_Loaded(timeout), shown)
+    return cache.table((timeout, digest.hexdigest()),
+                       lambda: _fill(_Loaded(timeout), shown)).copy()
+
+
+def _fill(loaded, shown):
+    for source, rows in shown:
+        loaded.sources.append(source)
         if not rows or not source.get("columns"):
             continue
         entry = loaded.store.load(source.get("id") or source.get("title") or "records",
@@ -236,6 +370,13 @@ def _ask(model, system, user):
         return "MODEL ERROR: %s" % type(e).__name__
 
 
+def _out_of_time():
+    """54/1 (AL1): the shared budget of the question (gpu_gate.within) has no room for
+    another call."""
+    left = gpu_gate.remaining()
+    return left is not None and left < gpu_gate.MIN_CALL_SECONDS
+
+
 def _run_sql(store, sql):
     try:
         return store.query(sql), None, sql
@@ -249,7 +390,11 @@ def _run_sql(store, sql):
         return None, str(error), sql
 
 
-_AGGREGATE = re.compile(r"(?is)\b(count|sum|total)\s*\(\s*(distinct\b)?([^()]*)\)")
+_AGGREGATE = re.compile(r"(?is)\b(count|sum|total)\s*\(\s*(distinct\b)?((?:[^()]|\([^()]*\))*)\)")
+# 54/1: a wrapper that keeps the aggregate's size: ROUND(SUM(x), 1), COALESCE(SUM(x), 0)
+_WRAP_BEFORE = re.compile(r"(?is)\b(?:round|abs|coalesce|ifnull)\s*\(\s*$")
+_WRAP_AFTER = re.compile(r"(?s)\s*(?:,\s*-?\d+(?:\.\d+)?\s*)?\)")
+_QUALIFIER = re.compile(r'(?<![\w."])(?:\w+)\s*\.\s*(?=["`\[]?[^\W\d]\w*)')
 _ALIAS = re.compile(r'(?is)\s*(?:as\s+)?["`\[]?([^\W\d]\w*)["`\]]?\s*(?=,|\bfrom\b|$)')
 _TIMES_AFTER = re.compile(r"(?s)\s*\*\s*(\d+(?:\.\d+)?)")
 _TIMES_BEFORE = re.compile(r"(?s)(\d+(?:\.\d+)?)\s*\*\s*$")
@@ -264,13 +409,22 @@ _TOLERANCE = 0.005
 def _aggregates(sql, columns):
     """[{column, kind, arg}] of the result columns the query makes with an aggregate as
     a select item of its own: kind "count" (COUNT without DISTINCT), "sum" (SUM or TOTAL
-    of one column, `arg`) or "scaled" (a count multiplied by a constant: a quantity no
-    column holds). An aggregate inside a larger expression (a ratio, a HAVING) is none."""
+    of one column or, 54/1, of an expression of one table's columns such as SUM(a * b),
+    `arg`; `expression` True then) or "scaled" (a count multiplied by a constant: a
+    quantity no column holds). A wrapper that keeps the size (ROUND, ABS, COALESCE,
+    IFNULL) is looked through; an aggregate inside a larger expression (a ratio, a HAVING)
+    is none."""
     sql = sql or ""
     out, seen = [], set()
     for match in _AGGREGATE.finditer(sql):
         function, distinct, arg = match.group(1).lower(), match.group(2), match.group(3)
         start, end, factor = match.start(), match.end(), None
+        wrapped = _WRAP_BEFORE.search(sql[:start])
+        if wrapped:
+            closed = _WRAP_AFTER.match(sql, end)
+            if not closed:
+                continue
+            start, end = wrapped.start(), closed.end()
         times = _TIMES_AFTER.match(sql, end)
         before = _TIMES_BEFORE.search(sql[:start])
         if times:
@@ -304,6 +458,14 @@ def _aggregates(sql, columns):
             if found:
                 seen.add(column)
                 out.append({"column": column, "kind": "sum", "arg": found.group(1)})
+            elif (arg or "").strip() and ";" not in arg and not re.search(
+                    r"(?i)\bselect\b", arg) and len(set(re.findall(
+                        r"(?<![\w.])([^\W\d]\w*)\s*\.\s*[^\W\d]", arg))) <= 1:
+                # the columns of one record (SUM(a.db * a.ar)); two aliases (a.x * b.y)
+                # pair two records: no total to hold it to
+                seen.add(column)
+                out.append({"column": column, "kind": "sum", "expression": True,
+                            "arg": _QUALIFIER.sub("", arg).strip()})
     return out
 
 
@@ -318,17 +480,20 @@ def _number(value):
         return None
 
 
-def _column_total(loaded, arg, rows=None):
+def _column_total(loaded, arg, rows=None, expression=False):
     """The total of |arg| over the records of the table that holds the column (over the
-    `rows` numbers only, when given); None when no loaded table holds it."""
+    `rows` numbers only, when given); None when no loaded table holds it. 54/1: with
+    `expression`, |arg| is an expression of one table's columns (SUM(a * b)), taken
+    over the first table that has them all."""
     for table, _, _ in loaded.tables:
         where = ""
         if rows is not None:
             where = " WHERE _row IN (%s)" % ",".join(str(n) for n in sorted(rows)) \
                 if rows else " WHERE 0"
+        value = arg if expression else '"%s"' % arg.replace('"', "")
         try:
-            found = loaded.store.query('SELECT TOTAL(ABS("%s")) FROM "%s"%s' % (
-                arg.replace('"', ""), table, where))
+            found = loaded.store.query('SELECT TOTAL(ABS(%s)) FROM "%s"%s' % (
+                value, table, where))
         except tablestore.TableError:
             continue
         return float(found["rows"][0][0] or 0)
@@ -360,7 +525,7 @@ def multiplied(loaded, sql, result):
         if spec["kind"] == "count":
             whole = records
         else:
-            whole = _column_total(loaded, spec["arg"])
+            whole = _column_total(loaded, spec["arg"], expression=spec.get("expression"))
             if whole is None:
                 continue
         bad = None
@@ -369,7 +534,8 @@ def multiplied(loaded, sql, result):
             if spec["kind"] == "count":
                 own = len(cited) if cited else None
             else:
-                own = _column_total(loaded, spec["arg"], cited) if cited else None
+                own = _column_total(loaded, spec["arg"], cited,
+                                    expression=spec.get("expression")) if cited else None
             for bound, what in ((whole, "all the records"), (own, "the records of its row")):
                 if bound is not None and abs(value) > bound * (1 + _TOLERANCE) + _TOLERANCE:
                     bad = (label(row), value, bound, what)
@@ -408,21 +574,38 @@ def _without(result, drop):
                 rows=[[row[i] for i in keep] for row in result["rows"]])
 
 
-def compute(question, standalone, sources, visible, model, truncated=False):
+def compute(question, standalone, sources, visible, model, truncated=False, cache=None,
+            timeout=SQL_TIMEOUT):
     """The contexts and notes of one table question.
 
     question    the user's message; standalone: the planner's wording ("" when same)
     sources     /query/records sources with rows
     visible     path -> bool, the adapter's own check of every row
     model       (system, user) -> reply text
+    cache       a Cache: the tables loaded of these same rows are reused
+    timeout     seconds one query may run
     Returns {"contexts", "notes", "info", "labels"}."""
-    loaded = _load(sources, visible)
+    loaded = _load(sources, visible, timeout, cache)
+    try:
+        return _compute(loaded, question, standalone, model, truncated)
+    finally:
+        loaded.store.close()
+
+
+def prompt(records):
+    """The query writer's instructions for tables of `records` records in all."""
+    pairing = PAIRING_WINDOW if records > LARGE_TABLE_ROWS else PAIRING_JOIN
+    return PROMPT.replace("{pairing}", pairing).replace("{functions}",
+                                                         tablestore.FUNCTION_HELP)
+
+
+def _compute(loaded, question, standalone, model, truncated):
     info = {"sources": [s.get("id") for _, s, _ in loaded.tables],
             "records": sum(n for _, _, n in loaded.tables), "tries": 0}
     if not loaded.tables:
         info["error"] = "no visible records"
         return {"contexts": [], "notes": [], "info": info, "labels": []}
-    system = PROMPT.replace("{functions}", tablestore.FUNCTION_HELP)
+    system = prompt(info["records"])
     asked = "QUESTION: %s" % question
     if standalone and _fold(standalone) != _fold(question):
         asked += "\n(as a standalone question: %s; where the two differ, the QUESTION " \
@@ -430,11 +613,18 @@ def compute(question, standalone, sources, visible, model, truncated=False):
     base = "TABLES:\n%s\n\n%s" % (loaded.store.schema_text(sample_rows=SAMPLE_ROWS), asked)
     user, result, error, sql, computes, empty_checked = base, None, None, "", "", False
     while info["tries"] < MAX_TRIES:
+        if _out_of_time():
+            # 54/1 (AL1): the question's shared budget is spent: no call that cannot run
+            info["out_of_time"] = True
+            error = error or "its time for this question ran out"
+            break
         info["tries"] += 1
         reply = _ask(model, system, user)
         new_sql, new_computes = parse_reply(reply)
         if not new_sql:
-            error = "the reply held no query"
+            error = "its time for this question ran out" \
+                if reply.startswith("MODEL ERROR") and _out_of_time() else \
+                "the reply held no query"
             user = base + "\n\nYour reply held no query. Reply with the JSON object only."
             continue
         if result is not None and new_sql == sql:
@@ -478,6 +668,10 @@ def _held_to_records(loaded, base, system, model, info, result, sql, computes):
     info["multiplied"] = [{k: v for k, v in item.items() if k in ("column", "kind", "value",
                                                                      "bound")}
                           for item in bad]
+    if _out_of_time():
+        info["out_of_time"] = True
+        info["multiplied_left"] = [item["column"] for item in bad]
+        return _without(result, {item["column"] for item in bad}), sql, computes, bad
     info["tries"] += 1
     reply = _ask(model, system, "%s\n\nYOUR PREVIOUS QUERY:\n%s\n%s" % (
         base, sql, _multiplied_hint(bad, records)))
@@ -571,7 +765,7 @@ def _contexts(loaded, result, computes, from_text, truncated, info, left_out=())
     if left_out:
         notes.append("The box left out %s: the query counted records more than once (a join "
                      "repeats a record for each row it matches) or made up a quantity no "
-                     "column holds, and asked again did not set it right. Do not state, "
+                     "column holds, and the box could not set it right. Do not state, "
                      "estimate or compute these figures; say that the box could not count "
                      "them reliably." % ", ".join(sorted({item["column"] for item in left_out})))
     keyless = _keyless_note(loaded, info.get("sql"))
@@ -599,7 +793,9 @@ def _contexts(loaded, result, computes, from_text, truncated, info, left_out=())
                  "display": "\n".join(lines[:3]) or body[0],
                  "source_path": path, "title": first_source.get("title") or "records",
                  "corpus_id": (first_row or {}).get("corpus_id"), "page_number": None,
-                 "chunk_id": None, "score": 1.0, "origin": ORIGIN}]
+                 "chunk_id": None, "score": 1.0, "origin": ORIGIN,
+                 # 54/1: what the answer must not give (asked_figures.box_withheld)
+                 "withheld": sorted({item["column"] for item in left_out})}]
     for t, n in cited[:MAX_CITED]:
         source, row = loaded.records[(t, n)]
         contexts.append({"text": _row_text(source["columns"], row["values"]),

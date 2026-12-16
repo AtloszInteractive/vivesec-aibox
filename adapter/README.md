@@ -59,6 +59,7 @@ $env:ADAPTER_PORT="8088"; $env:RAG_URL="http://127.0.0.1:8090"; python adapter/s
 | `ADAPTER_TENANT_ID`          | `default`               | pinned tenant                    |
 | `ADAPTER_DRIVE_PREFIX`       | `/storage/drives`       | virtual drive root prefix        |
 | `ADAPTER_META_PATH`          | *(in-memory)*           | mirror JSON path (persist)       |
+| `ADAPTER_META_SAVE_DELAY`    | `2`                     | seconds to coalesce mirror saves (0 = every change; flushed at shutdown) |
 | `ADAPTER_WATCHDOG_SECONDS`   | `90`                    | status watchdog window           |
 | `ADAPTER_MAX_CONTEXT_TOKENS` | `4000`                  | query context budget             |
 | `ADAPTER_CHAT_TOP_K`         | *(unset: the request's)* | passages of an Office chat question (1..20; Spark qwen4: `10`) |
@@ -1949,7 +1950,8 @@ below) carry `display`, the verbatim rows of their file: the source card's snipp
 (X31); the card still cites the table's path.
 
 **Questions over an imported register** (`record_table.py`, `ADAPTER_RECORD_TABLE`,
-default `on`, `ADAPTER_RECORD_TABLE_ROWS`, default 5000; 52/10, AJ10): "Melyik
+default `on`, `ADAPTER_RECORD_TABLE_ROWS`, default and most 200000, earlier 5000;
+52/10, AJ10): "Melyik
 karbantartó javítása után tér vissza ugyanaz a hiba 7 napon belül?" over 120 fault
 tickets imported into the Matrix named the trap or said there was none: the import
 (E28) makes people and identifiers of a row, so a time window between two tickets of
@@ -1974,6 +1976,20 @@ graph info carries the query. A query that never runs gives a note instead (no
 count, ranking or "none" as if every record had been checked). Records imported
 before their row was kept are read back from their text (their mapped columns only,
 said in the result) until the source is imported again. Only `off` switches it off.
+Large registers (a BV export of more than 100000 rows): 5000 rows were read and the
+rest dropped with only a note to the model. Up to 200000 rows are now read; fetching
+and loading so many takes seconds (about 10 s for 200000 on a laptop), so the rows
+are kept per request (the caller's scope and access in it) under the graph's
+`revision` of them (`/query/records` returns it, null when a write ended during the
+read; the planner's summary carries it), and the loaded tables per those rows and
+the records this caller's own check let through on this question
+(`ADAPTER_RECORD_TABLE_CACHE`, default 4 requests, 0 keeps none). Each question
+queries a copy of the tables of its own (`TableStore.clone`, SQLite's backup), so its
+result tables never show in another. Only the first question after an import (or any
+graph write) waits for the rows. A query may run `ADAPTER_RECORD_TABLE_SQL_TIMEOUT`
+seconds (default 15, earlier 5); above 20000 records in all the prompt pairs records
+that follow each other with `LEAD ... OVER (PARTITION BY ... ORDER BY date, _row)`
+instead of a self-join (which ran for over 20 s on 200000 rows).
 53/2 (AK7): "Melyik beszállító alkatrésze hibázik több soron?" came back with 7-15
 times the tickets (Fertő 296 of 120 tickets in all) and a downtime of tickets × 10.
 Every result is now held to the records: over a join (a self-join, or a second
@@ -1986,6 +2002,38 @@ wrong is left out of it with a note telling the answer not to state or estimate 
 (`record_tables[].multiplied`, `multiplied_left`). The prompt also keeps a record with
 an empty value only out of the grouping by that column (not out of a count by another
 one) and asks for the identifiers the records of a result row share (a lot).
+54/1 (AL1): a `SUM` (or `TOTAL`) of an expression of one record's columns
+(`SUM(a.qty * a.price)`, `SUM(CAST(x AS REAL))`) and an aggregate wrapped in `ROUND`,
+`ABS`, `COALESCE` or `IFNULL` are held to the records the same way; an expression
+pairing two records (`a.x * b.y`) is not checked. A column left out is passed to the
+answer checks (`withheld` on the `record-table` context): the asked-figure check
+(`asked_figures.py`) does not call it missing, and an answer saying "a box nem tudta
+megbízhatóan megszámolni" / "could not count" counts as answered.
+
+**One time budget for the analysis** (`ADAPTER_ANALYST_BUDGET`, seconds, default 180,
+30-1800; 54/1, AL1): Matrix M10 ran ~11 minutes and ended without an answer: every
+planning call (120 s), every query try of every `records` call (120 s, up to 4 per
+call) and every round had a time-out of its own, and they added up with the GPU
+queue's wait inside each. The planning rounds and the tools of one question now share
+one budget (`gpu_gate.within`): a call starts only with time left and its time-out is
+what is left; when it is spent no further round or query starts (`stop: out_of_time`,
+`record_tables[].out_of_time`), a register result already computed is kept (a figure
+still to be asked again is left out, as above), and the answer is made from what was
+worked out with a note under it in the user's language (also when the first planning
+call itself ran out of its time, `orchestrator.plan_timed_out`). The answer's own calls keep
+`ADAPTER_ANSWER_TIMEOUT` and `ADAPTER_ANSWER_CHECK_BUDGET`.
+
+**An error answer through the tile's frame socket** (54/1, AL1): the ViVeSecBox frame
+socket rejects an HTTP error answer without its body, so the page could only say "the
+box refused, the ViVeSecBox did not pass on the reason". A request whose `Accept`
+holds `application/json;vivesec-errors=body` (the UI's frame path sends it) gets a
+JSON error answer as a 200 with its status under `vivesec_http_status`; the page turns
+it back into the error it was. The real frame socket drops the `Accept` parameter, so
+the UI also puts `"vivesec_errors":"body"` first in a JSON request body; the adapter
+and the gateway take it out before reading the body (the adapter puts it back when it
+relays to the Matrix). The tunnel gateway does the same for the Matrix (it asks the
+adapter for the real status, so a 401 still drops the token). A chat job that fails on an unexpected error answers
+`internal_error` (the details go to the log, as for a task), worded by the UI.
 
 **A named record in the context** (`record_pin.py`, `ADAPTER_RECORD_PIN`, default
 `on`; test 8, X16): "Hány óra telt el az ML-2026-0456 munkalap bejelentése és a
@@ -2037,8 +2085,14 @@ candidate writes and nothing speaks against it; at most 3, best first. Each goes
 in after the documents' last passage as a `LINKED RECORD` context (origin
 `record-pin`, `display` the row): the file, its columns, the row verbatim, the
 keys that tie it, and the rule to name it in the answer where it bears on the
-question. A row already pinned is not repeated; the weakest search passages give
-way when the budget is short. `linked_records` in the response's debug; a failed
+question. A row already pinned as a named record is not repeated; the weakest
+search passages give way when the budget is short. A step of the named record
+(`linked_via`: a `LINKED RECORD <id>` of an identifier the record names, e.g. the
+product code `VF-300` on every row of that product) does not count as pinned
+(test 22, AL12: it said only that its rows apply, so the range and the tie were
+never given and the answer left them out): the rows linked here and the rows
+that speak against the case (another lot, another fault code) are taken out of
+it, and a step left without a row goes. `linked_records` in the response's debug; a failed
 lookup leaves the passages. Only `off` switches it off.
 
 **Proactive chat** (`proactive.py`, `ADAPTER_PROACTIVE`, default `on`): an
@@ -3075,7 +3129,13 @@ that a query filters on what the data holds, not on what the sample rows show. A
 table shown by its first rows says so ("the first 3 of its 12 rows shown; the table
 holds all 12"), and the planner is told a step's query reads every row: it never
 asks whether the rest of a table can be had (X21, test 8: UC14's planner saw 3 of
-12 requirements and asked back). The
+12 requirements and asked back). A text column is typed as numbers when every cell
+reads as one; a figure with a single group of three ("30.000", "1,500") is read as
+the column writes its other figures (54/5, AL6: "30.000" beside "1 500" was 30, so the
+price list said "Kontrollvizsgálat 30" and every leaflet looked outdated): thousands
+when the column groups so elsewhere (a space grouping, a decimal comma, "1.234.567";
+for a comma "2.5") or, with nothing against it, when the header names a currency or a
+price ("Díj (Ft)", "Fee"); otherwise as before ("30.000" a decimal, "1,234" text). The
 adapter runs it as a background job (`office_task.py`, `service._task_worker`).
 It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
 `ADAPTER_OFFICE_AGENT=on` only; otherwise every call below is 403
@@ -3538,7 +3598,46 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   (`latest_records.py`): an output with one row per item whose row gives a date of an
   earlier record, not the latest record's date of the same label, fails
   (`control_item_latest`); a document naming more items of one kind (a list) is no
-  record of any of them. `item_checks.validity` keeps an item's latest validity too (a
+  record of any of them as a whole: its sections are (a line naming one of them begins
+  the section of that item: every certificate in one file, a log line). AL4 (the .69
+  test: the renewal was a document, the register the steps read still held the expired
+  date, the result "done"): an id is a source table's key value in its other forms too
+  ("ME 04", "ME04", "ME-004" for "ME-04"), and a text naming key values is a record of
+  those only (a reference standard or another certificate's number beside the device is
+  not). The items' records are a task table (`item_records`: item_id, record_file,
+  date_label, date_value, latest) every prompt lists with the facts (`ITEM RECORDS`; a
+  step takes an item's latest date with a scalar subquery, MAX(date_value) of its
+  latest = 1 rows), so a step reads the latest
+  record also when it is a document; a row that calls an item expired or due (a short
+  verdict cell, "yes" under a header asking it, or a list of due items titled so) while
+  its latest record runs past the request's last date (else today) fails
+  (`control_item_superseded`), with or without the earlier dates in the row. A request
+  asking about tolerances gets the documents' written deviations beyond their
+  tolerance as facts (`tolerance_checks.py`, `OUT OF TOLERANCE`: "+23 V" against the
+  certificate's or the item's register row's "±2 V", the same unit; a superseded
+  certificate left out; a deviation equal to the tolerance is within it), and a result
+  no row of which names such an item fails (`control_tolerance_missing`).
+  AL8 (test 22, O1: a renewed licence under a new number;
+  `renewed_items.py`): a row's date tied to its source record (a validity column's
+  row dated that day, holding one of the row's words or ids, or the only record of
+  that day of a document whose text names the row's holder) has a later record of
+  the same item when another source row holds the record's kind (its cells without a
+  digit) and the holder (in its cells or its document's text): the row fails
+  (`control_item_renewed`); a row tied to nothing, or naming the item by its kind
+  only, is not judged. With a window in the request (below), the sources' validity
+  dates within it that no row of a list of them carries fail
+  (`control_window_missing`; a record a later one of the same kind and holder, or of
+  the same id, replaces is not asked for). AL8 (`window_checks.py`): the window the
+  request names ("a következő 90 napban", "60 napon belül", "in the next 3 months",
+  "within 30 days", "in den nächsten 90 Tagen", "de næste 90 dage", or "…-ig",
+  "until", "bis", "indtil" before or after a date) is counted from the box's date,
+  given to every prompt (`WINDOW:`), and a row of an output dated after its end in
+  its expiry column (the one date column whose header names an expiry, a due date
+  or a deadline, else the only date column) fails (`control_window_beyond`); a
+  request asking its rows in date order ("lejárat szerint rendezve", "sorted by
+  expiry date", "nach Ablaufdatum sortiert") gets them in that order from the engine
+  (earliest first, `control_window_sorted`, passed), and an output whose order it
+  cannot set fails (`control_window_order`). `item_checks.validity` keeps an item's latest validity too (a
   renewed certificate is not expired). A comparison table (`value_compare.py`: a
   verdict column, "eltér" / "egyezik" or yes/no under a header asking it, and two
   value columns the code reads in one form: time ranges, "8–12" = "8:00-12:00" =
@@ -3556,7 +3655,13 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   "±0,05 mm", "12 000 Ft/fm"). A query's `CAST(x AS REAL|INTEGER|NUMERIC...)` runs as
   `checked_cast` (SQLite's value); a text whose figure it reads otherwise ("0,05" as 0,
   "18.000 Ft" as 18) is the step's `unread_numbers`, and the analyst is asked once to read
-  it with `norm_value` (`UNREAD_NUMBERS_AGAIN`; the same query back keeps it);
+  it with `norm_value` (`UNREAD_NUMBERS_AGAIN`; the same query back keeps it). So is the
+  value a `replace()`/`trim()` chain stripped before the CAST, read as `norm_value`
+  reads it (54/5, AL6: `CAST(replace(replace("Fee", ',', ''), '.', '') AS REAL)` made
+  "HUF 8,000.00" 800000, a figure the CAST alone cannot tell wrong). The question names
+  what the CAST gave beside what the value writes ("'HUF 8,000.00' (the CAST gives
+  800000, it writes 8000)"): named alone, the model judged its query right and sent it
+  back unchanged;
   one of at least three rows that differs in every row while the code cannot compare
   its values (no list of exceptions) fails as suspicious
   (`control_compare_all_differ`); a cell holding its own column's header or a
@@ -3578,7 +3683,39 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   holding one value in every row paired with a source table by its key (an item code;
   a total row pairs with none), while that table gives those keys different values in
   a column holding that value, fails (`control_uniform_lookup`: USD 19 for all four
-  extra work items);
+  extra work items); (54/10, AL13) an output whose title says it lists only the missing
+  or faulty items ("Fehlende Belege", "Hiányzó bizonylatok", "Missing receipts") loses
+  the rows with an "OK" cell and no cell that says a finding, taken out by the engine
+  (`_trim_clear_rows`, a passed `control_clear_trimmed` says so: asked of the model, the
+  filter came back inverted), and one that names every item of a source table fails
+  (`control_full_list`);
+  a count in a text of the rows of one value ("davon sind fünf Rot", "fünf der neun
+  Ziffern ... Rot") is held to the table like any count, and a wrong one with one count
+  the tables give is written by the code (54/10, AL14, `count_claims.repair`);
+  AL7 (the .69 test: "done" with no item and "all fine"): a request
+  asking for a list or a table whose result holds no row of data in any table (each is
+  empty, or its rows only say that nothing was found, or a total of 0) fails
+  (`control_empty_list`); an empty list of exceptions beside a table of data passes;
+  54/4 (AL5): the rows whose item has no counterpart ("nincs
+  szerződés") are set aside first, so "Nem" under "Adószám egyezik-e" in every compared
+  row fails too;
+- 54/7 (the .69 test, AL10; `overlap_checks.py`, no model; the reviewer sees it first,
+  what remains is `incomplete`): an output listing what is left out (excluded, not
+  billed, rejected, kizárt, nem elszámolható, nicht abrechenbar… in its title or step
+  name) that shares an item code (letters and digits: T-105) with another output
+  counting it (its row holds a figure other than 0) fails (`control_left_out_counted`:
+  an extra work item both billed and listed as not billable); a status list without
+  figures, or a table whose title says it holds both, is neither side;
+- 54/4 (the .69 test, AL5; `field_checks.py`, no model; the reviewer first, then
+  `incomplete`): an output column of values (no text, quote, note or reason column)
+  filled with whole sentences or points of the documents, or headed as an identifier (a
+  tax number) with none written in its cells, fails (`control_field_slipped`); what the
+  reviewer leaves is emptied by the engine (an empty field and the failed control rather
+  than another sentence in its place). A row saying its item has no counterpart ("nincs
+  szerződés", "Nem" under "Van-e aláírt szerződés?") while a document writes that
+  item's identifier (from its source row: a tax number) or its company name
+  (`company_key`) fails (`control_absent_written`); a document writing more than two
+  items' identifiers or names is a list, not an item's document;
 - `refine_unverified` (partial): a refinement (R-M9) asks for a correction (fix,
   correct, convert, replace ... in the four languages) and the column its message
   names holds no value it did not hold in the result it refines (rows dropped or
@@ -3770,11 +3907,14 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_SOURCE_EXCLUDE` | `_kizart,_exclude,_udeluk,_ausgeschlossen` | Name prefixes of folders and files left out of the sources (AC9); `off` turns it off. |
 | `ADAPTER_TASK_MAX_FILES` | `100` | Files of one work pack (1..1000): one run of a task; a larger selection runs in batches or on its first files, by the user's choice (R-K3). |
 | `ADAPTER_TASK_MAX_BYTES` | `104857600` | Total bytes of one work pack (up to 1 GiB). |
-| `ADAPTER_TASK_MAX_ROWS` | `100000` | Table rows of one work pack (up to 200000); more refuses the pack, never cuts it. |
+| `ADAPTER_TASK_MAX_ROWS` | `200000` | Table rows of one work pack (up to 300000, the task's SQL store limit, which also holds the result tables); more refuses the pack, never cuts it. |
 | `ADAPTER_TASK_MAX_MODEL_CALLS` | `40` | Model calls of one task (2..200); the report description adds at most two. |
 | `ADAPTER_TASK_MAX_SECONDS` | `1800` | Run time of one task (60..14400), the waits for the heavy slot and the GPU included (AK16). |
 | `ADAPTER_TASK_STEP_SECONDS` | `900` | Run time of one step of a task (60..14400), waits included, within the task's; past it the task stops as `time_limit` with what it has (AK16). |
 | `ADAPTER_TASK_FIX_SECONDS` | `900` | Run time of one round of corrections after a failed control (60..14400), within the task's; past it the task stops as `time_limit`, partial (AK16). |
+| `ADAPTER_TASK_REPORT_SECONDS` | `900` | Run time of a task's report phase (60..14400), waits included; past it the editor's wording is left out and the task is partial (`phase_time_limit`, AK16 follow-up). |
+| `ADAPTER_TASK_DECK_SECONDS` | `900` | Run time of a task's presentation phase (60..14400): the deck's model calls, the renderer's pictures, the visual check; past it the deck is left out or kept unchecked, partial. |
+| `ADAPTER_TASK_TEMPLATE_SECONDS` | `900` | Run time of filling a task's sample (60..14400); past it the own report is the output (`template_time_limit`), partial. |
 | `ADAPTER_TASK_SQL_TIMEOUT` | `5.0` | Seconds one SQL query may run (0.5..120). |
 | `ADAPTER_TASK_QUEUE_MAX` | `3` | Tasks one user may have waiting (1..20). |
 | `ADAPTER_TASK_SUGGEST_SECONDS` | `60` | Seconds the task classifier call may take, waits included (5..600); past it the message is uncertain. |
@@ -4181,6 +4321,22 @@ total, a list, all of something) and its files are read whole instead
   official name from general knowledge next to the passages (it gets the note); the
   Office hybrid, a hybrid answer without passages and the conversational answers are
   not checked (NAV, MNB from general knowledge).
+- **Names the model misspells** (`name_anchor`, Matrix AI: "Sava György" for the
+  "Száva György" the user asked about, so the graph found nobody and the answer said
+  there was nothing about "Sava György"): the model drops or adds a letter of a
+  Hungarian digraph (sz, cs, zs, gy, ny, ty, ly, dz) or of a doubled consonant. A word
+  the model writes that no reference text writes (accents and Hungarian endings
+  aside), but that is exactly one reference word with such a letter left out or added
+  (same last letter, 4 letters or more, a single candidate), takes the reference's
+  spelling with its own ending ("Saváról" -> "Száváról"). Applied to the analyst
+  planner's names, terms and search (`orchestrator.anchor_plan`; reference: the
+  message, the earlier user turns and the results so far), to the condensed
+  follow-up question (the message and the user turns), and to the answer's
+  capitalised words (the question, the user turns and the sources; only capitalised
+  source words never written in lowercase; backend label `(names: set to the
+  sources' spelling)`). The earlier answers are no reference: one may hold the slip
+  itself. All-capital abbreviations, file names and other one-letter differences
+  ("Kert" / "Kelt", "Igen" / "Igény") stay. The log gives a count, never the names.
 - **Timings** (V6): every chat reply carries `timings` (seconds: `condense`,
   `retrieval` with a full review and its heavy-slot wait, `generate` with the
   language and script retries, `total`; `review_queue`, `review`, `review_calls`
@@ -4308,9 +4464,20 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
   touched. `office_focus.strays` counts the passages that gave way.
 - **One language** (AK13, `chat_focus.other_language`): a folder of the passages
   written mostly in another language than the answer's gives way to a folder written
-  in it that stands no more than `FOREIGN_PENALTY` (0.10) below it by score (a German
-  question got the German contract versions and the drive's Hungarian copy of the case,
-  EUR and Ft mixed); a matter only another language holds, clearly nearer, stays.
+  in it that is its copy and stands no more than `FOREIGN_PENALTY` (0.10) below it by
+  score (a German question got the German contract versions and the drive's Hungarian
+  copy of the case, EUR and Ft mixed); a matter only another language holds, or one
+  clearly nearer, stays. AL2 (test 22: English questions on the reseller pack held in
+  Hungarian only were "not found" 8 times of 14, any English test folder outranked the
+  pack): a folder is a copy (`chat_focus.counterparts`) when the two share
+  `COUNTERPART_FIGURES` (2) distinctive figures (a date, a clause number "4.3", a
+  decimal, a figure of three digits or more) or a file name but for its language mark;
+  only a copy gives way here. In the task proposal (`chat_focus.foreign`) a copy stands
+  `FOREIGN_PENALTY` lower, and any other unit in another language only while it matches
+  the question weakly (its best passage below `CLEAR_SCORE`, 0.55, the bge-m3
+  calibration of `SIM_MID`: a short German question scoring every folder 0.37-0.45 still
+  goes to the German contracts); a matter only another language holds and clearly
+  matches keeps its score.
   `office_focus.other_language` counts the passages that gave way. The focus's check
   with the translation's terms (`weak`) no longer counts a best passage that writes none
   of them, and the forms of one word ("changed", "changes") count once.
@@ -4424,6 +4591,13 @@ accent-folded):
   for figures, a removed sentence holds an amount (Ft, EUR, $ …), a calculation is
   wrong, a figure is not tied to one sentence, or less than half the answer would be
   left (`PRUNE_MIN_KEPT`).
+- AL3 (test 22, knowledge pack K08 user count, K19 margin: a short answer withheld whole):
+  the sources' figures count in the forms an answer writes them otherwise too
+  (`confidence._source_forms`): a range with a dash ("25–30", "18 – 22%" for the
+  answer's "25-30", "18-22 %"), thousands apart by a no-break space ("1 500"), and a
+  magnitude word or mark ("480 ezer Ft", "1,2 M Ft", "2,4 millió", "3 Mio." for
+  "480 000 Ft", "1 200 000 Ft"; a bare "M", "k" or "e" only beside a currency). Only the
+  sources gain these forms; a figure no source writes still withholds the answer.
 - The grounded profile and the Matrix AI are unchanged.
 
 ### Follow-ups that reshape the previous answer (Q10)
@@ -4471,7 +4645,17 @@ corrections have bounds of their own (`ADAPTER_TASK_STEP_SECONDS`,
 checkpoints between its queries. A cancel cuts the model call under way: the task's
 cancel event is the call's abort event (`gpu_gate.abort_on`), the slot and GPU waits end,
 and the non-streamed call's connection is hung up, so the machine gate ends the model
-server's call. With every step computed the estimate gives no band (`finishing`), nor one
+server's call. AK16 follow-up (53/6): the phases after the calculation have bounds of
+their own, the slot and GPU waits counted (`office_task.Phase`, `gpu_gate.within`): the
+report's editor or writer (`ADAPTER_TASK_REPORT_SECONDS`), the deck (its model calls, the
+renderer's slide pictures and the visual check, `ADAPTER_TASK_DECK_SECONDS`) and the sample
+fill (`ADAPTER_TASK_TEMPLATE_SECONDS`), 900 s each. A cancel ends a phase as before; the
+time ending one does not fail or hang the task: the finished result stays, now `partial`,
+with the stop code `phase_time_limit` (`task_report.phase_limited`) naming what is missing
+in the report's language (the editor's text left to the code's wording, the deck left out
+or kept without its check, the sample not filled: notice `template_time_limit`, the own
+report instead; an earlier stop keeps its reason, the phase is a note). The renderer's
+call is cut by the same event (`DeckRenderer.render(abort=, seconds=)`). With every step computed the estimate gives no band (`finishing`), nor one
 from the earlier tasks once this one ran past most of them (`longer_than_usual`). A job
 the adapter's own restart cut (an update, a new time zone) is `interrupted` with
 `error: "adapter_restart"`, worded "Interrupted by a restart" like the box's. A planner prompt the model
@@ -4739,6 +4923,31 @@ the accents of the sources as the report's tables do. `xlsx.sheet_names` shorten
 over 31 characters where it reads well: a trailing note in brackets first, else at a word
 boundary with "…".
 
+54/4 (AL5, the .69 test): a record of processing activities against the signed data
+processing agreements took "A szerződés határozatlan időre jön létre, 60 napos felmondási
+idővel." as each agreement's tax number and purpose and the breach clause as its data
+categories (HU), or the categories from point 2 under a GROUP BY that kept another point
+(EN: NULL everywhere, the health data lost). The extracted rules hold what a calculation
+needs, not such fields, and a numbered point is no field. `document_fields.py` reads every
+"label: value" of the documents into the task table `document_fields` (document_name,
+party, label, value, heading, sentence): a PDF's broken lines (a blank line after each) are joined
+back into paragraphs, a label is the words before a colon back to the sentence,
+parenthesis or comma it starts at, its value runs to the end of its clause (a list and
+its parenthesis stay whole), the heading is the title of its point or section ("A kezelt
+adatok köre": the label alone often does not name the field), the party is the company
+the sentence names last before the
+label, else the document's own party (the one company of it the other documents do not
+all name). The same values one row per party of a document are the task table
+`document_records` (document_name, party, a column per label at least two documents
+write): a register pairs with its rows in one join. Every prompt shows a few rows and says that a field is read from `value` by
+its label or heading and document, never a sentence in its place, that a register's items
+pair with documents by an identifier both write, then by `company_key`, and that a paired
+item's other fields come from the same document. `document_points`
+runs a point cut inside a sentence on across a PDF's blank line to a line going on in
+lower case. Lists are compared with `same_list(a, b)` and `list_missing(a, b)` (items,
+whatever their separators, order and case). A rule extraction reply cut at its budget
+keeps its complete items (`office_extract.salvage`).
+
 51/5 (AI24, the rest of 50/3): the matrix's approved position was typed by the model
 (1.4 "no approved position", 6.1 the payment's), its negotiation question was "Igen" or
 the clause again, and its rows came sorted by the point number as text ("14.2" before
@@ -4888,7 +5097,7 @@ structure, constant text, form and formulas; it is **never data**.
   (`reason`: layout_unsupported, range_not_resizable,
   reference_not_rewritable, mapping_failed, too_many_rows, nothing_to_fill,
   and for a presentation no_layout, master_unsupported, master_invalid),
-  `template_fill_failed`, `input_cleared`, `column_cleared`, `range_empty`,
+  `template_fill_failed`, `template_time_limit`, `input_cleared`, `column_cleared`, `range_empty`,
   `formulas_not_computed`, `control_failed`, `slides_cut` (`count`), `rows_cut` (`count`),
   `assumed_input` (`inputs`), `period_updated`, `period_unfilled` (`cells`),
   `kept_from_sample` (`slots`),
@@ -5120,10 +5329,38 @@ sample's old one.
   again once, then left out; a table or chart slide left without it is a
   bullet slide when it has 2 bullets or more, else it goes (its notes to the
   slide before). Titles, bullets, key figures and notes are
-  number-checked like the outline's bullets (`[KITÖLTENDŐ]`). The sources go
+  number-checked like the outline's bullets; unlike an outline's slide, a
+  designed slide never shows the placeholder (AL11): a line with a figure no
+  table, source or request holds is asked again in the correction, then left
+  out (a key figure goes, a title keeps its words before the figure), the
+  slide's notes say how many points went, and a slide left with nothing goes.
+  The cover shows the title and a `subtitle` the model writes (the subject and
+  the period) with the company; a partial task's status line is the cover's
+  notes, not its text (the report's own deck too). The sources go
   on a last slide, by file name (the full paths in its notes); the bullets are
   fitted like the report's own deck's (at most
   5 short ones, the rest in the notes). `ADAPTER_DECK_DESIGN=off` keeps the report's own deck.
+- **The asked number of slides** (AL11, `deck_outline.asked_count`). A request
+  that says how many slides ("4 diás", "négy diából álló", "a 4-slide deck",
+  "five slides", "6 Folien", "3 slides"; 2 to `ADAPTER_PPTX_MAX_SLIDES`; a
+  numbered outline, "egy dián" and two different counts are none) gets a deck
+  of that many slides in the file, **the cover included**: the design is asked
+  for exactly that many (one correction), a longer reply keeps the cover, the
+  first slides and the closing, and no chart slide is added. The sources are
+  the last slide's notes instead of a slide of their own; a slide's text is not
+  carried over to a `(2/2)` slide, the text above a table that leaves the table
+  no room goes to the notes, and the writer caps the deck to the count (a long
+  table's continuation slides go first, the last slide saying how many rows are
+  not shown). The visual check drops no slide of such a deck. The report's own
+  deck (design off, an unusable reply) is cut to the count the same way
+  (`report.deck_count`). A deck the request or an outline file lists keeps the
+  outline's slides.
+- **Columns of a slide's table** (AL11). A table of more than 6 columns first
+  leaves out the columns with one value in every row (an all-zero count, a
+  currency) from the middle; a table whose cells are short (14 characters, the
+  first column aside) shows up to 8 columns, so no column that carries a row's
+  value goes; only then do the middle columns go, the first and the last ones
+  staying ("7 oszlopból 6 látható" in the note).
 - **The built-in look is a template** (`docgen.builtin_template`). Every deck
   without a company master goes on a generated slide master through the same
   renderer as a master (`pptx_master.build`): its layouts are a dark cover, a
@@ -5371,7 +5608,16 @@ the arithmetic finds wrong still is.
   return reasons' table showed "minőségi_hiba", a category the query made up): a text
   cell of a query's table written as an identifier that no source table and no document
   writes is shown as words ("Minőségi hiba", `_readable_values`, counted in
-  `editor.labelled_values`); a value the sources write stays as written. The planner and
+  `editor.labelled_values`); a value the sources write stays as written. 54/7 (AL10, .69
+  HU: "acoustic_partition_suggestion_only" in the table of the items not billed): such a
+  cell goes to the editor with the codes and shows its translation into the report's
+  language (the identifier's words only when it gave none); the engine's own tables (the
+  rules extracted from the documents, the task's parameters) are no source, so a reason
+  the query took from an extracted rule's name is translated too. A plan table's column
+  that only orders its rows (a sorting word as its header or alias: sort_order,
+  Sortierung, rendezés…; whole numbers in the rows' order; a word the request does not
+  use) is left out of the report and the workbook; a rank (Rang, Sorrend) stays, and the
+  analyst is told to order in ORDER BY itself. The planner and
   the analyst are told to group by a text column's values as the table writes them,
   never into labels of their own unless the request names the groups.
 - **Workbook**: an overview sheet first (title, status, request, summary, each
@@ -5502,7 +5748,9 @@ it by meaning; a request in one language counted the passages of the case's copy
 another): the task proposal, the chat's focus and the full review's anchors give
 `propose` each passage's vector score (`content_scores`) and whether its unit is written
 in another language than the request (`content_foreign`, `chat_focus.foreign`: the
-language most of the unit's passages are written in). A passage within `NEAR_SCORE`
+language most of the unit's passages are written in, and only for a copy of a unit in the
+request's language among the passages or a unit matching the request weakly, see AL2
+under the chat's one-language rule). A passage within `NEAR_SCORE`
 (0.05) of the best one is near the request, one further below weighs `FAR_SHARE` (0.25)
 of a passage, and a passage of another language stands `FOREIGN_PENALTY` (0.10) lower;
 the content search then decides by the near passages (one is enough when no other unit
@@ -5512,7 +5760,29 @@ needs a common start of `MIN_STEM` letters). A unit that only the content search
 unselected when another unit fits by name, headers or an identifier. A keyword several
 files of one unit write counts whole once there, a quarter on the others (a folder of
 "ft_teszt.*" files does not win on repetition); a short file name word does not match a
-long compound of the request ("teszt" is not "tesztjegyzőkönyveket"). A record
+long compound of the request ("teszt" is not "tesztjegyzőkönyveket"). AL9 (test 22:
+"Kinek jár le valamelyik okmánya a következő 90 napban? Kérem a listát Excelben,
+lejárat szerint rendezve." went to an item list named "…_lista.csv" and a contract
+list, never to the drivers' folder, whose files write "okmány" only in their text):
+the words of the request's frame (`_FRAME`: the result's form "lista", "Excel",
+"presentation"; its order "rendezve", "sorted"; "következő", "next", "nächsten"; the
+question word "kinek", "miért", "whose", "warum", exact; the unit of a period counted
+from now, "napban", "months") weigh `FRAME_SHARE` (0.25) of a word in a name, folder or
+header and are no evidence of a unit's breadth; and the callers give `propose` the
+passages' texts (`content_texts`): a subject word of the request a near passage writes
+in its text counts for its unit, weighed by how few units of the content search write
+it (`_text_words`), but only for a unit whose names, folder and headers write none of
+the request's words (the names speak first: X22's look-alike "INJ1_targyalasi_
+jegyzokonyv.md" gains nothing from its text), and never a word of a frequency or a
+word any text writes (`_TEXT_SKIP`: "havi", "által", "belső"); the task proposal,
+the chat's focus and the full review's anchors also search the request's subject words
+alone (`subject_query`: "okmánya" of the question above; the full question's 20
+passages on a drive of 360 files held no driver sheet) and count the words those
+passages write (`subject_passages`, word evidence only, for a word no name, header or
+near passage of the request's own search places). The chat's doubt over a weighed focus (`chat_focus.uncertain`, `weak`)
+counts the question's subject terms only, no frame word. A unit whose words hold every other
+candidate's words and more ("lejárat" and "okmány" against "lejárat") is the best one
+(`_word_lead`), before the content search decides. A record
 identifier the request writes ("TVK-2026-118", `record_pin`) proposes the files that
 write it, in their path or, through `/rag/match_chunks` within the caller's scope and
 ACL, in their text, always, unless more than three units write it. A keyword of a file's name or headers weighs by

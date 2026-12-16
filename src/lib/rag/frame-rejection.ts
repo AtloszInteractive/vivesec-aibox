@@ -35,6 +35,57 @@ export const FRAME_REFUSED_TEXT =
   "The AI Box refused the request, but the ViVeSecBox did not pass on the reason.";
 
 /**
+ * AL1: the frame socket rejected the box's error answers without their body (a chat
+ * answer that failed after 11 minutes showed only FRAME_REFUSED_TEXT). This media type
+ * parameter in Accept (a header the frame socket carries) asks the adapter and the
+ * tunnel gateway for a JSON error answer as a 200 with its status under
+ * ERRORS_STATUS_KEY; errorFromBody turns it back into the error it was.
+ */
+export const ERRORS_IN_BODY = "application/json;vivesec-errors=body";
+export const ERRORS_STATUS_KEY = "vivesec_http_status";
+/** The real frame socket does not pass the Accept parameter on (a refused save of a
+ *  learnt source still lost its reason): the same ask goes as the first member of a
+ *  JSON object body too. The adapter and the gateway take it off byte for byte. */
+export const ERRORS_FIELD = '"vivesec_errors":"body"';
+
+/** The request with ERRORS_IN_BODY added to its Accept header and ERRORS_FIELD to
+ *  its JSON object body. */
+export function withErrorsInBody(init?: RequestInit): RequestInit {
+  const headers = new Headers(init?.headers);
+  const accept = headers.get("Accept");
+  headers.set("Accept", accept ? `${accept}, ${ERRORS_IN_BODY}` : `*/*, ${ERRORS_IN_BODY}`);
+  const body = init?.body;
+  if (typeof body !== "string" || !body.startsWith("{")) return { ...init, headers };
+  const rest = body.slice(1);
+  return {
+    ...init,
+    headers,
+    body: rest.startsWith("}") ? `{${ERRORS_FIELD}${rest}` : `{${ERRORS_FIELD},${rest}`,
+  };
+}
+
+/** A 200 that carries an error answer (ERRORS_STATUS_KEY) as the error response it
+ *  was; any other answer as it came. */
+export async function errorFromBody(res: Response): Promise<Response> {
+  if (!res || res.status !== 200 || typeof res.clone !== "function") return res;
+  const type = res.headers?.get?.("content-type") ?? "";
+  if (!type.includes("json")) return res;
+  let body: unknown;
+  try {
+    body = await res.clone().json();
+  } catch {
+    return res;
+  }
+  const status =
+    body && typeof body === "object" ? (body as Record<string, unknown>)[ERRORS_STATUS_KEY] : null;
+  if (typeof status !== "number" || status < 400 || status > 599) return res;
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/**
  * A refusal without a reason. Its message is already in the shown language,
  * and says the box is shutting down or restarting when its status reports so
  * (the frame socket drops the 409 box_shutting_down body).

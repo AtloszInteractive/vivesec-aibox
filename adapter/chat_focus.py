@@ -226,17 +226,22 @@ def _searched_in(search, question, top_k, max_tokens, paths):
     return _cut(found, top_k, max_tokens)
 
 
-def proposed(question, pool, files, roots, headers=None, lang_of=None):
+def proposed(question, pool, files, roots, headers=None, lang_of=None, subject=None):
     """The files the task proposal's weighing (office_suggest.propose: names,
     folders, table headers, period, the pool's passages, their scores and, with
-    `lang_of`, their language against the question's, AK13) picks for the question."""
+    `lang_of`, their language against the question's, AK13) picks for the question;
+    `subject` the passages of the search for its subject words alone (AL9)."""
     pool = [c for c in pool if c.get("source_path")]
     return office_suggest.propose(question, roots, files,
                                   [c.get("source_path") for c in pool],
                                   max_files=BATCH * MAX_BATCHES,
                                   max_total=BATCH * MAX_BATCHES, headers=headers,
                                   content_scores=scores_of(pool),
-                                  content_foreign=foreign(question, pool, lang_of)
+                                  content_foreign=foreign(question, pool, lang_of),
+                                  content_texts=[c.get("text") or "" for c in pool],
+                                  subject_passages=[(c.get("source_path"), c.get("text") or "")
+                                                    for c in subject or ()
+                                                    if c.get("source_path")]
                                   ).get("files") or []
 
 
@@ -247,29 +252,100 @@ def scores_of(contexts):
 
 
 def foreign(question, contexts, lang_of):
-    """[True for a passage written in another language than `question`], or None when
-    the question's language is not known (AK13). A passage's language is its unit's
-    (office_suggest.unit: a folder, or a code group of it): the one most of the unit's
-    passages are written in, none on a tie; a short passage of terms alone (a policy's
-    "Zahlungsziel höchstens 45 Tage") says too little on its own."""
+    """[True for a passage that stands office_suggest.FOREIGN_PENALTY lower for its
+    language], or None when the question's language is not known (AK13): one written
+    in another language than `question` whose unit is a copy of one written in it
+    (counterparts, AL2), or whose unit matches the question only weakly (its best
+    passage below CLEAR_SCORE). A matter only another language holds and clearly
+    matches keeps its score. A passage's language is its unit's (office_suggest.unit:
+    a folder, or a code group of it): the one most of the unit's passages are written
+    in, none on a tie; a short passage of terms alone (a policy's "Zahlungsziel
+    höchstens 45 Tage") says too little on its own."""
     if lang_of is None or not contexts:
         return None
     asked = lang_of(question or "")
     if not asked:
         return None
+
+    def key_of(context):
+        return office_suggest.unit(context.get("source_path") or "")
+    language = _languages(contexts, key_of, lang_of)
+    copies = counterparts(contexts, key_of, language, asked)
+    best = {}
+    for context in contexts:
+        try:
+            score = float(context.get("score") or 0.0)
+        except (TypeError, ValueError):
+            score = 0.0
+        best[key_of(context)] = max(best.get(key_of(context), 0.0), score)
+    return [key_of(c) in copies or (language.get(key_of(c), asked) != asked
+                                    and best[key_of(c)] < CLEAR_SCORE)
+            for c in contexts]
+
+
+def _languages(contexts, key_of, lang_of):
+    """{key: the language most passages of the key's group are written in} (none on a
+    tie)."""
     votes = {}
     for context in contexts:
         written = lang_of((context.get("text") or "")[:PASSAGE_SAMPLE])
         if written:
-            count = votes.setdefault(office_suggest.unit(context.get("source_path") or ""), {})
+            count = votes.setdefault(key_of(context), {})
             count[written] = count.get(written, 0) + 1
     language = {}
     for key, count in votes.items():
         ranked = sorted(count.values(), reverse=True)
         if len(ranked) == 1 or ranked[0] > ranked[1]:
             language[key] = max(count, key=count.get)
-    return [language.get(office_suggest.unit(c.get("source_path") or ""), asked) != asked
-            for c in contexts]
+    return language
+
+
+# AL2 (test 22, reseller pack v3): English questions on a drive with the pack in Hungarian
+# only and English test folders beside it got "not found" 8 times of 14 (2 of 14 before
+# AK13): the language weighing of AK13 set the pack FOREIGN_PENALTY lower than any English
+# folder, whatever it held, and the chat's coherence left the pack out. A folder in another
+# language gives way (coherent) only to its copy, a group written in the answer's language
+# when the two share COUNTERPART_FIGURES distinctive figures (a date, a clause number "4.3", a
+# decimal, a figure of three digits or more: the drivers' expiry dates, the contract's
+# clauses), or a file name but for its language mark. Any other unit in another language
+# stands lower only while it matches the request weakly, its best passage below
+# CLEAR_SCORE (the bge-m3 calibration of confidence.SIM_MID: a short German question
+# "Was hat sich in der zweiten Fassung geändert?" scored every folder 0.37-0.45, and the
+# language picked the German contracts); the pack's passages for the English questions
+# scored 0.50-0.78.
+COUNTERPART_FIGURES = 2
+CLEAR_SCORE = 0.55
+_DISTINCT_FIGURE = re.compile(r"\d[.,:/\-]\d|\d{3}")
+
+
+def _distinct_figures(texts):
+    return {f.rstrip("%") for text in texts for f in figures(text)
+            if _DISTINCT_FIGURE.search(f)}
+
+
+def counterparts(contexts, key_of, language, lang):
+    """The keys of `contexts`' groups written in another language than `lang` whose
+    copy, a group written in `lang`, is among them (see COUNTERPART_FIGURES)."""
+    texts, names = {}, {}
+    for context in contexts:
+        key = key_of(context)
+        texts.setdefault(key, []).append(context.get("text") or "")
+        name = _name_key(context.get("source_path") or "")
+        if name:
+            names.setdefault(key, set()).add(name)
+    native = [k for k in texts if language.get(k) == lang]
+    if not native:
+        return set()
+    held = {k: _distinct_figures(texts[k]) for k in native}
+    out = set()
+    for key in texts:
+        if not language.get(key) or language[key] == lang:
+            continue
+        own = _distinct_figures(texts[key])
+        if any(len(own & held[n]) >= COUNTERPART_FIGURES or names.get(key, set()) & names.get(n, set())
+               for n in native):
+            out.add(key)
+    return out
 
 
 def _within(search, question, top_k, max_tokens, paths, wide=None):
@@ -399,7 +475,18 @@ def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=N
     # terms), and a focus doubtful in either gives way. The pick itself stays the
     # question's.
     weighing = "\n".join([naming] + also)
-    picked = proposed(naming, pool, files, roots, headers, lang_of)
+    # AL9: the question's subject words searched alone, their passages' words weighed
+    subject_text = office_suggest.subject_query(naming)
+    subject = []
+    if subject_text:
+        try:
+            subject = [c for c in search(subject_text, POOL_K, POOL_TOKENS, None)
+                       if keep(c.get("source_path"))]
+        except TimeoutError:
+            raise
+        except Exception:  # noqa: BLE001 -- the weighing goes on without them
+            subject = []
+    picked = proposed(naming, pool, files, roots, headers, lang_of, subject)
     if picked:
         found = [c for c in _within(search, question, top_k, max_tokens, picked, wide)
                  if keep(c.get("source_path"))]
@@ -631,39 +718,36 @@ def other_language(contexts, group_of, lang, lang_of):
     the answer's language `lang`: a German question about contract versions got the
     passages of the German contracts and of the drive's Hungarian copy of the case
     beside them, and the answer mixed EUR and Ft. A folder whose passages are written
-    mostly in another language gives way when a folder in `lang` stands no more than
-    office_suggest.FOREIGN_PENALTY below it by score; a matter only another language
-    holds, clearly nearer, stays (AJ16). A folder's language is the one most of its
-    passages are written in."""
+    mostly in another language gives way when a folder in `lang` is its copy
+    (counterparts, AL2) and stands no more than office_suggest.FOREIGN_PENALTY below it
+    by score; a matter only another language holds, or one clearly nearer, stays (AJ16).
+    A folder's language is the one most of its passages are written in."""
     if not lang or lang_of is None:
         return set()
-    votes, best = {}, {}
+    best = {}
     for context in contexts:
         group = group_of(context.get("source_path") or "")
         best[group] = max(best.get(group, 0.0), float(context.get("score") or 0.0))
-        written = lang_of((context.get("text") or "")[:PASSAGE_SAMPLE])
-        if written:
-            count = votes.setdefault(group, {})
-            count[written] = count.get(written, 0) + 1
-    language = {}
-    for group, count in votes.items():
-        ranked = sorted(count.values(), reverse=True)
-        if len(ranked) == 1 or ranked[0] > ranked[1]:
-            language[group] = max(count, key=count.get)
+
+    def key_of(context):
+        return group_of(context.get("source_path") or "")
+    language = _languages(contexts, key_of, lang_of)
     native = [g for g in best if language.get(g) == lang]
     if not native:
         return set()
     near = max(best[g] for g in native)
-    return {g for g in best if language.get(g) and language[g] != lang
-            and best[g] - office_suggest.FOREIGN_PENALTY <= near}
+    # AL2: only a copy of a matter the answer's language holds gives way
+    return {g for g in counterparts(contexts, key_of, language, lang)
+            if best[g] - office_suggest.FOREIGN_PENALTY <= near}
 
 
 def question_terms(question):
     """The terms a passage can share with the question: its words that can name
-    something (office_suggest.keywords), each word once whatever its forms ("changed",
-    "changes", AK13), and its codes ("d207")."""
+    something (office_suggest.keywords; AL9: no word of its frame, "listát", "napban",
+    "Kinek"), each word once whatever its forms ("changed", "changes", AK13), and its
+    codes ("d207")."""
     words = [w for w in office_suggest.keywords(question)
-             if w not in office_suggest._TASK_VERBS]
+             if w not in office_suggest._TASK_VERBS and not office_suggest.frame_word(w)]
     family = office_suggest._families(words)
     return [w for w in words if family[w] == w], question_codes(question)
 

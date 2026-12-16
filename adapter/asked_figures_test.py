@@ -42,6 +42,20 @@ class MissingTest(unittest.TestCase):
                        "A többlet 302 500 Ft; a fedezet nem állapítható meg a forrásokból."):
             self.assertEqual(af.missing(answer, UC39), [], answer)
 
+    def test_a_figure_the_box_withheld_is_no_missing_one(self):
+        # 54/1 (AL1, 53/2): a register column counted more than once is left out by the
+        # box; asked again for it, the model would only make it up
+        question = "Mennyi a jegyek száma és mennyi az állásidő a beszállítónál?"
+        answer = "| Beszállító | Jegyek száma |\n|---|---|\n| Fertő Kft. | 20 |"
+        self.assertEqual(af.missing(answer, question), ["állásidő"])
+        contexts = [{"origin": "record-table", "withheld": ["osszes_allasido_perc"]},
+                    {"origin": "graph", "withheld": ["jegyek"]}]
+        self.assertEqual(af.box_withheld(contexts), ["osszes_allasido_perc"])
+        self.assertEqual(af.missing(answer, question, withheld=af.box_withheld(contexts)), [])
+        for said in ("Az állásidőt a box nem tudta megbízhatóan megszámolni.",
+                     "The box could not reliably count the downtime (állásidő)."):
+            self.assertEqual(af.missing(answer + "\n\n" + said, question), [], said)
+
     def test_the_billed_flat_fee_as_the_margin_misses_it(self):
         # 42/2 (AE2): the x422 measurement's answer (the .59 retest's first run alike)
         answer = ("**Nem számlázott többlet:** 54 000 + 22 500 + 91 000 + 135 000 = "

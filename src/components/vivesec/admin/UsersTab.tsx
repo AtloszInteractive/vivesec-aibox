@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { KeyRound, Lock, Pencil, Plus, RefreshCw, Smartphone, Trash2, UserX } from "lucide-react";
 
-import { currentApp } from "@/lib/app-switch";
+import { appLabel, currentApp } from "@/lib/app-switch";
 import {
   createUser,
   deleteUser,
@@ -14,6 +14,7 @@ import {
 } from "@/lib/auth/admin-client";
 import { useLang } from "../i18n";
 import {
+  ACCOUNT_LEVEL_TEXT,
   Badge,
   Button,
   Card,
@@ -36,6 +37,16 @@ const BUILT_IN_ROLES = ["admin", "analyst", "leader"];
 /** Test 7, B4: what a user without a group misses in the relationship analysis. */
 const NO_GROUP_TEXT =
   "Without a group this user does not see the protected records of the relationship analysis: they are shared by group (domain profile).";
+
+/** Why this administrator cannot change the account itself (name, groups,
+ *  status, password, 2FA), or null when they can. */
+function accountLock(user: AdminUser | null, tm: (text: string) => string): string | null {
+  const missing = user?.account_admin_missing ?? [];
+  if (missing.length === 0) return null;
+  return `${tm(ACCOUNT_LEVEL_TEXT)} ${fill(tm("Apps where you are not an administrator: {apps}"), {
+    apps: missing.map((app) => appLabel(app, {})).join(", "),
+  })}`;
+}
 
 /** Pick from the values the box already knows (built-in and used by other
  *  users); a value that is new can still be added. */
@@ -172,6 +183,7 @@ function UserDialog({
   const { tm } = useLang();
   const user = editing.kind === "edit" ? editing.user : null;
   const managed = user?.source === "ldap";
+  const locked = accountLock(user, tm);
   const [username, setUsername] = useState(user?.username ?? "");
   const [displayName, setDisplayName] = useState(user?.display_name ?? "");
   const [roles, setRoles] = useState<string[]>(user?.roles ?? []);
@@ -193,7 +205,15 @@ function UserDialog({
         drives,
       };
       if (user) {
-        await updateUser(user.username, fields);
+        // The name and the groups belong to the account: send them only when changed.
+        const sameGroups =
+          groups.length === user.groups.length && groups.every((g, i) => g === user.groups[i]);
+        await updateUser(user.username, {
+          roles,
+          drives,
+          ...(displayName !== user.display_name ? { display_name: displayName } : {}),
+          ...(sameGroups ? {} : { groups }),
+        });
         onDone(fill(tm("{name} was saved."), { name: user.username }));
       } else {
         const created = await createUser({ ...fields, username, password, temporary });
@@ -229,6 +249,7 @@ function UserDialog({
       }
     >
       {error && <Notice tone="error">{error}</Notice>}
+      {locked && !managed && <Notice tone="warn">{locked}</Notice>}
       {managed && (
         <Notice tone="warn">
           {tm(
@@ -260,7 +281,7 @@ function UserDialog({
         <TextField
           label={tm("Display name")}
           value={displayName}
-          disabled={managed}
+          disabled={managed || Boolean(locked)}
           onChange={(e) => setDisplayName(e.target.value)}
         />
       </div>
@@ -275,18 +296,25 @@ function UserDialog({
             lower
             onChange={setRoles}
           />
-          <TagPicker
-            label={tm("Groups")}
-            hint={tm(
-              currentApp() === "office"
-                ? "Used in the permission rules as group:<name>."
-                : "Used in the permission rules as group:<name>. Relationship-analysis records are visible only to the groups their profile names.",
-            )}
-            known={users.flatMap((u) => u.groups)}
-            selected={groups}
-            pattern={GROUP_PATTERN}
-            onChange={setGroups}
-          />
+          {locked ? (
+            <p className="text-xs text-ink/70">
+              {tm("Groups")}: {groups.join(", ") || "—"}
+            </p>
+          ) : (
+            <TagPicker
+              label={tm("Groups")}
+              hint={tm(
+                currentApp() === "office"
+                  ? "Used in the permission rules as group:<name>."
+                  : "Used in the permission rules as group:<name>. Relationship-analysis records are visible only to the groups their profile names.",
+              )}
+              known={users.flatMap((u) => u.groups)}
+              selected={groups}
+              pattern={GROUP_PATTERN}
+              lower
+              onChange={setGroups}
+            />
+          )}
         </div>
       )}
       {managed && (
@@ -343,6 +371,7 @@ function PasswordDialog({
   const [temporary, setTemporary] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const locked = accountLock(user, tm);
 
   async function save() {
     setBusy(true);
@@ -367,13 +396,14 @@ function PasswordDialog({
       footer={
         <>
           <Button onClick={onClose}>{tm("Cancel")}</Button>
-          <Button kind="primary" busy={busy} onClick={() => void save()}>
+          <Button kind="primary" busy={busy} disabled={Boolean(locked)} onClick={() => void save()}>
             {tm("Set password")}
           </Button>
         </>
       }
     >
       {error && <Notice tone="error">{error}</Notice>}
+      {locked && <Notice tone="warn">{locked}</Notice>}
       <div className="flex items-end gap-2">
         <div className="flex-1">
           <TextField
@@ -407,6 +437,7 @@ function ConfirmDialog({
   const { user, action } = editing;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const locked = accountLock(user, tm);
   const texts = {
     delete: {
       title: tm("Delete user"),
@@ -455,13 +486,14 @@ function ConfirmDialog({
       footer={
         <>
           <Button onClick={onClose}>{tm("Cancel")}</Button>
-          <Button kind="danger" busy={busy} onClick={() => void run()}>
+          <Button kind="danger" busy={busy} disabled={Boolean(locked)} onClick={() => void run()}>
             {texts.button}
           </Button>
         </>
       }
     >
       {error && <Notice tone="error">{error}</Notice>}
+      {locked && <Notice tone="warn">{locked}</Notice>}
       <p className="text-xs leading-relaxed text-ink/80">{texts.body}</p>
     </Dialog>
   );

@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -75,6 +76,58 @@ class DeckRenderClientTest(unittest.TestCase):
 
     def fake_client(self, **kwargs):
         return client.DeckRenderer(self.fake(**kwargs).url, 5)
+
+    def test_an_abort_event_cuts_a_render_that_never_answers(self):
+        # AK16 follow-up: a stuck LibreOffice kept the task's deck phase for the full time-out
+        quiet = threading.Event()
+        self.addCleanup(quiet.set)
+
+        class Silent(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                quiet.wait(10)
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Silent)
+        httpd.daemon_threads = True
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        renderer = client.DeckRenderer("http://127.0.0.1:%d" % httpd.server_address[1], 30)
+        abort = threading.Event()
+        threading.Timer(0.3, abort.set).start()
+        started = time.monotonic()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(renderer.render(b"deck", abort=abort))
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_the_seconds_given_lower_the_time_out_and_a_set_event_asks_nothing(self):
+        quiet = threading.Event()
+        self.addCleanup(quiet.set)
+
+        class Silent(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                quiet.wait(10)
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Silent)
+        httpd.daemon_threads = True
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        renderer = client.DeckRenderer("http://127.0.0.1:%d" % httpd.server_address[1], 30)
+        started = time.monotonic()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(renderer.render(b"deck", seconds=1))
+        self.assertLess(time.monotonic() - started, 6)
+        done = threading.Event()
+        done.set()
+        self.assertIsNone(renderer.render(b"deck", abort=done))
 
 
 if __name__ == "__main__":

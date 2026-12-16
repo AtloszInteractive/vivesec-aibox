@@ -543,6 +543,13 @@ const NO_ROOM_TEXT = "No rooms are assigned to you yet. Ask the administrator fo
 const NO_DRIVE_ERROR = /\bno_drive\b/;
 const NO_DRIVE_TEXT =
   "No drive is available to you. Open the AI Box from a ViVeSecBox room that has a drive, or ask the administrator to give you access to one.";
+/** AL1: the box's error codes of a failed answer, in words (the raw code otherwise). */
+const BOX_ERROR_TEXTS: Record<string, string> = {
+  internal_error:
+    "The answer stopped on an internal error of the AI Box; the details are in its log.",
+  "service unavailable":
+    "The AI Box service did not answer; it may be restarting. Try again in a minute.",
+};
 /** Test 7, B4: no record rule of the domain profile admits the user (no group). */
 const RECORDS_HIDDEN_TEXT =
   "You are in no group the protected records are shared with, so answers and searches leave them out. Ask an administrator to add you to a group.";
@@ -1159,6 +1166,9 @@ export function ViveSecApp() {
 
 function ViveSecAppInner() {
   const { t, tm, lang, suggestLang } = useLang();
+  /** AL1: a failed answer's error code in words; an unknown one as it came. */
+  const boxErrorReason = (detail: string) =>
+    BOX_ERROR_TEXTS[detail] ? tm(BOX_ERROR_TEXTS[detail]) : detail;
   const [messages, setMessages] = useState<Message[]>(() => [
     {
       id: "sys1",
@@ -2732,7 +2742,7 @@ function ViveSecAppInner() {
               ? tm("The question was stopped.")
               : isChannelDown(detail)
                 ? tm(CHANNEL_LOST_TEXT)
-                : `${tm("The AI Box did not answer this question.")} (${detail})`,
+                : `${tm("The AI Box did not answer this question.")} (${boxErrorReason(detail)})`,
         });
         // Already on screen (this tab asked it): nothing to put back.
         const shown = (all: Message[]) =>
@@ -3402,6 +3412,7 @@ function ViveSecAppInner() {
       // The frame socket's channel is gone: the call never reached the box.
       const channelError = isChannelDown(detail);
       const roomText = tm(noDriveError ? NO_DRIVE_TEXT : NO_ROOM_TEXT);
+      const boxReason = boxErrorReason(detail);
       setMessages((all) =>
         all.map((m) =>
           m.id === loadingId
@@ -3420,7 +3431,7 @@ function ViveSecAppInner() {
                     ? roomText
                     : /\bbox_shutting_down\b/.test(detail)
                       ? tm(shutdownSourceText())
-                      : `${tm("The AI Box did not answer this question.")} (${detail})`,
+                      : `${tm("The AI Box did not answer this question.")} (${boxReason})`,
                 // The box kept the parts it read; running it again continues there.
                 ...(action === "analyze" && pane === "chat" && extras?.files?.[0]
                   ? { retryAnalyze: extras.files[0] }

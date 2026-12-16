@@ -580,6 +580,11 @@ const M: Record<string, Tri> = {
     "Skabelonen kunne ikke udfyldes ({reason}), så opgaven lavede sin egen rapport.",
     "Die Vorlage konnte nicht ausgefüllt werden ({reason}); daher hat die Aufgabe ihren eigenen Bericht erstellt.",
   ],
+  "Filling the sample did not finish within its time limit, so the task made its own report.": [
+    "A minta kitöltése nem készült el az időkorláton belül, ezért a feladat a saját riportját készítette el.",
+    "Udfyldningen af skabelonen blev ikke færdig inden for tidsgrænsen, så opgaven lavede sin egen rapport.",
+    "Das Ausfüllen der Vorlage wurde nicht innerhalb des Zeitlimits fertig; daher hat die Aufgabe ihren eigenen Bericht erstellt.",
+  ],
   "The sample could not be filled, so the task made its own report.": [
     "A mintát nem sikerült kitölteni, ezért a feladat a saját riportját készítette el.",
     "Skabelonen kunne ikke udfyldes, så opgaven lavede sin egen rapport.",
@@ -1913,6 +1918,16 @@ const M: Record<string, Tri> = {
     "AI Boxen afviste anmodningen, men ViVeSecBoxen videregav ikke årsagen.",
     "Die AI Box hat die Anfrage abgelehnt, aber die ViVeSecBox hat den Grund nicht weitergegeben.",
   ],
+  "The answer stopped on an internal error of the AI Box; the details are in its log.": [
+    "A válasz az AI Box belső hibáján megállt; a részletek a naplójában vannak.",
+    "Svaret stoppede på en intern fejl i AI Boxen; detaljerne står i dens log.",
+    "Die Antwort ist an einem internen Fehler der AI Box abgebrochen; die Details stehen in ihrem Protokoll.",
+  ],
+  "The AI Box service did not answer; it may be restarting. Try again in a minute.": [
+    "Az AI Box szolgáltatása nem válaszolt, lehet, hogy újraindul. Próbálja újra egy perc múlva.",
+    "AI Box-tjenesten svarede ikke; den genstarter måske. Prøv igen om et minut.",
+    "Der Dienst der AI Box hat nicht geantwortet; er startet vielleicht neu. Versuchen Sie es in einer Minute erneut.",
+  ],
   "Linked to the person as": [
     "Kapcsolat a személlyel",
     "Knyttet til personen som",
@@ -2006,6 +2021,17 @@ const M: Record<string, Tri> = {
       "Uden en gruppe ser denne bruger ikke relationsanalysens beskyttede poster: de deles pr. gruppe (domæneprofil).",
       "Ohne Gruppe sieht dieser Benutzer die geschützten Datensätze der Beziehungsanalyse nicht: Sie werden gruppenweise freigegeben (Fachprofil).",
     ],
+  "This account also belongs to another app of this AI Box. Its name, groups, status, password and two-factor authentication can be changed only by an administrator of each of its apps.":
+    [
+      "Ez a fiók az AI Box egy másik alkalmazásához is tartozik. A nevét, csoportjait, állapotát, jelszavát és kétlépcsős azonosítását csak az az adminisztrátor módosíthatja, aki minden alkalmazásában adminisztrátor.",
+      "Denne konto hører også til en anden app på denne AI Box. Dens navn, grupper, status, adgangskode og totrinsgodkendelse kan kun ændres af en administrator i alle dens apps.",
+      "Dieses Konto gehört auch zu einer anderen App dieser AI Box. Name, Gruppen, Status, Passwort und Zwei-Faktor-Authentifizierung kann nur ein Administrator aller seiner Apps ändern.",
+    ],
+  "Apps where you are not an administrator: {apps}": [
+    "Alkalmazások, ahol Ön nem adminisztrátor: {apps}",
+    "Apps, hvor du ikke er administrator: {apps}",
+    "Apps, in denen Sie kein Administrator sind: {apps}",
+  ],
   "Whoever may see this folder sees its records too.": [
     "Aki ezt a mappát láthatja, a rekordjait is látja.",
     "Den, der må se denne mappe, ser også dens poster.",
@@ -2065,6 +2091,12 @@ const M: Record<string, Tri> = {
       "Ez a fájl túl nagy ahhoz, hogy egyben, teljes nyilvántartásként menjen át. Töltsd be „Csak a változások” módban, vagy küldj kisebb exportot.",
       "Denne fil er for stor til at blive sendt som ét samlet register. Importér den som “Kun ændringerne”, eller send et mindre udtræk.",
       "Diese Datei ist zu groß, um als ein ganzes Register gesendet zu werden. Importieren Sie sie als „Nur die Änderungen“ oder senden Sie einen kleineren Export.",
+    ],
+  "This file is large, so it is sent in parts and can only be imported as “Only the changes”. Records the file does not list stay.":
+    [
+      "Ez a fájl nagy, ezért részletekben megy át, és csak „Csak a változások” módban tölthető be. A fájlban nem szereplő rekordok megmaradnak.",
+      "Denne fil er stor, så den sendes i dele og kan kun importeres som “Kun ændringerne”. Poster, som filen ikke indeholder, bliver bevaret.",
+      "Diese Datei ist groß, daher wird sie in Teilen gesendet und kann nur als „Nur die Änderungen“ importiert werden. Datensätze, die die Datei nicht enthält, bleiben erhalten.",
     ],
   "Import anyway": ["Betöltés mégis", "Importér alligevel", "Trotzdem importieren"],
   "This full export would remove many records of this folder. Import it anyway only if that is right.":

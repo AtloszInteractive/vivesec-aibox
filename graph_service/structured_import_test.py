@@ -818,6 +818,14 @@ class PersonKeyTest(unittest.TestCase):
             self.assertIsNone(pk.load_salt(os.path.join(tmp, "missing")))
 
 
+class HeaderTest(unittest.TestCase):
+    def test_a_repeated_column_is_named(self):
+        raw = "Azonosito;Kategoria;Nev;kategoria\n1;A;B;C\n".encode("utf-8")
+        with self.assertRaises(structured_import.StructuredImportError) as e:
+            structured_import.read_table(raw, "x.csv")
+        self.assertTrue(str(e.exception).endswith(": Kategoria"), str(e.exception))
+
+
 class ProfileValidationTest(unittest.TestCase):
     def source(self, **change):
         prof = copy.deepcopy(domain_profile.load("bv"))

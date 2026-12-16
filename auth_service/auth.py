@@ -826,13 +826,19 @@ class Authenticator:
         return admin_user(user, now, self._active_link(user["username"]),
                           mapped.get(user["username"], ()))
 
-    def list_users(self, app=None):
-        """The members of `app`, with their roles and rooms there."""
+    def list_users(self, app=None, actor=None):
+        """The members of `app`, with their roles and rooms there.
+        `account_admin_missing`: the apps of each account where `actor` is no
+        administrator, so a change of the account itself (`_account_level`)
+        would be refused; the page says so before it tries."""
         app = self._app(app)
         now = self.clock()
         sessions = self.store.active_sessions(now, self.settings.session_idle_seconds)
         mapped = self._mapped_identities()
-        return [dict(self._admin_view(user, now, mapped), sessions=sessions.get(user["username"], 0))
+        grants = self.store.user_grants(actor) if actor else None
+        return [dict(self._admin_view(user, now, mapped), sessions=sessions.get(user["username"], 0),
+                     account_admin_missing=[] if grants is None else sorted(
+                         a for a in user["apps"] if ADMIN_ROLE not in grants.get(a, ())))
                 for user in self.store.list_users(app)]
 
     def create_user(self, actor, username, password, display_name="", roles=(), groups=(),
@@ -846,7 +852,7 @@ class Authenticator:
             raise AuthError(problem, 400)
         fields = {"display_name": normalize_display_name(display_name),
                   "roles": _items(roles, ROLE_RE, "roles", True),
-                  "groups": _items(groups, GROUP_RE, "groups", False),
+                  "groups": _items(groups, GROUP_RE, "groups", True),
                   "drives": normalize_drives(drives)}
         now = self.clock()
         if not self.store.insert_user(name, now, app=app, source="local",
@@ -864,6 +870,16 @@ class Authenticator:
         belong to the account (`account_level`)."""
         app = self._app(app)
         user = self._require_member(username, app)
+        # The edit form sends the name and the groups with every save: unchanged,
+        # they are no change of the account, so a room or role edit in this app
+        # does not need an administrator of the account's other apps.
+        if display_name is not None and normalize_display_name(display_name) == user["display_name"]:
+            display_name = None
+        # Groups are stored in lower case; an account saved before that keeps its
+        # upper-case groups until they really change (group: principals ignore case).
+        if groups is not None and _items(groups, GROUP_RE, "groups", True) \
+                == _items(user["groups"], GROUP_RE, "groups", True):
+            groups = None
         if user["source"] != LOCAL and (display_name is not None or groups is not None or (
                 app == MAIN_APP and (roles is not None or drives is not None))):
             # The directory and the group map own these (in the main app); a
@@ -877,7 +893,7 @@ class Authenticator:
         if roles is not None:
             fields["roles"] = _items(roles, ROLE_RE, "roles", True)
         if groups is not None:
-            fields["groups"] = _items(groups, GROUP_RE, "groups", False)
+            fields["groups"] = _items(groups, GROUP_RE, "groups", True)
         if drives is not None:
             fields["drives"] = normalize_drives(drives)
         if status is not None:

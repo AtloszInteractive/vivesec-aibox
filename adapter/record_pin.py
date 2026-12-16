@@ -256,10 +256,14 @@ def _record_context(ident, entries, via=None, every=True):
                    % ("this row" if len(rows) == 1 else "each row"))
         out.extend("- " + t for t in times)
     # The source card shows the row itself, not the instruction above it (X31).
-    return {"text": "\n".join(out), "display": "\n".join(shown), "source_path": path,
-            "title": path.rsplit("/", 1)[-1], "corpus_id": chunk.get("corpus_id"),
-            "page_number": chunk.get("page_number"), "chunk_id": None, "score": 1.0,
-            "origin": ORIGIN}
+    context = {"text": "\n".join(out), "display": "\n".join(shown), "source_path": path,
+               "title": path.rsplit("/", 1)[-1], "corpus_id": chunk.get("corpus_id"),
+               "page_number": chunk.get("page_number"), "chunk_id": None, "score": 1.0,
+               "origin": ORIGIN}
+    if via is not None:
+        # AL12: a step on by an identifier, not a named record (linked_records may refine it)
+        context["linked_via"] = via
+    return context
 
 
 def _note(missing):

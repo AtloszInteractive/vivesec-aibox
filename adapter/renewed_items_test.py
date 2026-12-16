@@ -1,0 +1,146 @@
+import datetime
+import json
+import unittest
+
+import office_agent
+import renewed_items
+import task_report
+from office_agent_test import ScriptedModel, plan, sql, step
+from tablestore import TableStore
+
+D = datetime.date
+
+# made up: Gulyás's licence renewed under a new number, Csonka's GKI card not
+SHEETS = [("Csonka Gábor", "sofor_adatlap_01.docx", [["Vezetői engedély (C+E)", "PK100037",
+                                                       "2029-04-11"],
+                                                      ["GKI kártya", "GKI-00911", "2027-01-20"]]),
+          ("Gulyás Ferenc", "sofor_adatlap_06.docx", [["Vezetői engedély (C+E)", "PK100222",
+                                                        "2027-01-08"],
+                                                       ["GKI kártya", "GKI-05466", "2028-09-14"]]),
+          ("Gulyás Ferenc", "Gulyas_Ferenc_megujitas.docx", [["Vezetői engedély (C+E)",
+                                                              "PK907311", "2036-11-28"]])]
+
+
+def load(store):
+    texts = []
+    for name, file, rows in SHEETS:
+        path = "/d/O1/" + file
+        store.load(file.split(".")[0], ["Okmány", "Szám", "Érvényes"], rows,
+                   source={"file": file, "path": path,
+                           "context_before": ["Név: %s" % name]})
+        texts.append((path, "Gépjárművezetői adatlap\nNév: %s" % name))
+    return texts
+
+
+class LaterTest(unittest.TestCase):
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.texts = load(self.store)
+
+    def later(self, columns, rows):
+        return renewed_items.later(self.store, self.texts,
+                                   [{"name": "Lista", "columns": columns, "rows": rows}])
+
+    def test_a_renewal_under_a_new_number_in_any_wording(self):
+        for columns, rows in (
+                (["Név", "Okmány", "Szám", "Lejárat"],
+                 [["Gulyás Ferenc", "Vezetői engedély (C+E)", "PK100222", "2027-01-08"],
+                  ["Csonka Gábor", "GKI kártya", "GKI-00911", "2027-01-20"]]),
+                (["Driver", "Document", "Expiry date"],
+                 [["Gulyás Ferenc", "Driving licence (C+E)", "2027-01-08"],
+                  ["Csonka Gábor", "GKI card", "2027-01-20"]])):
+            [(title, column, found)] = self.later(columns, rows)
+            self.assertEqual(column, columns[-1])
+            self.assertEqual([(day, new, name) for _, day, new, name, _ in found],
+                             [(D(2027, 1, 8), D(2036, 11, 28), "Gulyas_Ferenc_megujitas.docx")])
+
+    def test_no_claim_without_a_tie_to_the_item(self):
+        # the kind alone names every licence; a date of no record ties the row to nothing
+        self.assertEqual(self.later(["Okmány", "Lejárat"],
+                                    [["Vezetői engedély (C+E)", "2027-01-08"],
+                                     ["GKI kártya", "2027-01-20"]]), [])
+        self.assertEqual(self.later(["Név", "Okmány", "Lejárat"],
+                                    [["Gulyás Ferenc", "Vezetői engedély (C+E)",
+                                      "2027-02-01"]]), [])
+        # the same holder's other document, valid later, is no renewal of this one
+        self.assertEqual(self.later(["Név", "Okmány", "Lejárat"],
+                                    [["Csonka Gábor", "GKI kártya", "2027-01-20"]]), [])
+
+
+class MissedTest(unittest.TestCase):
+    WINDOW = (D(2026, 12, 15), D(2027, 3, 15), "kovetkezo 90 napban")
+
+    def setUp(self):
+        self.store = TableStore()
+        self.addCleanup(self.store.close)
+        self.texts = load(self.store)
+
+    def missed(self, rows):
+        return renewed_items.missed(
+            self.store, self.texts,
+            [{"name": "Lista", "columns": ["Név", "Okmány", "Lejárat"], "rows": rows}],
+            self.WINDOW)
+
+    def test_an_item_of_the_window_left_out(self):
+        # Csonka's GKI card is due within the window; Gulyás's old licence was renewed
+        self.assertEqual(self.missed([["Csonka Gábor", "GKI kártya", "2027-01-20"]]), [])
+        [(title, gone)] = self.missed([["Gulyás Ferenc", "Vezetői engedély (C+E)",
+                                        "2027-01-08"],
+                                       ["Gulyás Ferenc", "GKI kártya", "2028-09-14"]])
+        self.assertEqual(gone, [("sofor_adatlap_01.docx", "GKI kártya", D(2027, 1, 20))])
+
+    def test_no_claim_on_a_list_of_other_dates_or_without_a_window(self):
+        self.assertEqual(self.missed([["Valami", "x", "2027-02-02"],
+                                      ["Más", "y", "2027-02-03"]]), [])
+        self.assertEqual(renewed_items.missed(self.store, self.texts, [], None), [])
+
+    def test_an_empty_list(self):
+        [(title, gone)] = self.missed([])
+        self.assertEqual(gone, [("sofor_adatlap_01.docx", "GKI kártya", D(2027, 1, 20))])
+
+
+class AgentTest(unittest.TestCase):
+    """AK14/AL8 (O1): the renewed licence in the list of documents expiring soon."""
+
+    LIST = ("SELECT 'Gulyás Ferenc' AS nev, 'Vezetői engedély (C+E)' AS okmany, "
+            "'2027-01-08' AS lejarat UNION ALL SELECT 'Csonka Gábor', 'GKI kártya', "
+            "'2027-01-20'")
+
+    def run_task(self, request):
+        store = TableStore()
+        self.addCleanup(store.close)
+        texts = load(store)
+        model = ScriptedModel(
+            plan(step("list", "expiring", uses=["sofor_adatlap_01"], output=True,
+                      title="Lejáró okmányok")),
+            sql(self.LIST), json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run(request, store, "WORK PACK", texts, model=model,
+                                  lang="Hungarian", methods=False, rules=False,
+                                  today=D(2026, 12, 15))
+        self.assertIn("item_renewed_lejaro_okmanyok", model.calls[-1]["user"])
+        return result, store
+
+    def test_without_a_window_the_result_is_partial(self):
+        result, _ = self.run_task("Kinek milyen okmánya jár le, és mikor?")
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        [control] = [c for c in result["controls"]
+                     if (c["wording"] or {}).get("key") == "control_item_renewed"]
+        self.assertIn("2027-01-08 -> 2036-11-28", control["wording"]["items"])
+        rule = task_report.phrase("control_item_renewed", "hu", **{
+            k: v for k, v in control["wording"].items() if k != "key"})
+        self.assertIn("legutolsó irata alapján", rule)
+
+    def test_a_row_renewed_beyond_the_window_is_taken_out(self):
+        result, store = self.run_task("Kinek jár le valamelyik okmánya a következő 90 "
+                                      "napban?")
+        self.assertEqual(result["status"], office_agent.DONE)
+        table = store.table(result["steps"][0]["table"])
+        self.assertEqual([row[0] for row in table["rows"]], ["Csonka Gábor"])
+        [control] = [c for c in result["controls"]
+                     if (c["wording"] or {}).get("key") == "control_item_renewed_dropped"]
+        self.assertEqual(control["status"], office_agent.CHECK_PASSED)
+
+
+if __name__ == "__main__":
+    unittest.main()
