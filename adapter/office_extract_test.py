@@ -23,7 +23,8 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(kept, [{
             "kind": "parameter", "subject": "Alfa Kft", "name": "indexation_rate",
             "value": 0.025, "value_text": None, "unit": "fraction", "valid_from": "2026-01-01",
-            "quote": "díja 2026. január 1-től 2,5%-kal nő", "document": "docs/szerzodes.docx"}])
+            "quote": "díja 2026. január 1-től 2,5%-kal nő", "reference": None,
+            "document": "docs/szerzodes.docx"}])
         kept, _ = verify([item(value=0.025)], TEXTS)
         self.assertEqual(kept[0]["value"], 0.025)
 
@@ -62,6 +63,55 @@ class VerifyTest(unittest.TestCase):
         kept, _ = verify([item(), item(kind="record", name="price_increase"),
                           item(name="index", subject="alfa kft")], TEXTS)
         self.assertEqual([row["name"] for row in kept], ["indexation_rate"])
+
+    def test_a_records_own_quantity_is_bound_to_the_record(self):
+        texts = [("naplo.pdf",
+                  "A 3. tétel szerint 24 m2 vízszigetelést pótmunkaként rendelem el.")]
+        quantity = {"kind": "parameter", "subject": "vízszigetelés",
+                    "name": "waterproofing_quantity", "value": 24, "value_text": "",
+                    "unit": "m2", "valid_from": "", "quote": "24 m2 vízszigetelést",
+                    "document": "naplo.pdf"}
+        record = {"kind": "record", "subject": "vízszigetelés",
+                  "name": "waterproofing_order", "value": None, "value_text": "elrendelve",
+                  "unit": "", "valid_from": "2026-11-05",
+                  "quote": texts[0][1], "document": "naplo.pdf"}
+        kept, rejected = verify([quantity, record], texts)
+        self.assertEqual(rejected, [])
+        self.assertEqual((kept[1]["value"], kept[1]["unit"]), (24, "m2"))
+
+    def test_an_ambiguous_record_value_stays_unbound(self):
+        texts = [("naplo.pdf", "A 24 m2 és 16 m2 vízszigetelést együtt kell elkészíteni.")]
+        common = {"subject": "vízszigetelés", "value_text": "", "unit": "m2",
+                  "valid_from": "", "document": "naplo.pdf"}
+        parameters = [dict(common, kind="parameter", name="a", value=24,
+                           quote="24 m2 és 16 m2 vízszigetelést"),
+                      dict(common, kind="parameter", name="b", value=16,
+                           quote="24 m2 és 16 m2 vízszigetelést")]
+        record = dict(common, kind="record", name="work", value=None,
+                      quote=texts[0][1])
+        kept, rejected = verify(parameters + [record], texts)
+        self.assertEqual(rejected, [])
+        self.assertIsNone(kept[2]["value"])
+
+    def test_an_explicit_item_reference_is_extracted_for_joins(self):
+        texts = [("naplo.pdf", "Mennyiség: 24 m2, a szerződés szerinti 3. tétel alapján.")]
+        row = {"kind": "record", "subject": "vízszigetelés", "name": "waterproofing",
+               "value": 24, "value_text": "", "unit": "m2", "valid_from": "2026-11-05",
+               "quote": texts[0][1], "document": "naplo.pdf"}
+        kept, rejected = verify([row], texts)
+        self.assertEqual(rejected, [])
+        self.assertEqual(kept[0]["reference"], "3")
+
+    def test_a_leaflet_generic_subject_uses_the_document_title(self):
+        text = ("Klinika\n\nBetegtájékoztató\nKardiológiai vizsgálat EKG-val\n"
+                "Díj\nA vizsgálat díja: 23 500 Ft.")
+        row = {"kind": "parameter", "subject": "Díj", "name": "fee", "value": 23500,
+               "value_text": "", "unit": "HUF", "valid_from": "",
+               "quote": "A vizsgálat díja: 23 500 Ft.",
+               "document": "betegtajekoztato_kardiologia.docx"}
+        kept, rejected = verify([row], [(row["document"], text)])
+        self.assertEqual(rejected, [])
+        self.assertEqual(kept[0]["subject"], "Kardiológiai vizsgálat EKG-val")
 
 
 class NumbersTest(unittest.TestCase):

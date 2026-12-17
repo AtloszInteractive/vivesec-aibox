@@ -708,10 +708,23 @@ ANALYST = (
     "- A code (voucher, invoice, order, item number) is one whole value, letters included: "
     "show and compare it as the column holds it ('B-2611-131'), never cut its prefix with "
     "substr(), ltrim(), replace() or CAST.\n"
+    "- In document_rules, structured numbers and units are value and unit. value_text and "
+    "quote are descriptions: never parse a quantity or unit from them with substr(), "
+    "instr() or a string split. If a step needs an item's quantity and order together, "
+    "use the record row's value/unit or join records to the matching item parameter by "
+    "document and subject; never reuse the price column as quantity. A price-list item "
+    "explicitly named by a document is in reference: join on it as a whole value, never "
+    "extract the item number again from value_text or quote.\n"
     "- A company or organisation two tables both name may be spelt differently in them (the "
     "legal form written out or abbreviated: Kft. / Korlátolt Felelősségű Társaság, Ltd / "
     "Limited; accents, hyphens): match, group and look up such names with company_key(...) "
     "on both sides, never by the text as written, and show the name as a table writes it.\n"
+    "- Keep source roles separate in a comparison. A leaflet, contract, notice or other item "
+    "document supplies the existing/old value; a dated price list, schedule or register supplies "
+    "the new/reference value. Never put a reference-table value in an existing/old column, never "
+    "compare a reference table with itself, and never call a value outdated merely because the "
+    "item document does not repeat that kind of data. Match the titled item/service, not a "
+    "generic section heading such as 'Díj', 'Ár' or 'Rendelési idő'.\n"
     "- SQLite divides integers as integers (7/2 = 3): multiply by 1.0 first. Convert units "
     "before comparing (seconds and minutes, thousands and units).\n"
     "- Dates are ISO text (YYYY-MM-DD). Extra functions: {functions} A week is an ISO week: "
@@ -3913,6 +3926,8 @@ class Task:
                 stored[title] = step
                 outputs.append({"name": title, "keys": table["columns"], "rows": table["rows"]})
         for title, column, indexes, total in uniform_checks.clear_rows(outputs):
+            if total <= len(set(indexes)):
+                continue
             step = stored[title]
             try:
                 self.store.delete_rows(step["table"], indexes)
@@ -4859,6 +4874,45 @@ class Task:
             findings[-1]["hint"] = "Take each of these values as the document writes it on " \
                 "the line of its row (its own document, the line naming the row), never " \
                 "from the other side of the comparison, and judge the row again."
+        for title, column, wrong in value_compare.truncated_old_values(
+                outputs, self.sources):
+            items = "; ".join("%s: %s, %s: %s" % (label, _shown(cell), _file_name(path),
+                                                  written)
+                              for label, cell, written, path in wrong)
+            add("item_truncated_" + title, "control_compare_source",
+                "%s: the old-value column %s cuts text in the middle of a value in the "
+                "item's own document: %s" % (title, column, items), len(wrong),
+                table=title, column=column, items=items)
+            findings[-1]["hint"] = (
+                "Take the complete old value from the row's own document, including every "
+                "minute, day and closing condition. The new/reference value must come from "
+                "the dated reference source; do not use it as the old value.")
+        for title, column, wrong in value_compare.reference_price_values(
+                outputs, self._reference_sources(), self.sources):
+            items = "; ".join("%s: %s, %s: %s" % (
+                label, _shown(actual), _file_name(reference), _shown(expected))
+                              for label, actual, expected, reference, _ in wrong)
+            add("item_reference_price_" + title, "control_reference_price",
+                "%s: the new-price column %s does not hold the dated price-list value: %s"
+                % (title, column, items), len(wrong), table=title, column=column, items=items)
+            findings[-1]["hint"] = "Join the item by its complete service name. Read the new " \
+                "price only from the dated price-list table, never copy the leaflet's old price."
+        role_wrong, schedule_wrong = value_compare.source_old_and_schedule_values(
+            outputs, self.sources)
+        for title, column, label, value, path in role_wrong:
+            add("item_old_source_" + title + "_" + column, "control_compare_source",
+                "%s: the old-value column %s holds a value not written in the row's own "
+                "document (%s: %s)" % (title, column, _file_name(path), _shown(value)),
+                1, table=title, column=column, items=label)
+            findings[-1]["hint"] = "Leave an old value empty when that item document does not " \
+                "state it, and never supply it from the reference schedule or price list."
+        for title, column, label, verdict in schedule_wrong:
+            add("item_schedule_" + title, "control_compare_verdict",
+                "%s: the verdict %s marks equal opening hours as different (%s: %s)"
+                % (title, column, label, _shown(verdict)), 1,
+                table=title, column=column, items=label)
+            findings[-1]["hint"] = "Compare the complete open time ranges. Closed days omitted " \
+                "by a leaflet do not create a difference when all stated opening ranges agree."
         for title, column, rows in value_compare.all_differ(outputs):
             add("item_differ_" + title, "control_compare_all_differ",
                 "%s: every one of its %d rows is marked as different in the column %s, and "
@@ -5213,6 +5267,12 @@ class Task:
             add("content_empty_" + column, "control_empty_column",
                 "%s: the column %s is empty in every row" % (title, column),
                 table=title, column=column)
+        for title, quantity, price, rows in task_checks.quantity_price_gaps(outputs):
+            add("content_quantity_price_" + title, "control_quantity_price",
+                "%s: %d row(s) repeat the unit price as quantity or give zero quantity "
+                "beside a positive unit price (%s / %s)" % (
+                    title, rows, quantity, price),
+                rows=rows, table=title, quantity=quantity, price=price)
         for title in task_checks.empty_results(self.store, outputs, skip=engine_tables):
             add("content_no_rows_" + title, "control_empty_result",
                 "%s: no row, though the source tables have rows (every row was filtered out)"

@@ -587,6 +587,63 @@ def empty_columns(store, tables):
     return found
 
 
+_QUANTITY_HEADERS = ("mennyiseg", "quantity", "qty", "menge", "stueckzahl", "antal",
+                     "maengde", "pieces")
+_UNIT_PRICE_HEADERS = ("egysegar", "unit price", "unitprice", "einzelpreis", "stuckpreis",
+                       "stueckpreis", "enhedspris", "stykpris")
+
+
+def _column_role(header):
+    text = fold(header).strip().replace("_", " ")
+    plain = text.replace(" ", "")
+    if any(stem.replace(" ", "") in plain for stem in _UNIT_PRICE_HEADERS):
+        return "price"
+    if any(stem in plain for stem in _QUANTITY_HEADERS):
+        return "quantity"
+    return None
+
+
+def _quantity_number(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def quantity_price_gaps(tables):
+    """Suspicious rows with a quantity column and unit-price column.
+
+    A positive unit price cannot be paired with quantity zero, and a large value repeated
+    in both roles is almost certainly a column-binding error. Small 1 x 1 values are
+    legitimate and deliberately allowed.
+    """
+    found = []
+    for table in tables:
+        columns = table.get("columns") or []
+        keys = table.get("keys") or columns
+        quantity = [(i, str(header)) for i, header in enumerate(columns)
+                    if _column_role("%s %s" % (
+                        header, keys[i] if i < len(keys) else "")) == "quantity"]
+        prices = [(i, str(header)) for i, header in enumerate(columns)
+                  if _column_role("%s %s" % (
+                      header, keys[i] if i < len(keys) else "")) == "price"]
+        for qi, qheader in quantity:
+            for pi, pheader in prices:
+                wrong = 0
+                for row in table.get("rows") or ():
+                    if qi >= len(row) or pi >= len(row):
+                        continue
+                    q, price = _quantity_number(row[qi]), _quantity_number(row[pi])
+                    if q is None or price is None:
+                        continue
+                    if price > 0 and (q == 0 or (q == price and q >= 100)):
+                        wrong += 1
+                if wrong:
+                    found.append((table["name"], qheader, pheader, wrong))
+    return found
+
+
 # AK17 (.67, the COM sheet): a rank column ("Sorrend") that follows no figure of its
 # table, and the total row ("Összesen") ranked among the rows it adds up. Unambiguous
 # headers are always checked; "Sorrend" and its like also mean a plain list order, so
