@@ -41,6 +41,7 @@ PART_IN_PARENTHESES = "a part of a %s in parentheses"
 WIDE = "full-width punctuation (%s)"
 DERIVED = "a column list after the alias of a subquery (%s)"
 SUBSCRIPT = "a column written as %s['name']"
+NULL_TOTAL_FILTER = "a NULL-safe exclusion of the summary row %s"
 
 # 40/1 (AC1): the UC04 run on the .57 wrote the deviation matrix as PostgreSQL does,
 # `FROM (VALUES ...) AS tema("Téma", ...)` and `tema['Téma']`; SQLite refuses both
@@ -61,10 +62,85 @@ _NOT_ALIAS = ("as", "on", "using", "where", "join", "left", "right", "full", "in
 _WIDE = {0x3000: " ", 0x3001: ",", 0x3002: "."}
 _WIDE.update({code: chr(code - 0xFEE0) for code in range(0xFF01, 0xFF5F)
               if not chr(code - 0xFEE0).isalnum()})
-
-
 def _tokens(sql):
     return [(match.lastgroup, match.group()) for match in _TOKEN.finditer(sql)]
+
+
+def _next_token(tokens, index):
+    while index < len(tokens) and tokens[index][0] in ("ws", "cmt"):
+        index += 1
+    return index
+
+
+def _total_filter(tokens, index):
+    """(end, column, operator, quoted label) at an SQL comparison token."""
+    if tokens[index][0] not in ("word", "qid"):
+        return None
+    column = tokens[index][1]
+    at = _next_token(tokens, index + 1)
+    if at < len(tokens) and tokens[at] == ("op", "."):
+        name = _next_token(tokens, at + 1)
+        if name >= len(tokens) or tokens[name][0] not in ("word", "qid"):
+            return None
+        column += "." + tokens[name][1]
+        at = _next_token(tokens, name + 1)
+    elif at < len(tokens) and tokens[at][0] == "word":
+        return None
+    if at >= len(tokens):
+        return None
+    op = tokens[at][1]
+    if op == "!":
+        end = _next_token(tokens, at + 1)
+        if end >= len(tokens) or tokens[end] != ("op", "="):
+            return None
+        op, at = "!=", end
+    elif op == "<":
+        end = _next_token(tokens, at + 1)
+        if end >= len(tokens) or tokens[end] != ("op", ">"):
+            return None
+        op, at = "<>", end
+    else:
+        return None
+    label = _next_token(tokens, at + 1)
+    if label >= len(tokens) or tokens[label][0] != "str":
+        return None
+    return label + 1, column, op, tokens[label][1]
+
+
+def null_safe_totals(sql):
+    """Rewrite a model control's `column != 'Total'` as a NULL-safe summary filter.
+
+    A result's detail rows often have no value in the label column. SQL's three-valued
+    comparison excludes those rows too, making SUM(NULL-filled detail rows) NULL and a
+    correct total look different.
+    """
+    import summary_rows
+
+    tokens, out, found = _tokens(sql), [], []
+    index = 0
+    while index < len(tokens):
+        match = _total_filter(tokens, index)
+        if not match:
+            out.append(tokens[index][1])
+            index += 1
+            continue
+        end, column, op, quoted = match
+        label = quoted[1:-1].replace("''", "'")
+        if summary_rows.label_kind(label)[0] not in ("strong", "named"):
+            out += [token[1] for token in tokens[index:end]]
+            index = end
+            continue
+        before = "".join(token[1] for token in tokens[:index])
+        if re.search(re.escape(column) + r"\s+IS\s+NULL\s+OR\s*$", before,
+                     re.IGNORECASE):
+            out += [token[1] for token in tokens[index:end]]
+            index = end
+            continue
+        found.append(label)
+        out.append("(%s IS NULL OR %s %s %s)" % (column, column, op, quoted))
+        index = end
+    fixed = "".join(out)
+    return (fixed, [NULL_TOTAL_FILTER % label for label in found]) if found else None
 
 
 def _word(token):

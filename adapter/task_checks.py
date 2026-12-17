@@ -144,6 +144,8 @@ def _tested(store, sql, table, columns, index, types, number, row, rows):
 
 PASS_WORDS = ("ok", "pass", "passed", "rendben", "megfelel", "megfelelt", "helyes",
               "bestanden", "korrekt", "godkendt", "true")
+DIFFERENCE_WORDS = ("difference", "diff", "delta", "eltér", "kulonbseg", "abweich",
+                    "differen", "forskel", "afvig")
 _VERDICT = (re.compile(r"\b(?:then|else)\s+'([^']*)'"),
             re.compile(r"\biif\s*\(.*?,\s*'([^']*)'\s*,\s*'([^']*)'\s*\)"))
 
@@ -157,7 +159,18 @@ def verdict_passed(sql, result):
     ("WHERE status = 'OK'") is no verdict: it is not written in a THEN or ELSE."""
     columns = result.get("columns") or []
     rows = result.get("rows") or []
-    if len(columns) != 1 or not rows or len(rows) != result.get("row_count", len(rows)):
+    if not rows or len(rows) != result.get("row_count", len(rows)):
+        return False
+    differences = [index for index, column in enumerate(columns)
+                   if any(word in fold(column) for word in DIFFERENCE_WORDS)]
+    if differences:
+        for index in differences:
+            for row in rows:
+                value = row[index] if index < len(row) else None
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or value != 0:
+                    return False
+        return True
+    if len(columns) != 1:
         return False
     text = fold(sql or "")
     written = set()

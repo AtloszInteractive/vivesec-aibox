@@ -56,6 +56,25 @@ class RepairTest(unittest.TestCase):
         # letters and digits are left alone: an unquoted name may hold them
         self.assertIsNone(sql_repair.narrow("SELECT ｘ１, 'a，' FROM t"))
 
+    def test_a_total_filter_keeps_null_detail_rows(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.execute("CREATE TABLE amounts(label TEXT, amount INTEGER)")
+        con.executemany("INSERT INTO amounts VALUES (?, ?)",
+                        [(None, 100), ("Összesen", 100)])
+        sql = ("SELECT SUM(amount) FROM amounts WHERE label != 'Összesen'")
+        self.assertEqual(con.execute(sql).fetchone(), (None,))
+        fixed, done = sql_repair.null_safe_totals(sql)
+        self.assertEqual(con.execute(fixed).fetchone(), (100,))
+        self.assertEqual(done, [sql_repair.NULL_TOTAL_FILTER % "Összesen"])
+        self.assertIsNone(sql_repair.null_safe_totals(fixed))
+        self.assertIsNone(sql_repair.null_safe_totals(
+            "SELECT amount FROM amounts WHERE status != 'Összesítettés'"))
+        literal = "SELECT 'label != ''Összesen''' AS example"
+        self.assertIsNone(sql_repair.null_safe_totals(literal))
+        self.assertIsNone(sql_repair.null_safe_totals(
+            "-- label != 'Összesen'\nSELECT amount FROM amounts"))
+
     def test_a_postgres_derived_column_list_and_subscripts_become_sqlite(self):
         """40/1 (AC1): UC04's matrix on the .57 was `tema['Szint'] AS "Szint" FROM
         (VALUES ...) AS tema("Téma", "Szint")`, refused ("near "AS"") four times."""

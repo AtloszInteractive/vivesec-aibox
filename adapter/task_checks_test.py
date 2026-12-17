@@ -249,6 +249,20 @@ class VerdictTest(unittest.TestCase):
                                 [["OK"]]))
         self.assertFalse(passed(self.VERDICT_SQL, [["P1", "ok"]], ("pont", "check_result")))
 
+    def test_zero_numeric_differences_are_a_pass_but_nonzero_differences_fail(self):
+        sql = "SELECT claimed, stated, claimed - stated AS difference FROM totals"
+        passed = task_checks.verdict_passed(
+            sql, {"columns": ["claimed", "stated", "difference"],
+                  "rows": [[10, 10, 0], [20.0, 20.0, 0.0]], "row_count": 2})
+        self.assertTrue(passed)
+        failed = task_checks.verdict_passed(
+            sql, {"columns": ["claimed", "stated", "difference"],
+                  "rows": [[10, 9, 1], [20.0, 20.0, 0.0]], "row_count": 2})
+        self.assertFalse(failed)
+        self.assertFalse(task_checks.verdict_passed(
+            sql, {"columns": ["claimed", "stated", "difference"],
+                  "rows": [[10, 10, ""]], "row_count": 1}))
+
     def test_an_ok_verdict_passes_the_control(self):
         store = TableStore()
         self.addCleanup(store.close)
