@@ -48,13 +48,24 @@ _ANY = re.compile(r"(?<![\w.,])([+\-\u2212\u2013]?)\s?(\d+(?:[.,]\d+)?)\s?" + _U
 _ASKED = re.compile(r"\btures|toleran|megengedett elteres|out of spec|abweichung|afvigelse|"
                     r"tilladt|zulassig")
 
+# 55/1 (O6): a certificate's measuring table comes out of a PDF as text, its columns one
+# under the other: the header line holds the column's label and unit ("Eltérés (V)",
+# "Megengedett eltérés (± V)"), the values are bare numbers on the lines below it. A line
+# that is only a number (a sign, digits, a decimal comma or point) is such a value.
+_BARE = re.compile(r"^[+\-\u2212\u2013]?\s?\d+(?:[.,]\d+)?$")
+# The unit of a column header, in parentheses ("Eltérés (V)", "Megengedett eltérés (± V)").
+_PAREN = re.compile(r"\(([^)]*)\)")
+
 
 def _number(text):
     return float(text.replace(",", "."))
 
 
 def _unit(text):
-    return re.sub(r"\s+", "", text).casefold()
+    # A unit written as a ratio keeps only its numerator ("0-10 bar" reads as "/bar"):
+    # the comparison is unit-blind on the slash, so "/bar" pairs with "bar".
+    units = re.sub(r"\s+", "", text).casefold().split("/")
+    return units[-1]
 
 
 def asked(request):
@@ -62,14 +73,15 @@ def asked(request):
 
 
 def _tolerances(text):
-    """{unit: value} of the tolerances a text states on a tolerance's line."""
+    """{unit: [(value, shown)]} of the tolerances a text states on a tolerance's line."""
     found = {}
     for line in str(text or "").splitlines():
         plain = latest_records._plain(line)
         if not _TOLERANCE.search(item_checks.fold(plain)):
             continue
         for m in _PLUS_MINUS.finditer(plain):
-            found.setdefault(_unit(m.group(2)), (_number(m.group(1)), m.group(0).strip()))
+            found.setdefault(_unit(m.group(2)), []).append(
+                (_number(m.group(1)), m.group(0).strip()))
     return found
 
 
@@ -83,16 +95,84 @@ def _deviations(text, signed=True):
     return out
 
 
+def _columns(text):
+    """({unit: [(value, shown)]}, [(unit, value, shown)]) of a certificate whose measuring
+    table comes out of a PDF as text, its columns one under the other (55/1, O6).
+
+    The header of a column holds its label and unit ("Eltérés (V)", "Megengedett eltérés
+    (± V)"); the values are bare numbers on the lines below it, until the next header. A
+    header that names a tolerance ("megengedett eltérés", "±", a tolerance label) is a
+    tolerance column; one that names a deviation but not a tolerance ("eltérés") is a
+    deviation column; any other header (a nominal or a measured value, "pont") ends the
+    run. A header may wrap over two lines ("Megengedett " / "eltérés (± V)"): each of its
+    lines is read on its own, and a line naming a tolerance keeps the column a tolerance
+    one. A header may also merge two columns into one line ("Eltérés (bar) Megengedett "):
+    the unit of such a line is the unit of its last parenthesis, and the run below it is
+    read as deviations first, then tolerances, in the order the values come. The unit of a
+    header is the word in its parentheses, else the unit it ends with."""
+    tolerances, deviations = {}, []
+    kind = unit = None
+    for line in str(text or "").splitlines():
+        plain = latest_records._plain(line).strip()
+        if not plain:
+            continue
+        if _BARE.match(plain):
+            if kind == "tolerance" and unit:
+                value = _number(plain)
+                tolerances.setdefault(unit, []).append((value, "±" + plain + " " + unit))
+            elif kind == "deviation" and unit:
+                sign = -1 if plain[:1] in ("-", "\u2212", "\u2013") else 1
+                deviations.append((unit, sign * _number(plain), plain + " " + unit))
+            continue
+        folded = item_checks.fold(plain)
+        is_tolerance = bool(_TOLERANCE.search(folded)) or "±" in plain
+        is_deviation = bool(_DEVIATION.search(folded))
+        if is_tolerance:
+            kind, unit = "tolerance", _header_unit(plain)
+        elif is_deviation:
+            kind, unit = "deviation", _header_unit(plain)
+        else:
+            kind = unit = None
+    return tolerances, deviations
+
+
+def _header_unit(line):
+    """The unit of a column header: the word in its parentheses, else the unit it ends
+    with ("Eltérés (V)" -> "v", "Megengedett eltérés (± V)" -> "v", "Eltérés bar" ->
+    "bar"); "" when the header names none."""
+    m = _PAREN.search(line)
+    if m:
+        inner = m.group(1).strip().lstrip("±+−–").strip()
+        if inner:
+            return _unit(inner)
+    tail = re.search(_UNIT + r"\s*$", line)
+    return _unit(tail.group(0)) if tail else ""
+
+
 def _beyond(tolerances, deviations):
+    """[(shown deviation, shown tolerance)] of the deviations beyond their tolerance. A
+    unit's tolerances pair with its deviations in order when there is one tolerance per
+    point (55/1, O6: ME-10 reads 5/10/20 V for its three points); a single tolerance
+    covers the whole unit."""
     out = []
+    seen = {}
     for unit, value, shown in deviations:
-        if unit in tolerances and abs(value) > tolerances[unit][0] + 1e-9:
-            out.append((shown, tolerances[unit][1]))
+        values = tolerances.get(unit)
+        if not values:
+            continue
+        if len(values) == len(deviations):
+            index = seen.get(unit, 0)
+            seen[unit] = index + 1
+            limit, limit_shown = values[index]
+        else:
+            limit, limit_shown = values[0]
+        if abs(value) > limit + 1e-9:
+            out.append((shown, limit_shown))
     return out
 
 
 def _row_tolerances(store, skip, item):
-    """{unit: value} of the tolerance cells of the source rows naming `item`."""
+    """{unit: [(value, shown)]} of the tolerance cells of the source rows naming `item`."""
     found = {}
     for _, headers, rows in item_checks._source_tables(store, skip):
         columns = [index for index, header in enumerate(headers)
@@ -105,7 +185,8 @@ def _row_tolerances(store, skip, item):
                 continue
             for index in columns:
                 if index < len(cells):
-                    found.update(_tolerances("tolerance " + cells[index]))
+                    for unit, pairs in _tolerances("tolerance " + cells[index]).items():
+                        found.setdefault(unit, []).extend(pairs)
     return found
 
 
@@ -148,6 +229,8 @@ def points(store, texts, skip=(), earlier=()):
         if not item:
             continue
         deviations = _deviations(text)
+        col_tolerances, col_deviations = _columns(text)
+        deviations += col_deviations
         for entry in tables.get(path, ()):
             table = store.table(entry["name"])
             originals = {column["name"]: (column.get("original") or column["name"])
@@ -162,6 +245,13 @@ def points(store, texts, skip=(), earlier=()):
         if not deviations:
             continue
         tolerances = _tolerances(text) or _row_tolerances(store, skip, item)
+        for unit, pairs in col_tolerances.items():
+            if not tolerances.get(unit):
+                tolerances[unit] = pairs
+        row_tolerances = _row_tolerances(store, skip, item)
+        for unit, pairs in row_tolerances.items():
+            if not tolerances.get(unit):
+                tolerances[unit] = pairs
         beyond = _beyond(tolerances, deviations)
         if beyond:
             shown, tolerance = max(beyond, key=lambda pair: abs(_number(

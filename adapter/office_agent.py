@@ -2192,8 +2192,15 @@ class Task:
 
     def _horizon(self):
         """AL4: the date a due or expired verdict is judged at: the request's last date
-        (the end of its period), else the box's date."""
+        (the end of its period), else the box's date.
+
+        55/1 (O6): the request's period may be written as a named month ("2027.
+        február 28-ig"), which holds no full date the code reads; the window the request
+        names (window_checks.window) is the period's end too."""
         days = [day for _, day in item_checks._dates(self.request)]
+        window = window_checks.window(self.request, self.today)
+        if window:
+            days.append(window[1])
         return max(days) if days else self.today
 
     def _tolerances(self):

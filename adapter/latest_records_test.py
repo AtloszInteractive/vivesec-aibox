@@ -131,6 +131,24 @@ class SupersededTest(StoreCase):
         self.assertEqual(self.check(valid) + self.check(history) + self.check(explained), [])
         due = {"name": "Lista", "columns": ["Eszköz", "Állapot"], "rows": [["MM-103", "due"]]}
         self.assertEqual(self.check(due, horizon=D(2027, 7, 1)), [])
+    def test_a_renewed_item_with_no_next_due_in_the_certificate(self):
+        # 55/1 (O6): the renewed certificate holds only its calibration date, the
+        # register's row the two dates; the certificate supersedes the register's row.
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("eskozlista2", ["Eszkoz azonosito", "Utolso kalibralas",
+                                   "Kovetkezo esedekes"],
+                   [["ME-04", "2026. 01. 20.", "2027. 01. 20."],
+                    ["ME-05", "2026. 02. 01.", "2027. 02. 01."]],
+                   source={"file": "eskozlista2.xlsx"})
+        texts = [("/d/KT-2026-9001.pdf", "Eszkoz azonosito: ME04\n"
+                                          "Kalibralas datuma: 2026. 12. 02.")]
+        found = latest_records.histories(store, texts)
+        self.assertEqual(sorted(found), ["ME-04"])
+        self.assertEqual(found["ME-04"]["current"]["source"], "/d/KT-2026-9001.pdf")
+        self.assertEqual([r["source"] for r in found["ME-04"]["earlier"]],
+                         ["eskozlista2, row 1"])
+
     def test_numbered_agreements_are_no_records_of_one_item(self):
         # 54/4 (AL5): "DPA-2026/03" and "DPA-2026/07" are two agreements, not two records
         # of an item "DPA-2026"

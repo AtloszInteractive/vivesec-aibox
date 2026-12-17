@@ -50,6 +50,13 @@ class PointsTest(StoreCase):
         self.assertEqual((point["item"], point["deviation"], point["tolerance"]),
                          ("MM-311", "-0,9 °C", "±0,5 °C"))
 
+    def test_a_ratio_unit_in_the_register_pairs_with_the_certificate(self):
+        # 55/1 (O6): the register row of an equipment reads "Nyomásmérő 0-10 bar", so its
+        # unit folds to "/bar" while the certificate counts units in "bar". On the slash
+        # the comparison must stay unit-blind.
+        self.assertEqual(tolerance_checks._unit("/bar"), "bar")
+        self.assertEqual(tolerance_checks._unit(" mm / s"), "s")
+
     def test_a_superseded_certificate_and_one_naming_more_devices_are_left_out(self):
         self.assertEqual(tolerance_checks.points(self.store, TEXTS,
                                                  earlier={"/d/JK-0355_MM-310.pdf"}), [])

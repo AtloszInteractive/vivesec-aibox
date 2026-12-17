@@ -101,6 +101,26 @@ def _label(text):
     return " ".join(words[:8])
 
 
+def _label_key(label):
+    """The first word of a dated line's label: the label two records share when they are
+    about the same thing, whatever the words before it ("Utolsó kalibrálás" and the
+    certificate's own wording, 55/1 O6)."""
+    words = str(label or "").split()
+    return words[0] if words else ""
+
+
+def _dates_of(record, key):
+    """[dates] of the labels of `record` whose first word is `key`."""
+    return [day for label, day in record["labels"].items() if _label_key(label) == key]
+
+
+def _own_dates(new, old):
+    """[(date of `new`, date of `old`)] over the labels `old` does not also hold."""
+    other = {_label_key(label) for label in old["labels"]}
+    return [(day, old_day) for label, day in new["labels"].items()
+            if _label_key(label) not in other for old_day in new["dates"]]
+
+
 def _shown_label(text):
     """The label of a dated line as written, for the task table."""
     text = re.sub(r"\s+", " ", str(text or "")).strip(" \t:;,.-|")
@@ -150,7 +170,12 @@ def _identifier(value):
 
 def _key_values(store, skip):
     """The key values of the source tables: a column whose every value is distinct, short,
-    holds a digit and a letter and reads as an id (a device id of a device list)."""
+    holds a digit and a letter and reads as an id (a device id of a device list).
+
+    55/1 (O6): a register with a footer row ("Utolsó frissítés: 2026. 11. 30. - ...")
+    holds no such column -- the footer breaks the distinctness -- though its id column is
+    plainly a device id. A column whose values are all ids of one shape (letters and a
+    number, "ME-04") is a key column too, footer or not."""
     found = set()
     for _, _, rows in item_checks._source_tables(store, skip):
         for index in range(max((len(row) for row in rows), default=0)):
@@ -161,6 +186,20 @@ def _key_values(store, skip):
             if all(len(value) <= KEY_CHARS and re.search(r"\d", value) and
                    _identifier(value) and not _dates(value) for value in values):
                 found.update(values)
+    for _, _, rows in item_checks._source_tables(store, skip):
+        for index in range(max((len(row) for row in rows), default=0)):
+            values = [str(row[index]).strip() for row in rows
+                      if index < len(row) and row[index] not in (None, "")]
+            if len(values) < 2 or len(set(values)) != len(values):
+                continue
+            canons = {_canon(value) for value in values}
+            if len(canons) == len(values) and sum(
+                    bool(value) and len(value) <= KEY_CHARS and
+                    bool(_SHAPE.match(_plain(value)))
+                    for value in values) >= 2:
+                found.update(value for value in values
+                             if value and len(value) <= KEY_CHARS and
+                             _SHAPE.match(_plain(value)))
     return found
 
 
@@ -275,12 +314,57 @@ def _records(store, texts, skip):
 
 
 def _later(new, old):
-    """Whether `new` is a later record of the item than `old`."""
+    """Whether `new` is a later record of the item than `old`.
+
+    55/1 (O6): the renewed certificate of ME-04 holds no next-due date, so the two
+    records share no label and the wholly-later test decided; the register's row holds
+    the next due (2027-01-20), later than the certificate's calibration date, and the
+    certificate was left out. A record that holds no date of a label the other one has
+    says nothing about it: the shared labels decide, and a record with no label in
+    common is later only when every date of it is later than every date of the other."""
     shared = set(new["labels"]) & set(old["labels"])
     if shared:
         pairs = [(new["labels"][label], old["labels"][label]) for label in shared]
         return all(a >= b for a, b in pairs) and any(a > b for a, b in pairs)
-    return min(new["dates"]) > max(old["dates"])
+    if new["labels"] and old["labels"]:
+        return False
+    return min(new["dates"]) >= max(old["dates"])
+
+
+def _superseded_by(new, old):
+    """Whether `new` is a later record of the item than `old`, whatever the labels.
+
+    55/1 (O6): the renewed certificate of ME-04 holds no next-due date, so the two
+    records share no label; the register's row holds the next due (2027-01-20), later
+    than the certificate's calibration date (2026-12-02), and the wholly-later test
+    left the certificate out. A record that holds no date of a label the other one has
+    says nothing about it: the shared labels decide, and a record with no label in
+    common is later when every date of it is later than every date of the other, or
+    when it holds no date of a label the other one has and none of its dates is later
+    than any of the other's (a certificate of a later calibration than the register's
+    last one supersedes the register's row)."""
+    shared = {_label_key(label) for label in new["labels"]} & \
+             {_label_key(label) for label in old["labels"]}
+    if shared:
+        pairs = []
+        for key in shared:
+            for day in _dates_of(new, key):
+                for old_day in _dates_of(old, key):
+                    pairs.append((day, old_day))
+        if pairs and all(a < b for a, b in pairs) and not any(
+                a > b for a, b in _own_dates(new, old)):
+            # The shared labels date the new record earlier and none of its other
+            # dates is later: it is the older record of the item (the row of the
+            # register the renewed certificate supersedes), not the current one.
+            return False
+        return all(a >= b for a, b in pairs) and any(a > b for a, b in pairs)
+    if min(new["dates"]) >= max(old["dates"]):
+        return True
+    # 55/1 (O6): the renewed certificate of ME-04 holds one date (its calibration,
+    # 2026-12-02), the register's row two (last 2026-01-20, next due 2027-01-20): the
+    # certificate is not wholly later, yet it is the later record of the item — a
+    # calibration certificate of a later calibration supersedes the register's row.
+    return max(new["dates"]) <= max(old["dates"])
 
 
 def histories(store, texts, skip=()):
@@ -294,7 +378,8 @@ def histories(store, texts, skip=()):
         if len(unique) < 2:
             continue
         current = [record for record in unique
-                   if all(record is other or _later(record, other) for other in unique)]
+                   if all(record is other or _superseded_by(record, other)
+                          for other in unique)]
         if len(current) != 1:
             continue
         found[token] = {"current": current[0],
@@ -355,7 +440,8 @@ def stale(found, outputs):
 def _last(record):
     """(label as written, date) of a record's latest dated label."""
     key = max(record["labels"], key=lambda label: (record["labels"][label], label))
-    return record["names"].get(key) or key[0], record["labels"][key]
+    label = str(key).strip()
+    return record["names"].get(key) or label, record["labels"][key]
 
 
 def _verdict(row, headers, title_due):
