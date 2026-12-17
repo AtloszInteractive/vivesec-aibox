@@ -3041,6 +3041,13 @@ def _answer(*args, **kwargs):
         return _answer_turn(*args, **kwargs)
 
 
+def _record_table_answer_fallback(contexts):
+    """The exact full result to show when a record-table model answer is empty."""
+    return next((c.get("fallback") for c in contexts or ()
+                 if c.get("origin") == record_table.ORIGIN
+                 and (c.get("fallback") or "").strip()), None)
+
+
 def _own_profile_sources(user, question, access, lang):
     """Test 8 (X18, X19): the profile passages a question about the user's own
     organisation or about the user themselves is answered from, cited like a document:
@@ -3570,6 +3577,11 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             office_grounding.bare_citations(office_grounding.split_citations(text)),
             lang)), label
     answer, backend = generate_answer(contexts)
+    if not (answer or "").strip():
+        table_fallback = _record_table_answer_fallback(contexts)
+        if table_fallback:
+            answer = table_fallback
+            backend = (backend or "unavailable") + " (record-table fallback)"
     # 40/3 (AC3): a second whole answer only while the first left room for it; the
     # first one's time (its checks included) past the checks' budget keeps its answer.
     # 42/1 (AE1): the wide search and the second answer share what is left of that
