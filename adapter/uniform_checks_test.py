@@ -119,6 +119,30 @@ class ClearRowsTest(unittest.TestCase):
                   "rows": [["B-2611-115", "OK", "Betragsabweichung"]]}
         self.assertEqual(uniform_checks.clear_rows([output]), [])
 
+    def test_english_clear_and_finding_statuses_are_kept_apart(self):
+        output = {
+            "name": "Missing receipts",
+            "columns": ["Employee", "Receipt status", "Limit status"],
+            "rows": [
+                ["Orban", "OK", "compliant"],
+                ["Vida", "No issues", "within limit"],
+                ["Fodor", "OK", "Limit exceeded"],
+                ["Racz", "Missing receipt", "OK"],
+                ["Pasztor", "Issue found: no mileage log", "compliant"],
+            ],
+        }
+        self.assertEqual(uniform_checks.clear_rows([output]),
+                         [("Missing receipts", "Receipt status", [0, 1], 5)])
+
+    def test_clear_rows_never_recommends_emptying_the_whole_result(self):
+        output = {
+            "name": "Missing receipts",
+            "columns": ["Employee", "Status"],
+            "rows": [["Orban", "compliant"], ["Vida", "No issues"],
+                     ["Takacs", "OK"]],
+        }
+        self.assertEqual(uniform_checks.clear_rows([output]), [])
+
 
 class EmptyListsTest(unittest.TestCase):
     """AL7 (.69, patient leaflets): "done" with no item and "all fine"."""
@@ -186,6 +210,15 @@ class AgentTest(unittest.TestCase):
         control = next(control for control in result["controls"]
                        if (control.get("wording") or {}).get("key") == "control_clear_trimmed")
         self.assertEqual((control["status"], control["wording"]["n"]), ("passed", 3))
+
+    def test_an_english_exception_list_is_not_emptied(self):
+        receipts = ("receipts", ["Employee", "Status"],
+                    [["Orban", "compliant"], ["Vida", "No issues"], ["Takacs", "OK"]])
+        query = 'SELECT employee AS "Employee", status AS "Status" FROM receipts'
+        result = self.run_task([receipts], query, "Which receipts are missing?",
+                               title="Missing receipts")
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], receipts[2])
 
     def test_one_unit_price_for_all_is_partial(self):
         log = ("log", ["Item code", "Quantity"], [["PM-01", 45], ["PM-02", 20], ["PM-03", 30],

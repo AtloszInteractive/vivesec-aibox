@@ -3909,6 +3909,8 @@ class Task:
                 stored[title] = step
                 outputs.append({"name": title, "keys": table["columns"], "rows": table["rows"]})
         for title, column, indexes, total in uniform_checks.clear_rows(outputs):
+            if total <= len(set(indexes)):
+                continue
             step = stored[title]
             try:
                 self.store.delete_rows(step["table"], indexes)
