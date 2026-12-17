@@ -51,6 +51,7 @@ import unicodedata
 
 import date_check
 import item_checks
+import window_checks
 
 MAX_ITEMS = 40          # items named in a finding
 KEY_CHARS = 24          # a longer cell is no key value of a source table
@@ -105,6 +106,7 @@ def _label_key(label):
     """The first word of a dated line's label: the label two records share when they are
     about the same thing, whatever the words before it ("Utolsó kalibrálás" and the
     certificate's own wording, 55/1 O6)."""
+    label = label[0] if isinstance(label, tuple) else label
     words = str(label or "").split()
     return words[0] if words else ""
 
@@ -114,11 +116,13 @@ def _dates_of(record, key):
     return [day for label, day in record["labels"].items() if _label_key(label) == key]
 
 
-def _own_dates(new, old):
-    """[(date of `new`, date of `old`)] over the labels `old` does not also hold."""
-    other = {_label_key(label) for label in old["labels"]}
-    return [(day, old_day) for label, day in new["labels"].items()
-            if _label_key(label) not in other for old_day in new["dates"]]
+def _event_dates(record):
+    """Dates of the record's own event, not a future due or expiry date."""
+    future = ("kovetkezo", "esedekes", "lejar", "ervenyes", "next", "due", "expir",
+              "valid until", "falder", "udlo", "naechst", "nachst", "ablauf", "gueltig",
+              "gultig")
+    return [day for label, day in record["labels"].items()
+            if not any(word in fold(_label_key(label)) for word in future)]
 
 
 def _shown_label(text):
@@ -313,36 +317,12 @@ def _records(store, texts, skip):
     return records
 
 
-def _later(new, old):
-    """Whether `new` is a later record of the item than `old`.
-
-    55/1 (O6): the renewed certificate of ME-04 holds no next-due date, so the two
-    records share no label and the wholly-later test decided; the register's row holds
-    the next due (2027-01-20), later than the certificate's calibration date, and the
-    certificate was left out. A record that holds no date of a label the other one has
-    says nothing about it: the shared labels decide, and a record with no label in
-    common is later only when every date of it is later than every date of the other."""
-    shared = set(new["labels"]) & set(old["labels"])
-    if shared:
-        pairs = [(new["labels"][label], old["labels"][label]) for label in shared]
-        return all(a >= b for a, b in pairs) and any(a > b for a, b in pairs)
-    if new["labels"] and old["labels"]:
-        return False
-    return min(new["dates"]) >= max(old["dates"])
-
-
 def _superseded_by(new, old):
-    """Whether `new` is a later record of the item than `old`, whatever the labels.
+    """Whether `new`'s own event date proves it later than `old`.
 
-    55/1 (O6): the renewed certificate of ME-04 holds no next-due date, so the two
-    records share no label; the register's row holds the next due (2027-01-20), later
-    than the certificate's calibration date (2026-12-02), and the wholly-later test
-    left the certificate out. A record that holds no date of a label the other one has
-    says nothing about it: the shared labels decide, and a record with no label in
-    common is later when every date of it is later than every date of the other, or
-    when it holds no date of a label the other one has and none of its dates is later
-    than any of the other's (a certificate of a later calibration than the register's
-    last one supersedes the register's row)."""
+    A certificate does not supersede a register row merely because the row has a future
+    due date. With different label wording, compare the last actual event dates and keep
+    the old record when that comparison is inconclusive or points backwards."""
     shared = {_label_key(label) for label in new["labels"]} & \
              {_label_key(label) for label in old["labels"]}
     if shared:
@@ -351,20 +331,10 @@ def _superseded_by(new, old):
             for day in _dates_of(new, key):
                 for old_day in _dates_of(old, key):
                     pairs.append((day, old_day))
-        if pairs and all(a < b for a, b in pairs) and not any(
-                a > b for a, b in _own_dates(new, old)):
-            # The shared labels date the new record earlier and none of its other
-            # dates is later: it is the older record of the item (the row of the
-            # register the renewed certificate supersedes), not the current one.
-            return False
-        return all(a >= b for a, b in pairs) and any(a > b for a, b in pairs)
-    if min(new["dates"]) >= max(old["dates"]):
-        return True
-    # 55/1 (O6): the renewed certificate of ME-04 holds one date (its calibration,
-    # 2026-12-02), the register's row two (last 2026-01-20, next due 2027-01-20): the
-    # certificate is not wholly later, yet it is the later record of the item — a
-    # calibration certificate of a later calibration supersedes the register's row.
-    return max(new["dates"]) <= max(old["dates"])
+        if pairs:
+            return all(a >= b for a, b in pairs) and any(a > b for a, b in pairs)
+    new_dates, old_dates = _event_dates(new), _event_dates(old)
+    return bool(new_dates and old_dates and max(new_dates) > max(old_dates))
 
 
 def histories(store, texts, skip=()):
@@ -385,6 +355,63 @@ def histories(store, texts, skip=()):
         found[token] = {"current": current[0],
                         "earlier": [record for record in unique if record is not current[0]]}
     return found
+
+
+def missing_due(store, found, outputs, span, skip=()):
+    """[(title, [(item, due date)])] of due source rows an output left out.
+
+    A row whose item has a newer record is judged from that record; its stale source due
+    date is not a required output row. Without a newer record, every source row whose due
+    date is in `span` must be represented by the output's due-date table."""
+    if not span:
+        return []
+    start, end, _ = span
+    keys = frozenset(key for key in _key_values(store, skip) if _canon(key))
+    if not keys:
+        return []
+    due_outputs = []
+    for output in outputs or ():
+        headers = [str(header) for header in output.get("columns") or ()]
+        columns = [index for index, header in enumerate(headers)
+                   if window_checks._DUE_HEADER.search(fold(header))]
+        identifies = any(_named(" | ".join(str(value) for value in row), keys)
+                         for row in output.get("rows") or ())
+        if columns and identifies:
+            due_outputs.append((output, columns))
+    if not due_outputs:
+        return []
+    shown = {}
+    for output, columns in due_outputs:
+        for row in output.get("rows") or ():
+            subjects = _named(" | ".join(str(value) for value in row), keys)
+            days = [day for index in columns if index < len(row)
+                    for day in _dates(row[index])]
+            for token in subjects:
+                shown.setdefault(token, set()).update(days)
+    expected = {}
+    for name, headers, rows in item_checks._source_tables(store, skip):
+        columns = [index for index, header in enumerate(headers)
+                   if window_checks._DUE_HEADER.search(fold(header))]
+        if not columns:
+            continue
+        for number, row in enumerate(rows, 1):
+            cells = ["" if value is None else str(value) for value in row]
+            subjects = _subjects(_named(" | ".join(cells), keys), keys)
+            if len(subjects) != 1:
+                continue
+            token = next(iter(subjects))
+            history = found.get(token)
+            if history and history["current"]["source"] != "%s, row %d" % (name, number):
+                continue
+            days = [day for index in columns if index < len(cells)
+                    for day in _dates(cells[index]) if start <= day <= end]
+            if days:
+                expected[token] = max(days)
+    missing = sorted((token, day) for token, day in expected.items()
+                     if day not in shown.get(token, ()))
+    if not missing:
+        return []
+    return [(output["name"], missing) for output, _ in due_outputs[:1]]
 
 
 def _stale_dates(history):

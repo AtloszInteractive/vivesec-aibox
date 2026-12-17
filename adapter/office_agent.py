@@ -1751,6 +1751,9 @@ class Task:
         self.answered = _answered(answered)
         self.store = store
         self.description = description
+        texts = list(texts or ())
+        self.unread_sources = [path for path, text in texts
+                               if path and not (text or "").strip()]
         self.sources = [(path, text) for path, text in texts if (text or "").strip()]
         self.texts = texts_block(self.sources)
         self.plan_texts = texts_block(self.sources, PLAN_TEXT_FILE_CHARS, PLAN_TEXT_TOTAL_CHARS)
@@ -3892,6 +3895,7 @@ class Task:
         self._item_checks(steps)
         self._trim_clear_rows(steps)
         self._content_checks(steps)
+        self._content_gate()
         return self.result(steps)
 
     def _trim_clear_rows(self, steps):
@@ -4516,6 +4520,16 @@ class Task:
                     if self.latest_table else "its document") + \
                 "): drop them from a list of due items, or set their row's status and dates " \
                 "to the latest record's."
+        for title, missing in latest_records.missing_due(
+                self.store, self._histories(), outputs, self.window, skip=self._own_tables()):
+            items = ", ".join("%s: %s" % (item, day.isoformat())
+                              for item, day in missing)
+            add("item_due_" + title, "control_due_missing",
+                "%s: due source rows are missing from the result: %s" % (title, items),
+                len(missing), table=title, items=items)
+            findings[-1]["hint"] = \
+                "Keep every source row whose due date is in the request's window. A newer " \
+                "record may remove a stale due row, but all other due items need one row."
         # AL4 (.69, calibration): ME-10's "+23 V" against "±2 V" left out of the result
         lost = tolerance_checks.missing(self._tolerances(), outputs)
         if lost and outputs:
@@ -4972,6 +4986,18 @@ class Task:
                 "%s: the column %s names no source in %d of its %d rows" % (
                     title, column, empty, rows), rows=empty,
                 table=title, column=column, n=empty, of=rows)
+        own = self._own_tables()
+        unread = list(self.unread_sources)
+        for entry in self.store.catalog():
+            if entry["kind"] == "source" and entry["name"] not in own and \
+                    not entry.get("rows"):
+                origin = entry.get("source") or {}
+                path = origin.get("path") or origin.get("file") or entry["name"]
+                if path not in unread:
+                    unread.append(path)
+        for path in sorted(set(unread)):
+            add("content_unread_source_" + str(path), "control_source_unread",
+                "%s: the requested source gave no readable row" % path, source=path)
         for title, column, problem in task_checks.rank_gaps(self.request, outputs):
             add("content_rank_" + column, "control_rank_" + problem,
                 "%s: the rank column %s %s" % (
@@ -5153,6 +5179,17 @@ class Task:
         if guessed and not self.stop:
             self.stop = {"code": "assumed", "message": "computed with answers the user did "
                          "not give: %s" % "; ".join(question["name"] for question in guessed)}
+
+    def _content_gate(self):
+        """AM12: the final status cannot be done while an engine content check failed or
+        could not verify the result. The model's own controls are deliberately excluded."""
+        broken = [control for control in self.controls
+                  if control.get("engine") and control.get("status") in
+                  (CHECK_FAILED, CHECK_ERROR, CHECK_VACUOUS)]
+        if broken and not self.stop:
+            self.stop = {"code": "check_failed", "message":
+                         "the engine's content controls did not verify the result: %s" %
+                         "; ".join(control["rule"] for control in broken)}
 
     def _kept_parts(self, steps):
         """W5: what the refined result left out of the result it refines, though the

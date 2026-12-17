@@ -212,6 +212,32 @@ class AgentTest(unittest.TestCase):
             key: value for key, value in control["wording"].items() if key != "key"})
         self.assertIn("listát kér", rule)
 
+    def test_a_requested_source_with_no_rows_is_partial(self):
+        query = "SELECT id AS \"Azonosító\" FROM data"
+        result = self.run_task(
+            [("data", ["Id"], [["A-1"]]), ("unread", ["Id"], [])],
+            query, "Sorold fel az összes azonosítót.",
+            json.dumps({"cause": "-", "fixes": []}))
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        control = next(control for control in result["controls"]
+                       if (control.get("wording") or {}).get("key") ==
+                       "control_source_unread")
+        self.assertIn("unread.xlsx", control["wording"]["source"])
+
+    def test_only_engine_controls_close_the_done_gate(self):
+        task = office_agent.Task("Készíts listát.", TableStore(), "WORK PACK")
+        task.store.close()
+        control = {"rule": "a content check failed", "engine": True,
+                   "status": office_agent.CHECK_FAILED}
+        task.controls = [control]
+        task._content_gate()
+        self.assertEqual(task.stop["code"], "check_failed")
+
+        task.stop = None
+        control["engine"] = False
+        task._content_gate()
+        self.assertIsNone(task.stop)
+
 
 if __name__ == "__main__":
     unittest.main()

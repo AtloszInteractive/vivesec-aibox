@@ -149,6 +149,35 @@ class SupersededTest(StoreCase):
         self.assertEqual([r["source"] for r in found["ME-04"]["earlier"]],
                          ["eskozlista2, row 1"])
 
+    def test_an_older_certificate_does_not_supersede_a_newer_register_row(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("eskozlista2", ["Eszkoz azonosito", "Utolso kalibralas",
+                                   "Kovetkezo esedekes"],
+                   [["ME-04", "2026. 01. 20.", "2027. 01. 20."]],
+                   source={"file": "eskozlista2.xlsx"})
+        texts = [("/d/KT-2025-0107.pdf", "Eszkoz azonosito: ME04\n"
+                                         "Kalibralas datuma: 2025. 12. 02.")]
+        self.assertEqual(latest_records.histories(store, texts), {})
+
+    def test_due_rows_missing_from_the_output_are_found(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("eskozlista", ["Eszkoz", "Utolso kalibralas", "Kovetkezo esedekes"],
+                   [["ME-01", "2026. 02. 10.", "2027. 02. 10."],
+                    ["ME-03", "2026. 02. 14.", "2027. 02. 14."],
+                    ["ME-04", "2026. 01. 20.", "2027. 01. 20."],
+                    ["ME-05", "2026. 03. 03.", "2027. 03. 03."]],
+                   source={"file": "eskozlista.xlsx"})
+        texts = [("/d/ME04.pdf", "Eszkoz: ME-04\nKalibralas datuma: 2026. 12. 02.")]
+        found = latest_records.histories(store, texts)
+        outputs = [{"name": "Esedékes", "columns": ["Eszkoz", "Kovetkezo esedekes"],
+                    "rows": [["ME-01", "2027-02-10"],
+                             ["ME-03", "2027-08-14"]]}]
+        span = (D(2026, 12, 17), D(2027, 2, 28), "cutoff")
+        self.assertEqual(latest_records.missing_due(store, found, outputs, span),
+                         [("Esedékes", [("ME-03", D(2027, 2, 14))])])
+
     def test_numbered_agreements_are_no_records_of_one_item(self):
         # 54/4 (AL5): "DPA-2026/03" and "DPA-2026/07" are two agreements, not two records
         # of an item "DPA-2026"

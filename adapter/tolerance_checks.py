@@ -62,10 +62,10 @@ def _number(text):
 
 
 def _unit(text):
-    # A unit written as a ratio keeps only its numerator ("0-10 bar" reads as "/bar"):
-    # the comparison is unit-blind on the slash, so "/bar" pairs with "bar".
-    units = re.sub(r"\s+", "", text).casefold().split("/")
-    return units[-1]
+    # pdfminer may retain only the slash and range unit ("/bar"); a real ratio remains
+    # a ratio so equivalent tolerance and deviation units still pair exactly.
+    unit = re.sub(r"\s+", "", str(text or "")).casefold()
+    return unit[1:] if unit.startswith("/") else unit
 
 
 def asked(request):
@@ -101,29 +101,35 @@ def _columns(text):
 
     The header of a column holds its label and unit ("Eltérés (V)", "Megengedett eltérés
     (± V)"); the values are bare numbers on the lines below it, until the next header. A
-    header that names a tolerance ("megengedett eltérés", "±", a tolerance label) is a
-    tolerance column; one that names a deviation but not a tolerance ("eltérés") is a
-    deviation column; any other header (a nominal or a measured value, "pont") ends the
-    run. A header may wrap over two lines ("Megengedett " / "eltérés (± V)"): each of its
-    lines is read on its own, and a line naming a tolerance keeps the column a tolerance
-    one. A header may also merge two columns into one line ("Eltérés (bar) Megengedett "):
-    the unit of such a line is the unit of its last parenthesis, and the run below it is
-    read as deviations first, then tolerances, in the order the values come. The unit of a
-    header is the word in its parentheses, else the unit it ends with."""
-    tolerances, deviations = {}, []
+    header names a tolerance ("megengedett eltérés", "±", a tolerance label) or a
+    deviation ("eltérés"). pdfminer may put several column bodies after the last header:
+    the deviation is the final numeric block before the tolerance header. A tolerance
+    header may wrap ("Megengedett " / "eltérés (± V)"), and a merged line may name the
+    deviation before an unfinished tolerance header ("Eltérés (bar) Megengedett ")."""
+    tolerances = {}
     kind = unit = None
-    for line in str(text or "").splitlines():
+    run = []
+    deviation_runs = []
+    tolerance_runs = []
+
+    def flush():
+        nonlocal run
+        if run and kind == "deviation" and unit:
+            deviation_runs.append((unit, list(run)))
+        elif run and kind == "tolerance" and unit:
+            tolerance_runs.append((unit, list(run)))
+        run = []
+
+    lines = str(text or "").splitlines()
+    for line in lines:
         plain = latest_records._plain(line).strip()
         if not plain:
+            flush()
             continue
         if _BARE.match(plain):
-            if kind == "tolerance" and unit:
-                value = _number(plain)
-                tolerances.setdefault(unit, []).append((value, "±" + plain + " " + unit))
-            elif kind == "deviation" and unit:
-                sign = -1 if plain[:1] in ("-", "\u2212", "\u2013") else 1
-                deviations.append((unit, sign * _number(plain), plain + " " + unit))
+            run.append(plain)
             continue
+        flush()
         folded = item_checks.fold(plain)
         is_tolerance = bool(_TOLERANCE.search(folded)) or "±" in plain
         is_deviation = bool(_DEVIATION.search(folded))
@@ -131,8 +137,27 @@ def _columns(text):
             kind, unit = "tolerance", _header_unit(plain)
         elif is_deviation:
             kind, unit = "deviation", _header_unit(plain)
+        elif kind == "tolerance" and not unit and re.fullmatch(
+                r"[\u00b1+\-\u2212\u2013\s()]*[^\W\d_]{1,4}(?:/[^\W\d_]{1,4})?[\s)]*",
+                plain):
+            unit = _unit(plain.strip(" ()\u00b1+-\u2212\u2013"))
         else:
             kind = unit = None
+    flush()
+
+    deviations = []
+    # Column headers can precede several column bodies in a PDF. The deviation block is
+    # the final numeric block below the deviation header, immediately before the tolerance
+    # column when one is present.
+    if deviation_runs:
+        column_unit, values = deviation_runs[-1]
+        deviations = [
+            (column_unit,
+             (-1 if value[:1] in ("-", "\u2212", "\u2013") else 1) * _number(value),
+             value + " " + column_unit) for value in values]
+    for column_unit, values in tolerance_runs:
+        tolerances[column_unit] = [
+            (_number(value), "±" + value + " " + column_unit) for value in values]
     return tolerances, deviations
 
 
@@ -156,16 +181,21 @@ def _beyond(tolerances, deviations):
     covers the whole unit."""
     out = []
     seen = {}
+    counts = {}
+    for unit, _, _ in deviations:
+        counts[unit] = counts.get(unit, 0) + 1
     for unit, value, shown in deviations:
         values = tolerances.get(unit)
         if not values:
             continue
-        if len(values) == len(deviations):
+        if len(values) == counts[unit]:
             index = seen.get(unit, 0)
             seen[unit] = index + 1
             limit, limit_shown = values[index]
-        else:
+        elif len(values) == 1:
             limit, limit_shown = values[0]
+        else:
+            continue
         if abs(value) > limit + 1e-9:
             out.append((shown, limit_shown))
     return out
@@ -244,12 +274,11 @@ def points(store, texts, skip=(), earlier=()):
                         deviations += _deviations(str(value), signed=False)
         if not deviations:
             continue
-        tolerances = _tolerances(text) or _row_tolerances(store, skip, item)
+        tolerances = _tolerances(text)
         for unit, pairs in col_tolerances.items():
             if not tolerances.get(unit):
                 tolerances[unit] = pairs
-        row_tolerances = _row_tolerances(store, skip, item)
-        for unit, pairs in row_tolerances.items():
+        for unit, pairs in _row_tolerances(store, skip, item).items():
             if not tolerances.get(unit):
                 tolerances[unit] = pairs
         beyond = _beyond(tolerances, deviations)

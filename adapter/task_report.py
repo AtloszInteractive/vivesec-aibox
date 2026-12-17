@@ -796,6 +796,11 @@ TEXT = {
         "{table}: die Anfrage verlangt eine Liste, und das Ergebnis enthält Elemente (jede "
         "seiner Tabellen ist leer oder sagt nur, dass nichts gefunden wurde: prüfen, ob "
         "wirklich keines zutrifft)"),
+    "control_source_unread": (
+        "{source}: the requested source gave no readable row",
+        "{source}: a kért forrásból egyetlen sor sem volt beolvasható",
+        "{source}: den anmodede kilde gav ingen læsbare rækker",
+        "{source}: aus der angeforderten Quelle war keine Zeile lesbar"),
     "control_rank_total": (
         "{table}: the total row gets no rank in the column \u201c{column}\u201d",
         "{table}: az összesítő sor nem kap rangot a(z) \u201e{column}\u201d oszlopban",
@@ -951,6 +956,14 @@ TEXT = {
         "eller forfaldent ({items})",
         "{table}: ein Element, dessen neueste Unterlage noch gültig ist, wird nicht als "
         "abgelaufen oder fällig bezeichnet ({items})"),
+    "control_due_missing": (
+        "{table}: every source item due in the requested period is listed (left out: {items})",
+        "{table}: a kért időszakban esedékes minden forrástétel szerepel "
+        "(kimaradt: {items})",
+        "{table}: alle kildeelementer, der forfalder i den anmodede periode, er med "
+        "(udeladt: {items})",
+        "{table}: jedes im angeforderten Zeitraum fällige Quellelement ist enthalten "
+        "(ausgelassen: {items})"),
     "control_tolerance_missing": (
         "{table}: every item whose document writes a deviation beyond its tolerance is named "
         "(left out: {items})",

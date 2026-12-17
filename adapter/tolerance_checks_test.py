@@ -52,10 +52,60 @@ class PointsTest(StoreCase):
 
     def test_a_ratio_unit_in_the_register_pairs_with_the_certificate(self):
         # 55/1 (O6): the register row of an equipment reads "Nyomásmérő 0-10 bar", so its
-        # unit folds to "/bar" while the certificate counts units in "bar". On the slash
-        # the comparison must stay unit-blind.
+        # unit folds to "/bar" while the certificate counts units in "bar". A leading slash
+        # from the range is ignored, but a real mm/s unit stays a ratio.
         self.assertEqual(tolerance_checks._unit("/bar"), "bar")
-        self.assertEqual(tolerance_checks._unit(" mm / s"), "s")
+        self.assertEqual(tolerance_checks._unit(" mm / s"), "mm/s")
+
+    def test_tolerance_columns_pair_per_unit_and_split_header(self):
+        tolerances = {"v": [(2, "±2 V"), (20, "±20 V")],
+                      "bar": [(0.06, "±0,06 bar")]}
+        deviations = [("v", 1, "+1 V"), ("v", 21, "+21 V"),
+                      ("bar", 0.09, "+0,09 bar")]
+        self.assertEqual(tolerance_checks._beyond(tolerances, deviations),
+                         [("+21 V", "±20 V"), ("+0,09 bar", "±0,06 bar")])
+
+        text = """ME-06
+Pont
+Névleges érték (bar)
+Mért érték (bar)
+Eltérés (bar) Megengedett
+
+1
+2
+3
+4
+5
+
+0,00
+2,50
+5,00
+7,50
+10,00
+
+-0,03
+2,47
+5,04
+7,59
+9,96
+
+-0,03
+-0,03
++0,04
++0,09
+-0,04
+
+eltérés (±
+bar)
+0,06
+0,06
+0,06
+0,06
+0,06"""
+        found_tolerances, found_deviations = tolerance_checks._columns(text)
+        self.assertEqual(found_tolerances["bar"][-1], (0.06, "±0,06 bar"))
+        self.assertEqual(tolerance_checks._beyond(found_tolerances, found_deviations),
+                         [("+0,09 bar", "±0,06 bar")])
 
     def test_a_superseded_certificate_and_one_naming_more_devices_are_left_out(self):
         self.assertEqual(tolerance_checks.points(self.store, TEXTS,
