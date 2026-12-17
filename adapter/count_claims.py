@@ -47,6 +47,8 @@ VALUE_ENDING = 3        # letters an inflected value may add ("rote", "roten" fo
 POINT_STEMS = ("pont", "point", "punkt", "ziffer", "klausel", "klausul", "clause", "abschnitt",
                "paragra")
 _POINT_NO = re.compile(r"^\s*(?:§\s*)?\d{1,3}(?:\.\d{1,2}){1,3}\.?\s*$")
+_POINT_ID = re.compile(
+    r"(?<![\d.])(?:§\s*)?(?P<point>\d{1,3}(?:\.\d{1,2}){1,3})\.?(?!\d|\.\d)")
 # 54/10 (AL14): the findings a count may be of ("fünf Änderungen sind kritisch (Rot)"), folded
 FINDING_STEMS = ("anderung", "aenderung", "abweich", "change", "deviation", "elteres", "valtozas",
                  "befund", "finding", "issue", "risik", "risk", "problem", "hiba", "fehler",
@@ -259,6 +261,58 @@ def listed(noun, tables, sentence):
     return out
 
 
+def point_claims(text, tables):
+    """Claims that list point ids absent from the point columns of the result.
+
+    A point list is checked even when the sentence gives no explicit count. One of the
+    result's matching point columns must contain every id the text names.
+    """
+    found = []
+    sentences = []
+    begin = 0
+    for mark in _SENTENCE.finditer(text):
+        sentences.append((begin, mark.end(), text[begin:mark.end()]))
+        begin = mark.end()
+    if begin < len(text):
+        sentences.append((begin, len(text), text[begin:]))
+    for begin, end, sentence in sentences:
+        words = re.findall(r"[^\W\d_]+", fold(sentence))
+        nouns = list(dict.fromkeys(word for word in words if _point_word(word)))
+        if not nouns:
+            continue
+        listed_points = list(dict.fromkeys(point.group("point")
+                                           for point in _POINT_ID.finditer(sentence)))
+        if not listed_points:
+            continue
+        candidates = []
+        for table in tables or ():
+            columns, rows = table.get("columns") or [], table.get("rows") or []
+            for index, label in enumerate(columns):
+                if not any(_names(noun, label) for noun in nouns) or \
+                        not _point_column(rows, index):
+                    continue
+                values = {str(value).strip().rstrip(".") for value in _distinct(rows, index)}
+                candidates.append((values, (table.get("name") or "", label,
+                                            len(values), len(rows))))
+        if not candidates or any(set(listed_points).issubset(values)
+                                 for values, _ in candidates):
+            continue
+        available, fact = max(enumerate(candidates),
+                              key=lambda item: (len(set(listed_points) & item[1][0]),
+                                                -item[0]))[1]
+        missing = [point for point in listed_points if point not in available]
+        bad = next((point for point in _POINT_ID.finditer(sentence)
+                    if point.group("point") in missing), None)
+        found.append({
+            "start": begin + bad.start(), "stop": begin + bad.end(),
+            "end": end, "said": bad.group(0).strip(),
+            "noun": nouns[0], "facts": [fact], "value": None, "fix": None,
+            "points": listed_points, "missing": missing,
+            "available": sorted(available),
+        })
+    return found
+
+
 def _following(text, match, limit=6):
     """[(word, end)] of the words (or numbers) after the count, up to the first mark."""
     out, at = [], match.end("n")
@@ -307,6 +361,7 @@ def wrong(text, tables, request=""):
         if not checked or any(item is True for item in checked):
             continue
         out.append(checked[0])
+    out += point_claims(text, tables)
     return out
 
 
@@ -404,7 +459,13 @@ def ask(found):
     """The editor's instruction for the counts `wrong` found."""
     parts = []
     for item in found:
-        if item.get("value"):
+        if item.get("points"):
+            parts.append("\"%s\" lists point ids %s, but the matching table has no %s "
+                         "(ids: %s)" % (
+                             item["said"], ", ".join(item["points"]),
+                             ", ".join(item["missing"]), ", ".join(item["available"])))
+            continue
+        elif item.get("value"):
             table, column, value, rows = item["value"]
             facts = "the table \"%s\" has %d rows with \"%s\" in \"%s\"" % (
                 table, rows, value, column)
@@ -414,5 +475,9 @@ def ask(found):
                     table, distinct, column, rows)
                 for table, column, distinct, rows in item["facts"])
         parts.append("\"%s %s\" (%s)" % (item["said"], item["noun"], facts))
+    if any(item.get("points") for item in found):
+        return ("Your text gives claims the tables do not: %s. Correct the identifiers and never "
+                "count rows yourself: write the count the table gives, or leave the count out."
+                % ", ".join(parts))
     return ("Your text gives counts the tables do not: %s. Never count rows yourself: write "
             "the count the table gives, or leave the count out." % ", ".join(parts))

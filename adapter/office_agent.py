@@ -3653,6 +3653,14 @@ class Task:
         if control["status"] == CHECK_FAILED and not control.get("threshold") and \
                 task_checks.verdict_passed(control["sql"], result):
             control.update(status=CHECK_PASSED, rows=0)
+        if control["status"] == CHECK_FAILED and not control.get("engine"):
+            repaired = sql_repair.null_safe_totals(control["sql"])
+            if repaired:
+                self.store.drop(control["table"])
+                control["table"] = None
+                control["sql"] = repaired[0]
+                self._run_control(control)
+                return
         if control["status"] != CHECK_PASSED or control.get("engine"):
             return
         # R-K6: a pass is a pass only on the rows the query tested

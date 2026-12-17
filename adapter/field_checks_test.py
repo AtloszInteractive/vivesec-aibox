@@ -46,6 +46,18 @@ class SlippedTest(unittest.TestCase):
     def test_values_and_a_note_column_quoting_a_sentence_pass(self):
         self.assertEqual(field_checks.slipped(
             [self.output("12345678-2-13", "csomagok kézbesítése", note=TERM)], KNOWN), [])
+        description = {"name": "Additional works", "columns": ["Designation", "Adószám"],
+                       "rows": [[TERM, "12345678-2-13"]] * 3}
+        self.assertEqual(field_checks.slipped([description], KNOWN), [])
+        description["columns"][0] = "Megnevezés"
+        self.assertEqual(field_checks.slipped([description], KNOWN), [])
+        description["columns"][0] = "Bezeichnung"
+        self.assertEqual(field_checks.slipped([description], KNOWN), [])
+        for header in ("Jóváhagyott álláspont", "Approved position",
+                       "Genehmigter Standpunkt", "Godkendt holdning", "Reserveposition",
+                       "Naplóbejegyzés", "Log entry", "Logeintrag"):
+            description["columns"][0] = header
+            self.assertEqual(field_checks.slipped([description], KNOWN), [], header)
 
     def test_an_identifier_column_without_an_identifier_is_found(self):
         found = field_checks.slipped([self.output("határozatlan időre jön létre",
