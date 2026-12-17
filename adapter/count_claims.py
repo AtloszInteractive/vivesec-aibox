@@ -54,6 +54,8 @@ FINDING_STEMS = ("anderung", "aenderung", "abweich", "change", "deviation", "elt
                  "befund", "finding", "issue", "risik", "risk", "problem", "hiba", "fehler",
                  "verst", "kritisch", "critical")
 MAX_VALUE_KINDS = 6     # values a small column (a traffic-light level) may have
+ROW_STEMS = ("record", "row", "entry", "rekord", "bejegyzes", "eintrag", "zeile",
+             "post", "raekke")
 # "five of the nine points": the words between the count and the thing counted
 _PARTITIVE = {"der", "den", "dem", "von", "vom", "dieser", "diesen", "of", "the", "these",
               "those", "af", "de", "disse"}
@@ -173,6 +175,16 @@ def counts(noun, tables):
     """(facts, totals, parts) the tables give for the thing `noun` names: facts
     [(table, column, different values, rows)]; see the module doc."""
     facts, totals, parts = [], set(), set()
+    folded = fold(noun)
+    if any(folded.startswith(stem) for stem in ROW_STEMS):
+        for table in tables or ():
+            rows = table.get("rows") or []
+            if len(rows) >= 2:
+                label = table.get("name") or ""
+                facts.append((label, "rows", len(rows), len(rows)))
+                totals.add(len(rows))
+                parts.add(len(rows))
+        return facts, totals - {0}, parts - {0}
     for table in tables or ():
         columns, rows = table.get("columns") or [], table.get("rows") or []
         if len(rows) < 2:
@@ -438,9 +450,11 @@ def _verdict(text, match, noun, end, said, tables):
         | _clause_values(tables, re.findall(r"[^\W\d_]+", clause))
     if said in given:
         return True
+    row_count = next(iter(totals)) if len(totals) == 1 and any(
+        fold(noun).startswith(stem) for stem in ROW_STEMS) else None
     return {"start": match.start("n"), "stop": match.end("n"), "end": end,
             "said": match.group("n"), "noun": noun, "facts": facts, "value": None,
-            "fix": next(iter(given)) if len(given) == 1 else None}
+            "fix": next(iter(given)) if len(given) == 1 else row_count}
 
 
 def repair(text, found):

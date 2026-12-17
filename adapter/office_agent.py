@@ -4815,9 +4815,13 @@ class Task:
                 "left out."
         # AL8 (.69, O1 EN: Csonka's and Farkas's GKI cards left out): the sources' validity
         # dates within the window that no row of the list carries (renewed ones aside)
+        parsed_missing = dict(renewed_items.missing_records(
+            self.store, self.sources, outputs, self.window, skip=self._own_tables()))
         for title, gone in renewed_items.missed(self.store, self.sources, outputs,
                                                 self.window, skip=self._own_tables()):
             items = renewed_items.missed_shown(gone)
+            records = parsed_missing.get(title) or []
+            detail = renewed_items.records_shown(records)
             add("item_window_missing_" + title, "control_window_missing",
                 "%s: the sources hold items whose validity ends within the request's period "
                 "(%s, until %s), but no row lists them: %s" % (
@@ -4827,7 +4831,8 @@ class Task:
             findings[-1]["hint"] = "Read every dated item of every file (a data sheet holds " \
                 "several documents, each a row of its own) and keep each whose date is within " \
                 "the period; an item renewed later (a later record of the same holder's " \
-                "document) is judged by its latest date."
+                "document) is judged by its latest date. Re-read and list these complete " \
+                "source records: %s." % detail
         # AL8 (.69, O1 EN): rows dated after the window the request names, and a list asked
         # in date order that is not in it (the engine orders an output whose date column
         # it can tell, _date_order; this is what is left)

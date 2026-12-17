@@ -146,6 +146,17 @@ class WrongTest(unittest.TestCase):
         self.assertEqual([item["fix"] for item in found], [None])
         self.assertEqual(count_claims.repair(text, found), (text, 0))
 
+    def test_generic_return_records_are_held_to_the_output_rows(self):
+        tables = [{"name": "Returns", "columns": ["Product", "Reason", "Refund"],
+                   "rows": [[str(i), "Small", 1] for i in range(10)]}]
+        [found] = count_claims.wrong(
+            "The table contains eight return records and their refund amounts.", tables)
+        self.assertEqual((found["said"], found["noun"], found["fix"]),
+                         ("eight", "records", 10))
+        self.assertEqual(count_claims.repair(
+            "The table contains eight return records and their refund amounts.", [found]),
+            ("The table contains 10 return records and their refund amounts.", 1))
+
     def test_the_editor_is_told_the_tables_count(self):
         found = count_claims.wrong("Hat munkavállaló elszámolása.", TABLES)
         self.assertEqual(count_claims.ask(found),

@@ -55,6 +55,24 @@ class LaterTest(unittest.TestCase):
             self.assertEqual([(day, new, name) for _, day, new, name, _ in found],
                              [(D(2027, 1, 8), D(2036, 11, 28), "Gulyas_Ferenc_megujitas.docx")])
 
+    def test_table_records_keep_the_holder_for_engine_repair(self):
+        records = renewed_items._records(self.store, self.texts, ())
+        gulyas = [record for record in records
+                  if record["day"] == D(2027, 1, 8) and
+                  record["path"].endswith("sofor_adatlap_06.docx")]
+        self.assertEqual(gulyas[0]["values"]["holder"], "Gulyás Ferenc")
+
+    def test_holder_comes_from_another_table_of_the_same_document(self):
+        path = "/d/O1/sofor.docx"
+        self.store.load("personal", ["Mező", "Érték"], [["Név", "Lukács Dénes"]],
+                        source={"path": path, "file": "sofor.docx"})
+        self.store.load("documents", ["Okmány", "Érvényes"],
+                        [["Orvosi alkalmassági igazolás", "2027-03-28"]],
+                        source={"path": path, "file": "sofor.docx"})
+        records = [record for record in renewed_items._records(
+            self.store, [(path, "")], ()) if record["path"] == path]
+        self.assertEqual(records[0]["values"]["holder"], "Lukács Dénes")
+
     def test_no_claim_without_a_tie_to_the_item(self):
         # the kind alone names every licence; a date of no record ties the row to nothing
         self.assertEqual(self.later(["Okmány", "Lejárat"],
@@ -66,6 +84,31 @@ class LaterTest(unittest.TestCase):
         # the same holder's other document, valid later, is no renewal of this one
         self.assertEqual(self.later(["Név", "Okmány", "Lejárat"],
                                     [["Csonka Gábor", "GKI kártya", "2027-01-20"]]), [])
+
+    def test_real_docx_and_column_extracted_pdf_renewal(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        sheet = (
+            "## Személyes adatok\n\n"
+            "|  |  |\n| --- | --- |\n| **Név** | Gulyás Attila |\n\n"
+            "## Okmányok és érvényességük\n\n"
+            "| **Okmány** | **Szám** | **Kiállítva** | **Érvényes** |\n"
+            "| --- | --- | --- | --- |\n"
+            "| Orvosi alkalmassági igazolás | 2. csoport | 2025. 01. 22. | 2027. 01. 22. |\n")
+        renewal = (
+            "Munkavállaló\n\nGulyás Attila\n\n"
+            "Okmány\n\nOrvosi alkalmassági\nigazolás\n\n"
+            "Új érvényesség\n\n2028. 12. 07.\n\n"
+            "Állapot\n\nmegújítva 2026. 12. 08.\n")
+        texts = [("/d/O1/gulyas.docx", sheet), ("/d/O1/renewals.pdf", renewal)]
+        [(title, column, found)] = renewed_items.later(
+            store, texts, [{"name": "Lista",
+                            "columns": ["Név", "Okmány", "Lejárat"],
+                            "rows": [["Gulyás Attila", "Orvosi alkalmassági igazolás",
+                                      "2027. 01. 22."]]}])
+        self.assertEqual((title, column), ("Lista", "Lejárat"))
+        self.assertEqual([(old, new, name) for _, old, new, name, _ in found],
+                         [(D(2027, 1, 22), D(2028, 12, 7), "renewals.pdf")])
 
 
 class MissedTest(unittest.TestCase):
@@ -140,6 +183,62 @@ class AgentTest(unittest.TestCase):
         [control] = [c for c in result["controls"]
                      if (c["wording"] or {}).get("key") == "control_item_renewed_dropped"]
         self.assertEqual(control["status"], office_agent.CHECK_PASSED)
+
+    def test_an_empty_window_list_is_given_to_the_model_but_never_repaired_by_engine(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        common = (
+            "Törzsszám: TF-TEST\n\n## Személyes adatok\n\n"
+            "|  |  |\n| --- | --- |\n| **Név** | %s |\n\n"
+            "## Okmányok és érvényességük\n\n"
+            "| **Okmány** | **Szám / csoport** | **Kiállítva** | **Érvényes** |\n"
+            "| --- | --- | --- | --- |\n"
+            "| %s | %s | 2022. 01. 01. | %s |\n")
+        items = [
+            ("csonka", "Csonka Imre", "GKI-kártya", "GKI-1", "2027. 01. 14."),
+            ("farkas_medical", "Farkas Zoltán", "Orvosi alkalmassági igazolás",
+             "2. csoport", "2027. 02. 03."),
+            ("illes", "Illés Norbert", "Vezetői engedély", "CD-1", "2027. 02. 26."),
+            ("farkas_gki", "Farkas Zoltán", "GKI-kártya", "GKI-2", "2027. 03. 17."),
+            ("lukacs", "Lukács Dénes", "Orvosi alkalmassági igazolás",
+             "2. csoport", "2027. 03. 28."),
+        ]
+        texts = [
+            ("/d/O1/%s.docx" % file, common % (holder, document, number, day))
+            for file, holder, document, number, day in items
+        ] + [
+            ("/d/O1/gulyas.docx", common % (
+                "Gulyás Attila", "Orvosi alkalmassági igazolás", "2. csoport",
+                "2027. 01. 22.")),
+            ("/d/O1/renewals.pdf",
+             "Munkavállaló\n\nGulyás Attila\n\nOkmány\n\n"
+             "Orvosi alkalmassági igazolás\n\nÚj érvényesség\n\n2028. 12. 07.\n\n"
+             "Állapot\n\nmegújítva 2026. 12. 08.\n"),
+        ]
+        model = ScriptedModel(
+            plan(step("list", "expiring", uses=["documents"],
+                      output=True, title="Lejáró okmányok")),
+            sql("SELECT '' AS nev, '' AS torzsszam, '' AS okmany, "
+                "'' AS szam_csoport, '' AS kiallita, '' AS lejarat, "
+                "'' AS forras WHERE 0"),
+            json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run(
+            "Kinek jár le valamelyik okmánya 2027. március 31-ig? "
+            "Lejárat szerint rendezve.", store, "WORK PACK", texts, model=model,
+            lang="Hungarian", methods=False, rules=False, today=D(2026, 12, 15))
+        table = store.table(result["steps"][0]["table"])
+        fix_prompt = model.calls[-1]["user"]
+        self.assertIn("item_window_missing", fix_prompt)
+        for _, holder, document, _, day in items:
+            self.assertIn(holder, fix_prompt)
+            self.assertIn(document, fix_prompt)
+            self.assertIn(day.replace(". ", "-").rstrip("."), fix_prompt)
+        self.assertEqual(table["rows"], [])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        failed = [control for control in result["controls"]
+                  if control["status"] == office_agent.CHECK_FAILED]
+        self.assertTrue(any((control.get("wording") or {}).get("key") ==
+                            "control_window_missing" for control in failed))
 
 
 if __name__ == "__main__":

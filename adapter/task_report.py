@@ -97,6 +97,7 @@ import report_layout
 import source_instruction
 import spelling
 import task_figures
+import total_check
 import templates
 import xlsx
 import xlsx_look
@@ -3024,6 +3025,66 @@ def _counts(found, report):
     return out
 
 
+def _total_claims(found, report):
+    """{where: [finding]} of monetary totals/currencies the output tables disprove."""
+    out = {}
+    tables = report.get("tables") or report.get("data_tables") or []
+    for where, value in _texts(found):
+        wrong = total_check.table_claims(value, tables)
+        if wrong:
+            out[where] = wrong
+    return out
+
+
+def _total_claim_ask(found):
+    parts = []
+    for item in found:
+        if item["kind"] == "currency":
+            expected = sorted({unit for _, _, _, unit in item["tables"]})
+            parts.append("\"%s\" uses currency %s; the result tables write %s" % (
+                item["written"], item["unit"], ", ".join(expected)))
+        else:
+            expected = ", ".join(str(value) for value in item["values"])
+            parts.append("\"%s %s\" does not equal the result table total %s %s" % (
+                item["written"], item["unit"], expected, item["unit"]))
+    return ("Your prose gives monetary totals or currencies the result tables do not: %s. "
+            "Read the table's total row and write its amount and currency exactly, or leave "
+            "the amount out." % "; ".join(parts[:4]))
+
+
+def _settle_total_claims(report, result, found):
+    wrong = _total_claims(found, report)
+    if not wrong:
+        return {}
+    items = [item for values in wrong.values() for item in values]
+    editor = report["editor"]
+    editor["total_claims"] = [
+        {"kind": item["kind"], "written": item["written"], "unit": item["unit"]}
+        for item in items
+    ]
+    for index, item in enumerate(items):
+        editor["total_claims"][index]["where"] = next(
+            where for where, values in wrong.items() if item in values)
+        report["controls"].append({
+            "name": "prose_total_%d" % (index + 1),
+            "rule": _total_claim_ask([item]),
+            "uses": [], "engine": True, "wording": {
+                "key": "control_prose_total",
+                "written": item["written"], "currency": item["unit"],
+            },
+            "sql": None, "table": None, "rows": 1, "sample": None,
+            "status": "failed", "error": None, "unchecked": None,
+        })
+    report.update(status=PARTIAL, stop_code="prose_total",
+                  status_line=phrase("status_partial", report["lang"]))
+    result["status"] = PARTIAL
+    result["error"] = {
+        "code": "prose_total",
+        "message": "the report prose still disagrees with a result table's total or currency",
+    }
+    return wrong
+
+
 def _rewrite(found, where, change):
     kind, _, index = where.partition(":")
     if kind in ("title", "summary"):
@@ -3104,13 +3165,17 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
         ranks = _ranks(found, report)
         wrong_periods = _periods(found, periods)
         counted = _counts(found, report)
+        amount_claims = _total_claims(found, report)
         if not bad and not missing and not english and not ranks and not wrong_periods \
-                and not counted:
+                and not counted and not amount_claims:
             break
         asks = _period_asks(wrong_periods)
         if counted:
             asks.append(count_claims.ask([item for items in counted.values()
                                           for item in items][:4]))
+        if amount_claims:
+            asks.append(_total_claim_ask(
+                [item for items in amount_claims.values() for item in items][:4]))
         for wrong in [item for found_ranks in ranks.values() for item in found_ranks][:4]:
             asks.append("Your text names %s as the %s rows of the table \"%s\" by \"%s\", but "
                         "the table's own order gives %s: name the rows in the table's order "
@@ -3442,6 +3507,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     report["assumptions"] += [phrase("refine_restored", lang, table=table["name"])
                               for table in report["tables"] if table.get("restored")]
     if found is not None:
+        _settle_total_claims(report, result, found)
         report["title"] = replace_names(found["title"], names)
         report["summary"] = replace_table_refs(replace_names(found["summary"], names), report)
         for section in found["sections"]:
@@ -3622,7 +3688,8 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
         left = letter_findings.missing(findings, found["sections"])
         # AK22: a count the computed tables do not give ("8 geänderte Ziffern" over nine)
         counted = _counts(found, counting)
-        if not bad and not english and not left and not counted:
+        amount_claims = _total_claims(found, {"tables": report["data_tables"]})
+        if not bad and not english and not left and not counted and not amount_claims:
             break
         asks = []
         if counted:
@@ -3630,6 +3697,9 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             editor.setdefault("counts_asked", []).extend(
                 "%s %s" % (item["said"], item["noun"]) for item in asked)
             asks.append(count_claims.ask(asked))
+        if amount_claims:
+            asks.append(_total_claim_ask(
+                [item for items in amount_claims.values() for item in items][:4]))
         if bad:
             written = []
             for spans in bad.values():
@@ -3678,6 +3748,7 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             for section in report["sections"] if section["text"].strip()]
     if not (report["summary"] or any(section["text"] for section in report["sections"])):
         return None
+    _settle_total_claims(report, result, found)
     report["assumptions"] = coverage_notes(result, lang)
     if letter and findings:
         _add_findings(report, findings, grounding)

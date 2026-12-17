@@ -27,9 +27,11 @@ RULE = ("TOTAL CHECK: your previous answer states totals the items it lists do n
         "total.")
 
 _KEYWORD = re.compile(
-    r"(?i)(?<![^\W\d_])(?:grand\s+total|total(?:s|t)?|in\s+total|altogether|sum|summe|"
+    r"(?i)(?<![^\W\d_])(?:grand\s+total|subtotals?|total(?:s|t)?|in\s+total|"
+    r"altogether|sum|summe|zwischensumme|delsum|"
     r"gesamt\w*|insgesamt|zusammen|összesen|mindösszesen|végösszeg|összesít\w*|"
-    r"összeg(?:e|ük)?|együtt(?:esen)?|i\s+alt|samlet|sammenlagt)(?![^\W\d_])")
+    r"összeg(?:e|ük)?|részösszeg|reszosszeg|együtt(?:esen)?|i\s+alt|samlet|sammenlagt)"
+    r"(?![^\W\d_])")
 _BULLET = re.compile(r"^\s*(?:[-*•+]|\d{1,3}[.)])\s+")
 _SEPARATOR = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
 _CURRENCY_BEFORE = re.compile(r"(?i)(USD|EUR|HUF|DKK|GBP|CHF|[$€£])\s?$")
@@ -39,6 +41,13 @@ _UNITS = {"$": "usd", "usd": "usd", "€": "eur", "eur": "eur", "euro": "eur", "
 _EMPTY_WORDS = {"a", "az", "és", "of", "and", "og", "und", "the", "for", "in", "is", "from"}
 _MAX_POOL = 24
 _MIN_ITEMS = 2
+_AMOUNT_HEADER = re.compile(
+    r"(?i)(?:amount|sum|total|net|gross|refund|fee|price|cost|value|"
+    r"osszeg|összeg|dij|díj|ar\b|ertek|érték|visszaterit|visszatérít|"
+    r"brutto|netto|betrag|belob|pris)")
+_MONEY_TOKEN = re.compile(
+    r"(?i)(?<![a-z0-9])(?:USD|EUR|HUF|DKK|GBP|CHF|Ft|forint\w*|euro|"
+    r"[$€£]|kr\.?)(?![a-z0-9])")
 
 
 def _plain(text):
@@ -306,6 +315,98 @@ def _items(lines, rows, table, line, own_cells, total, unit):
             same = [line_figures[0][0]]
         figures.append(same[0])
     return figures
+
+
+def _currency_unit(text):
+    found = set()
+    for token in _MONEY_TOKEN.findall(str(text or "")):
+        key = token.casefold().rstrip(".")
+        unit = _UNITS.get(key, key[:4])
+        if unit:
+            found.add(unit)
+    return next(iter(found)) if len(found) == 1 else ""
+
+
+def _table_amount_totals(tables):
+    """[(table, column, value, unit)] of money totals explicitly written by result tables."""
+    out = []
+    for table in tables or ():
+        headers = [str(value) for value in table.get("columns") or ()]
+        for row in table.get("rows") or ():
+            if not any(_KEYWORD.search(str(value or "")) for value in row):
+                continue
+            row_currency = _currency_unit(" ".join(str(value or "") for value in row))
+            for index, value in enumerate(row):
+                header = headers[index] if index < len(headers) else ""
+                if not (_AMOUNT_HEADER.search(header) or _currency_unit(header)):
+                    continue
+                figures = _figures(str(value or ""))
+                if not figures:
+                    continue
+                unit = _currency_unit(header) or _currency_unit(str(value or "")) or row_currency
+                if not unit:
+                    continue
+                for figure, _ in figures:
+                    for reading in (True, False):
+                        amount = _value(figure.token, reading)
+                        if amount is not None:
+                            out.append((table.get("name") or "", header, amount, unit))
+                            break
+    return out
+
+
+def table_claims(text, tables):
+    """Monetary total/subtotal claims in prose that disagree with result table totals."""
+    expected = _table_amount_totals(tables)
+    if not expected:
+        return []
+    currencies = {unit for _, _, _, unit in expected}
+    out = []
+    at = 0
+    for line in (text or "").splitlines():
+        plain = _plain(line)
+        if _KEYWORD.search(plain):
+            line_currencies = {
+                _currency_unit(token) for token in _MONEY_TOKEN.findall(plain)
+                if _currency_unit(token)
+            }
+            for figure, unit in _figures(plain):
+                unit = unit or (next(iter(line_currencies)) if len(line_currencies) == 1 else "")
+                monetary = set(_UNITS.values())
+                if len(line_currencies) > 1 and unit in monetary:
+                    out.append({
+                        "kind": "currency", "said": plain.strip(),
+                        "written": figure.token, "unit": "/".join(sorted(line_currencies)),
+                        "tables": expected, "start": at + figure.start,
+                        "end": at + figure.end,
+                    })
+                    continue
+                if unit not in monetary:
+                    continue
+                if unit not in currencies:
+                    out.append({
+                        "kind": "currency", "said": plain.strip(),
+                        "written": figure.token, "unit": unit,
+                        "tables": expected, "start": at + figure.start,
+                        "end": at + figure.end,
+                    })
+                    continue
+                values = {amount for _, _, amount, expected_unit in expected
+                          if expected_unit == unit}
+                amount = next((
+                    amount for comma_decimal in (True, False)
+                    if (amount := _value(figure.token, comma_decimal)) is not None
+                ), None)
+                if amount is None or amount in values:
+                    continue
+                out.append({
+                    "kind": "amount", "said": plain.strip(), "written": figure.token,
+                    "unit": unit, "values": sorted(values),
+                    "tables": [item for item in expected if item[3] == unit],
+                    "start": at + figure.start, "end": at + figure.end,
+                })
+        at += len(line) + 1
+    return out
 
 
 def _one_of_unit(lines, rows, candidates, unit):
