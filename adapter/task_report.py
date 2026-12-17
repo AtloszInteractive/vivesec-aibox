@@ -810,6 +810,11 @@ TEXT = {
         "{source}: a kért forrásból egyetlen sor sem volt beolvasható",
         "{source}: den anmodede kilde gav ingen læsbare rækker",
         "{source}: aus der angeforderten Quelle war keine Zeile lesbar"),
+    "control_source_unread_note": (
+        "{source}: no row was readable, but no step used the source",
+        "{source}: egyetlen sor sem volt olvasható, de a terv nem használta ezt a forrást",
+        "{source}: ingen rækker kunne læses, men ingen trin brugte kilden",
+        "{source}: keine Zeile war lesbar, aber kein Schritt verwendete diese Quelle"),
     "control_rank_total": (
         "{table}: the total row gets no rank in the column \u201c{column}\u201d",
         "{table}: az összesítő sor nem kap rangot a(z) \u201e{column}\u201d oszlopban",

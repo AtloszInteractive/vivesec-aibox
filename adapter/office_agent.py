@@ -4055,26 +4055,19 @@ class Task:
         if self.plan is None or self._waiting():
             return
         findings = self._item_findings(steps)
+        if findings and not self.stop:
+            findings = self._item_fix(steps, findings)
         repaired_due = []
         if any(finding["name"].startswith("item_due_") for finding in findings):
             repaired_due = self._mend_due(steps)
             if repaired_due:
                 findings = self._item_findings(steps)
-                items = ", ".join("%s: %s" % (item, day.isoformat())
-                                  for item, day in repaired_due)
-                self.stop = {"code": "incomplete",
-                             "message": "due dates were corrected from the source: %s" % items}
         repaired_tolerance = []
         if any(finding["name"].startswith("item_tolerance_pass_")
                for finding in findings):
             repaired_tolerance = self._mend_tolerance_status(steps)
             if repaired_tolerance:
                 findings = self._item_findings(steps)
-                items = ", ".join(point["item"] for point in repaired_tolerance)
-                self.stop = {"code": "incomplete",
-                             "message": "passing tolerance verdicts were corrected: %s" % items}
-        if findings and not self.stop:
-            findings = self._item_fix(steps, findings)
         # AL8: a renewed item the reviewer left whose later record lies after the window
         # is taken out by the engine (both are dates the code compared)
         if any(finding["name"].startswith("item_renewed_") for finding in findings) and \
@@ -5284,16 +5277,32 @@ class Task:
                 table=title, column=column, n=empty, of=rows)
         own = self._own_tables()
         unread = list(self.unread_sources)
+        readable = set()
         for entry in self.store.catalog():
-            if entry["kind"] == "source" and entry["name"] not in own and \
-                    not entry.get("rows"):
-                origin = entry.get("source") or {}
-                path = origin.get("path") or origin.get("file") or entry["name"]
+            if entry["kind"] != "source" or entry["name"] in own:
+                continue
+            origin = entry.get("source") or {}
+            path = origin.get("path") or origin.get("file") or entry["name"]
+            if entry.get("rows"):
+                readable.add(path)
+                readable.add(os.path.basename(path))
+            else:
                 if path not in unread:
                     unread.append(path)
-        for path in sorted(set(unread)):
+        unread = sorted(path for path in set(unread)
+                        if path not in readable and os.path.basename(path) not in readable)
+        used = self._used_unread_sources(unread, steps, outputs)
+        for path in used:
             add("content_unread_source_" + str(path), "control_source_unread",
                 "%s: the requested source gave no readable row" % path, source=path)
+        for path in set(unread) - used:
+            self.controls.append({
+                "name": clean_name("content_unread_source_note_" + str(path)),
+                "rule": "%s: the source gave no readable row, but no step used it" % path,
+                "uses": [], "engine": True,
+                "wording": {"key": "control_source_unread_note", "source": path},
+                "sql": None, "table": None, "rows": 0, "sample": None,
+                "status": CHECK_PASSED, "error": None, "unchecked": None})
         for title, column, problem in task_checks.rank_gaps(self.request, outputs):
             add("content_rank_" + column, "control_rank_" + problem,
                 "%s: the rank column %s %s" % (
@@ -5475,6 +5484,39 @@ class Task:
         if guessed and not self.stop:
             self.stop = {"code": "assumed", "message": "computed with answers the user did "
                          "not give: %s" % "; ".join(question["name"] for question in guessed)}
+
+    def _used_unread_sources(self, unread, steps, outputs):
+        """Unread sources that the request/plan actually uses, or that explain no result."""
+        if not unread:
+            return set()
+        if not outputs or not any(output.get("rows") for output in outputs):
+            return set(unread)
+        catalog = {entry["name"]: entry for entry in self.store.catalog()}
+        planned = [str(value) for step in self.plan.get("steps") or ()
+                   for key in ("task", "uses", "title")
+                   for value in ([step.get(key)] if not isinstance(step.get(key), list)
+                                 else step.get(key) or ()) if value]
+        planned_text = " ".join(planned + [str(item) for item in self.plan.get("needs") or ()])
+        request_text = item_checks.fold(self.request)
+        planned_text = item_checks.fold(planned_text)
+        used = set()
+        for path in unread:
+            plain = str(path or "")
+            stem = os.path.splitext(os.path.basename(plain))[0]
+            names = {item_checks.fold(plain), item_checks.fold(os.path.basename(plain)),
+                     item_checks.fold(stem), item_checks.fold(clean_name(stem, ""))}
+            if any(name and (name in request_text or name in planned_text) for name in names):
+                used.add(path)
+                continue
+            for entry_name, entry in catalog.items():
+                origin = entry.get("source") or {}
+                source = origin.get("path") or origin.get("file") or entry_name
+                if item_checks.fold(source) not in names:
+                    continue
+                if any(entry_name in step.get("uses") or () for step in steps):
+                    used.add(path)
+                    break
+        return used
 
     def _content_gate(self):
         """AM12: the final status cannot be done while an engine content check failed or

@@ -208,7 +208,7 @@ class SupersededTest(StoreCase):
                    source={"file": "eskozlista.xlsx"})
         result = store.query(
             "SELECT 'ME-01' AS eszkoz, '2027-02-10' AS kovetkezo_esedekes, "
-            "'Igen' AS idoszakon_belul WHERE 0", "due")
+            "'Igen' AS idoszakon_belul, 'x' AS szines_jelzes WHERE 0", "due")
         task = office_agent.Task(
             "Melyik eszköz esedékes 2027. február 28-ig?", store, "WORK PACK",
             today=D(2026, 12, 17), lang="Hungarian")
@@ -217,8 +217,8 @@ class SupersededTest(StoreCase):
         self.assertEqual(task._mend_due(steps),
                          [("ME-01", D(2027, 2, 10)), ("ME-03", D(2027, 2, 14))])
         self.assertEqual(store.table(result["name"])["rows"], [
-            ["ME-01", "2027-02-10", "Igen"],
-            ["ME-03", "2027-02-14", "Igen"]])
+            ["ME-01", "2027-02-10", "Igen", None],
+            ["ME-03", "2027-02-14", "Igen", None]])
 
     def test_numbered_agreements_are_no_records_of_one_item(self):
         # 54/4 (AL5): "DPA-2026/03" and "DPA-2026/07" are two agreements, not two records
@@ -289,6 +289,30 @@ class AgentTest(StoreCase):
                                   self.store, "WORK PACK: eszkozlista.xlsx", TEXTS,
                                   model=model, lang="Hungarian", methods=False, rules=False)
         self.assertEqual(result["status"], office_agent.DONE)
+
+    def test_the_reviewer_completes_due_rows_before_the_engine_mends_them(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("eszkozlista", ["Eszkoz", "Kovetkezo esedekes"],
+                   [["ME-01", "2027. 02. 10."], ["ME-03", "2027. 02. 14."]],
+                   source={"file": "eszkozlista.xlsx"})
+        initial = ("SELECT 'ME-01' AS \"Eszköz\", '2027-02-10' AS "
+                   "\"Következő esedékesség\"")
+        fixed = (initial + " UNION ALL SELECT 'ME-03', '2027-02-14'")
+        model = ScriptedModel(
+            plan(step("due", "devices due", uses=["eszkozlista"], output=True,
+                      title="Esedékes eszközök")),
+            sql(initial),
+            json.dumps({"cause": "ME-03 was omitted",
+                        "fixes": [{"kind": "step", "name": "due", "sql": fixed}]}))
+        result = office_agent.run(
+            "Mely eszközök kalibrálása esedékes 2027. február 28-ig?",
+            store, "WORK PACK: eszkozlista.xlsx", [], model=model, lang="Hungarian",
+            methods=False, rules=False, today=D(2026, 12, 17))
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertFalse(any(
+            (control.get("wording") or {}).get("key") == "control_due_mended"
+            for control in result["controls"]))
 
     def test_an_undated_due_row_of_a_renewed_device_is_partial(self):
         # AL4 (.69): the register the step reads was not updated after the renewal, which

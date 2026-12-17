@@ -170,13 +170,14 @@ class EmptyListsTest(unittest.TestCase):
 class AgentTest(unittest.TestCase):
     """AK5: an empty match or one looked-up value for all is not "done"."""
 
-    def run_task(self, tables, query, request, *replies, title="Result"):
+    def run_task(self, tables, query, request, *replies, title="Result", uses=None):
         store = TableStore()
         self.addCleanup(store.close)
         for name, headers, rows in tables:
             store.load(name, headers, rows, source={"file": name + ".xlsx"})
         model = ScriptedModel(
-            plan(step("out", "the result", uses=[t[0] for t in tables], output=True,
+            plan(step("out", "the result", uses=list(uses) if uses is not None else
+                      [t[0] for t in tables], output=True,
                       title=title)), sql(query), *replies)
         return office_agent.run(request, store, "WORK PACK", (), model=model,
                                 lang="Hungarian", methods=False, rules=False)
@@ -256,6 +257,45 @@ class AgentTest(unittest.TestCase):
                        if (control.get("wording") or {}).get("key") ==
                        "control_source_unread")
         self.assertIn("unread.xlsx", control["wording"]["source"])
+
+    def test_an_unused_unread_source_is_only_a_note(self):
+        result = self.run_task(
+            [("data", ["Id"], [["A-1"]]), ("unread", ["Id"], [])],
+            "SELECT id AS \"Azonosító\" FROM data",
+            "Sorold fel az összes azonosítót.", uses=["data"])
+        self.assertEqual(result["status"], office_agent.DONE)
+        control = next(control for control in result["controls"]
+                       if (control.get("wording") or {}).get("key") ==
+                       "control_source_unread_note")
+        self.assertEqual(control["status"], office_agent.CHECK_PASSED)
+
+    def test_blank_text_with_readable_table_rows_is_not_unread(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("data", ["Id"], [["A-1"]], source={"file": "data.xlsx"})
+        model = ScriptedModel(
+            plan(step("out", "the result", uses=["data"], output=True, title="Result")),
+            sql("SELECT id AS \"Azonosító\" FROM data"))
+        result = office_agent.run(
+            "Sorold fel az összes azonosítót.", store, "WORK PACK",
+            [("/storage/drives/x/data.xlsx", "")], model=model, lang="Hungarian",
+            methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertFalse(any(
+            (control.get("wording") or {}).get("key") in
+            ("control_source_unread", "control_source_unread_note")
+            for control in result["controls"]))
+
+    def test_an_unread_source_named_by_the_request_is_partial(self):
+        result = self.run_task(
+            [("data", ["Id"], [["A-1"]]), ("unread", ["Id"], [])],
+            "SELECT id AS \"Azonosító\" FROM data",
+            "Sorold fel az azonosítókat, és ellenőrizd az unread.xlsx fájlt.",
+            json.dumps({"cause": "-", "fixes": []}), uses=["data"])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertTrue(any(
+            (control.get("wording") or {}).get("key") == "control_source_unread"
+            for control in result["controls"]))
 
     def test_only_engine_controls_close_the_done_gate(self):
         task = office_agent.Task("Készíts listát.", TableStore(), "WORK PACK")
