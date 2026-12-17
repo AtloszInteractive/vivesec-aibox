@@ -56,7 +56,9 @@ EXTRACTOR = (
     "quantity.\n"
     "For each item give:\n"
     "- subject: whom or what it applies to, as the document names it (a supplier, product, "
-    "contract, item code); empty when it applies to everything;\n"
+    "contract, item code); for a leaflet use the service named in its title, never a section "
+    "heading such as price, fee, consulting hours or opening hours; empty when it applies "
+    "to everything;\n"
     "- name: a short snake_case name in English (e.g. indexation_rate, vat_rate, "
     "oee_threshold, notice_period_days);\n"
     "- value: the number, as a plain JSON number (a percentage as written, e.g. 3.5 for "
@@ -175,6 +177,26 @@ def _document(name, texts):
     return None
 
 
+_DOCUMENT_TITLE = re.compile(
+    r"^(?:betegtájékoztató|patient information|patient leaflet|patienteninformation|"
+    r"patientinformation)$",
+    re.IGNORECASE,
+)
+_GENERIC_SUBJECT = re.compile(
+    r"^(?:díj|ár|árak|fee|price|prices|preis|preise|rendelési idő|nyitvatartás|"
+    r"consulting hours|opening hours|sprechzeiten|öffnungszeiten|åbningstid)$",
+    re.IGNORECASE,
+)
+
+
+def _leaflet_subject(text):
+    lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+    for index, line in enumerate(lines[:-1]):
+        if _DOCUMENT_TITLE.match(line) and len(lines[index + 1]) <= 120:
+            return lines[index + 1]
+    return None
+
+
 def _item_reference(quote):
     """A list-item identifier explicitly named in a quote, or None."""
     for pattern in _ITEM_REFERENCE:
@@ -215,6 +237,7 @@ def _bind_record_values(items):
 def verify(items, texts):
     """(kept, rejected) of the extractor's items over `texts` [(path, text)]; a kept item
     has the table's columns, a rejected one its item and the reason."""
+    originals = {path: text for path, text in texts}
     normalized = [(path, normalize(text)) for path, text in texts]
     kept, rejected, seen = [], [], set()
     for raw in items if isinstance(items, list) else []:
@@ -253,7 +276,10 @@ def verify(items, texts):
             rejected.append({"item": raw, "reason": reason})
             continue
         valid_from = str(raw.get("valid_from") or "").strip()
-        row = {"kind": kind, "subject": str(raw.get("subject") or "").strip()[:120] or None,
+        subject = str(raw.get("subject") or "").strip()[:120] or None
+        if subject is None or _GENERIC_SUBJECT.match(subject):
+            subject = _leaflet_subject(originals.get(document[0], "")) or subject
+        row = {"kind": kind, "subject": subject,
                "name": clean_name(str(raw.get("name") or ""), kind),
                "value": None if value is None else plain_number(value),
                "value_text": str(raw.get("value_text") or "").strip()[:TEXT_CHARS] or None,

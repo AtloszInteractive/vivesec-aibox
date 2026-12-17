@@ -25,6 +25,7 @@ without hours, "-", "zárva", "closed"), dates, numbers.
 
 Stdlib only.
 """
+import os
 import re
 import unicodedata
 
@@ -408,6 +409,208 @@ def transcribed(outputs, texts=()):
                 continue
         out.append((title, column, wrong[:MAX_ITEMS]))
     return out
+
+
+_OLD_COLUMN = re.compile(
+    r"\b(?:regi|korabbi|old|existing|previous|alt|vorherig|frueher|tidligere|gammel)\w*"
+)
+_NEW_COLUMN = re.compile(r"\b(?:uj|new|neu|ny|aktualis|current|aktuell)\w*")
+_PRICE_COLUMN = re.compile(r"\b(?:ar|dij|price|fee|preis|gebuehr)\w*")
+_CORRECTION_VERDICT = re.compile(
+    r"\b(?:javitando|elavult|elter|needs? correction|must fix|correction required|"
+    r"differs?|abweich\w*|zu korrigieren|afvig\w*|rettelse)\b"
+)
+
+
+def truncated_old_values(outputs, texts=()):
+    """Old/reference values cut in the middle of their own document line.
+
+    A partial phrase such as ``hétfőtől csütörtökig 7`` is a prefix of
+    ``... 7:30-19:00`` and must not enter a comparison as the complete old
+    value. The row identifies its source document by path or basename.
+    """
+    documents = {}
+    for path, text in texts or ():
+        documents[fold(path)] = (path, str(text or "").splitlines())
+        documents[fold(os.path.basename(path))] = documents[fold(path)]
+    out = []
+    for title, headers, rows in _tables(outputs):
+        old_columns = [index for index, header in enumerate(headers)
+                       if _OLD_COLUMN.search(fold(header))]
+        if not old_columns:
+            continue
+        wrong = {}
+        for row in rows:
+            source = None
+            for cell in row:
+                if isinstance(cell, str):
+                    value = fold(cell)
+                    source = documents.get(value) or documents.get(
+                        fold(os.path.basename(cell)))
+                if source:
+                    break
+            if source is None:
+                continue
+            path, lines = source
+            for index in old_columns:
+                if index >= len(row) or not isinstance(row[index], str):
+                    continue
+                cell = fold(row[index])
+                if len(cell) < 5 or normalized(cell) is not None:
+                    continue
+                for original in lines:
+                    line = fold(original)
+                    at = line.find(cell)
+                    if at < 0:
+                        continue
+                    tail = line[at + len(cell):]
+                    if tail and re.match(r"^\s*[:\-]?\s*\d", tail):
+                        wrong.setdefault(index, []).append(
+                            (_label(row, set(old_columns)), row[index], original, path))
+                    break
+        for index, items in wrong.items():
+            out.append((title, headers[index], items[:MAX_ITEMS]))
+    return out
+
+
+def _written_in_document(document, value):
+    found = normalized(value)
+    if found and found[0] == "number":
+        tokens = re.findall(r"\d[\d .,\u202f]*\d|\d", document)
+        return any(normalized(token) == found for token in tokens)
+    return fold(value) in document
+
+
+def _reference_price_rows(references):
+    found = []
+    for table in references or ():
+        headers = [fold(header) for header in table.get("headers") or ()]
+        prices = [index for index, header in enumerate(headers)
+                  if _PRICE_COLUMN.search(header)]
+        if len(headers) < 2 or not prices:
+            continue
+        price = prices[-1]
+        for row in table.get("rows") or ():
+            if price >= len(row):
+                continue
+            keys = [fold(row[index]) for index in range(len(row))
+                    if index != price and index < len(row)
+                    and isinstance(row[index], str) and fold(row[index])]
+            if keys:
+                found.append((table.get("document"), keys, row[price]))
+    return found
+
+
+def reference_price_values(outputs, references, texts=()):
+    """New-price cells that do not hold the dated price-list value of the row's item."""
+    reference_rows = _reference_price_rows(references)
+    documents = {}
+    for path, text in texts or ():
+        documents[fold(path)] = (path, str(text or ""))
+        documents[fold(os.path.basename(path))] = documents[fold(path)]
+    wrong = []
+    for title, headers, rows in _tables(outputs):
+        new_prices = [index for index, header in enumerate(headers)
+                      if _NEW_COLUMN.search(fold(header))
+                      and _PRICE_COLUMN.search(fold(header))]
+        if not new_prices:
+            continue
+        table_wrong = []
+        for row in rows:
+            source = None
+            for cell in row:
+                if isinstance(cell, str):
+                    folded = fold(cell)
+                    source = documents.get(folded) or documents.get(fold(os.path.basename(cell)))
+                if source:
+                    break
+            if source is None:
+                continue
+            path, document = source
+            row_keys = {fold(cell) for cell in row
+                        if isinstance(cell, str) and fold(cell)}
+            document_keys = {fold(line) for line in document.splitlines() if fold(line)}
+            candidates = []
+            for origin, keys, value in reference_rows:
+                if any(key in row_keys or key in document_keys for key in keys):
+                    candidates.append((origin, normalized(value)))
+            if len(candidates) != 1:
+                continue
+            reference, expected = candidates[0]
+            if expected is None or expected[0] != "number":
+                continue
+            for index in new_prices:
+                actual = normalized(row[index]) if index < len(row) else None
+                if actual != expected:
+                    table_wrong.append((_label(row, set(new_prices)), row[index]
+                                        if index < len(row) else None, expected[1], reference,
+                                        path))
+        if table_wrong:
+            wrong.append((title, headers[new_prices[0]], table_wrong[:MAX_ITEMS]))
+    return wrong
+
+
+def _schedule(value):
+    return tuple(sorted((int(match.group(1)) * 60 + int(match.group(2) or 0),
+                         int(match.group(3)) * 60 + int(match.group(4) or 0))
+                        for match in _RANGE.finditer(fold(value))))
+
+
+def source_old_and_schedule_values(outputs, texts=()):
+    """Old values absent from the row's document, and false schedule verdicts."""
+    documents = {}
+    for path, text in texts or ():
+        documents[fold(path)] = (path, fold(text))
+        documents[fold(os.path.basename(path))] = documents[fold(path)]
+    role_wrong, schedule_wrong = [], []
+    for title, headers, rows in _tables(outputs):
+        old = [index for index, header in enumerate(headers)
+               if _OLD_COLUMN.search(fold(header))]
+        new = [index for index, header in enumerate(headers)
+               if _NEW_COLUMN.search(fold(header))]
+        schedules_old = [index for index in old
+                         if re.search(r"rendeles|opening|hours|sprech|abning", fold(headers[index]))]
+        schedules_new = [index for index in new
+                         if re.search(r"rendeles|opening|hours|sprech|abning", fold(headers[index]))]
+        verdicts = [index for index, header in enumerate(headers)
+                    if _CORRECTION_VERDICT.search(fold(header))]
+        for row in rows:
+            source = None
+            for cell in row:
+                if isinstance(cell, str):
+                    folded = fold(cell)
+                    source = documents.get(folded) or documents.get(fold(os.path.basename(cell)))
+                if source:
+                    break
+            if source is None:
+                continue
+            path, document = source
+            old_missing = set()
+            for index in old:
+                if index >= len(row) or not row[index]:
+                    continue
+                if not _written_in_document(document, row[index]):
+                    old_missing.add(index)
+                    role_wrong.append((title, headers[index], _label(row, set(old)),
+                                       row[index], path))
+            for left in schedules_old:
+                if left in old_missing:
+                    continue
+                for right in schedules_new:
+                    before, after = (_schedule(row[left]) if left < len(row) else (),
+                                     _schedule(row[right]) if right < len(row) else ())
+                    if not before or before != after:
+                        continue
+                    for verdict in verdicts:
+                        header = fold(headers[verdict])
+                        if not re.search(r"rendeles|opening|hours|sprech|abning", header):
+                            continue
+                        said = _said(row[verdict]) if verdict < len(row) else None
+                        if said in ("yes", "differs"):
+                            schedule_wrong.append((title, headers[verdict],
+                                                   _label(row, {left, right, verdict}),
+                                                   row[verdict]))
+    return role_wrong, schedule_wrong
 
 
 def _headings(texts):
