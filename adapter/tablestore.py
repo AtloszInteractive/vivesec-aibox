@@ -674,40 +674,9 @@ def identifier_key(value):
 
 # 54/4 (AL5): a list of items written two ways ("név; e-mail cím" and "név, e-mail cím")
 # compared as text was "different" for every processor; the items are compared instead.
-_LIST_WORDS = re.compile(r"\s+(?:és|valamint|illetve|and|und|sowie|og)\s+", re.IGNORECASE)
-
-
 def list_items(value):
-    """[(folded item, item as written)] of a list written with commas, semicolons, line
-    breaks or a last "és"/"and"; a comma inside a parenthesis splits nothing."""
-    if value is None:
-        return []
-    text, depth, parts, current = str(value), 0, [], []
-    for ch in text:
-        if ch in "([":
-            depth += 1
-        elif ch in ")]" and depth:
-            depth -= 1
-        if ch in ",;\n\u2022" and not depth:
-            parts.append("".join(current))
-            current = []
-        else:
-            current.append(ch)
-    parts.append("".join(current))
-    out = []
-    for part in parts:
-        pieces, start = [], 0
-        for word in _LIST_WORDS.finditer(part):
-            before = part[:word.start()]
-            if before.count("(") + before.count("[") == before.count(")") + before.count("]"):
-                pieces.append(part[start:word.start()])
-                start = word.end()
-        pieces.append(part[start:])
-        for item in pieces:
-            item = item.strip(" .\t-\u2013")
-            if item:
-                out.append((fold(item), item))
-    return out
+    """The shared list reader; same form for SQL and document-record controls."""
+    return document_fields.list_items(value)
 
 
 def list_missing(a, b):

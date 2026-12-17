@@ -2563,6 +2563,8 @@ class Run:
             cross = call["tool"] in ("find_pattern", "sequence")
             if self._quiet:
                 continue
+            complete_record_table = any(record_table.complete(info)
+                                        for info in self.record_tables)
             if not facts and len(self.notes) == noted and not self._kind_as_name:
                 text = _t("nothing", self.code) % call["tool"]
                 reason = self._empty_reason() if cross and not self._unmerged_noted else None
@@ -2572,7 +2574,7 @@ class Run:
                     self._unmerged_noted = True
                     self._reason = reason
                 self.notes.append(text)
-            elif not self.name_join and ((cross and not facts) or (
+            elif not complete_record_table and not self.name_join and ((cross and not facts) or (
                     call["tool"] == "count"
                     and call["args"].get("group_by", "entity") in ("entity", "other"))):
                 self._note_unmerged()
