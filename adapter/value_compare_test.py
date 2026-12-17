@@ -216,6 +216,14 @@ class TranscribedTest(unittest.TestCase):
 
 
 class SqlFunctionsTest(unittest.TestCase):
+    def test_identifier_keys_ignore_identifier_spacing_and_separators(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("t", ["a", "b"], [["264 81357-2-19", "26481357 2 19"],
+                                     ["SZ-2025 / 014", "sz 2025-014"]])
+        result = store.query("SELECT identifier_key(a) = identifier_key(b) FROM t")
+        self.assertEqual(result["rows"], [[1], [1]])
+
     def test_same_value_and_norm_value_in_a_query(self):
         store = TableStore()
         self.addCleanup(store.close)
