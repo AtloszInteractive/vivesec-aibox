@@ -716,6 +716,15 @@ TEXT = {
         "{table}: a(z) \u201e{column}\u201d oszlop minden sorban ki van töltve",
         "{table}: kolonnen \u00bb{column}\u00ab er udfyldt i alle rækker",
         "{table}: die Spalte \u201e{column}\u201c ist in jeder Zeile ausgefüllt"),
+    "control_quantity_price": (
+        "{table}: quantity and unit price are bound to their own columns in all rows "
+        "({rows} suspicious rows in {quantity} / {price})",
+        "{table}: a mennyiség és az egységár minden sorban a saját oszlopához kötődik "
+        "({rows} gyanús sor: {quantity} / {price})",
+        "{table}: antal og enhedspris er knyttet til deres egne kolonner i alle rækker "
+        "({rows} mistænkelige rækker i {quantity} / {price})",
+        "{table}: Menge und Einzelpreis sind in jeder Zeile ihren Spalten zugeordnet "
+        "({rows} verdächtige Zeilen in {quantity} / {price})"),
     # AG1 (asked_amounts.py): a net or gross amount the request names
     "control_asked_gross": (
         "The result gives the gross amount the request asks for",

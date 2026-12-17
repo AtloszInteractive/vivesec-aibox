@@ -708,6 +708,13 @@ ANALYST = (
     "- A code (voucher, invoice, order, item number) is one whole value, letters included: "
     "show and compare it as the column holds it ('B-2611-131'), never cut its prefix with "
     "substr(), ltrim(), replace() or CAST.\n"
+    "- In document_rules, structured numbers and units are value and unit. value_text and "
+    "quote are descriptions: never parse a quantity or unit from them with substr(), "
+    "instr() or a string split. If a step needs an item's quantity and order together, "
+    "use the record row's value/unit or join records to the matching item parameter by "
+    "document and subject; never reuse the price column as quantity. A price-list item "
+    "explicitly named by a document is in reference: join on it as a whole value, never "
+    "extract the item number again from value_text or quote.\n"
     "- A company or organisation two tables both name may be spelt differently in them (the "
     "legal form written out or abbreviated: Kft. / Korlátolt Felelősségű Társaság, Ltd / "
     "Limited; accents, hyphens): match, group and look up such names with company_key(...) "
@@ -4956,6 +4963,12 @@ class Task:
             add("content_empty_" + column, "control_empty_column",
                 "%s: the column %s is empty in every row" % (title, column),
                 table=title, column=column)
+        for title, quantity, price, rows in task_checks.quantity_price_gaps(outputs):
+            add("content_quantity_price_" + title, "control_quantity_price",
+                "%s: %d row(s) repeat the unit price as quantity or give zero quantity "
+                "beside a positive unit price (%s / %s)" % (
+                    title, rows, quantity, price),
+                rows=rows, table=title, quantity=quantity, price=price)
         for title in task_checks.empty_results(self.store, outputs, skip=engine_tables):
             add("content_no_rows_" + title, "control_empty_result",
                 "%s: no row, though the source tables have rows (every row was filtered out)"
