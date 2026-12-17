@@ -1,0 +1,241 @@
+[
+  {
+    "id": "en01",
+    "language": "English",
+    "question": "Which network ports and proxy settings does ViVeSec need?",
+    "alternate": "Milyen hálózati portokra és proxybeállításokra van szükség a ViVeSec használatához?",
+    "must_find": ["06-01"],
+    "traps": ["05-03"]
+  },
+  {
+    "id": "en02",
+    "language": "English",
+    "question": "How is data encrypted, and what does zero-knowledge mean?",
+    "alternate": "Hogyan titkosítják az adatokat, és mit jelent a nulla tudás?",
+    "must_find": ["02-03"],
+    "traps": ["10-05"]
+  },
+  {
+    "id": "en03",
+    "language": "English",
+    "question": "The ViVeSec Box is not visible on our network. What should I check?",
+    "alternate": "A ViVeSec Box nem látszik a hálózaton. Mit ellenőrizzek?",
+    "must_find": ["04-10"],
+    "traps": ["05-08"]
+  },
+  {
+    "id": "en04",
+    "language": "English",
+    "question": "When should I recommend Office AI instead of Matrix AI?",
+    "alternate": "Mikor ajánljak Office AI-t Matrix AI helyett?",
+    "must_find": ["01-11"],
+    "traps": ["09-01"]
+  },
+  {
+    "id": "en05",
+    "language": "English",
+    "question": "How do rooms, roles, access chains, and revocation work?",
+    "alternate": "Hogyan működnek a szobák, a szerepek, a jogosultsági lánc és a visszavonás?",
+    "must_find": ["02-05"],
+    "traps": ["07-18"]
+  },
+  {
+    "id": "en06",
+    "language": "English",
+    "question": "How many users and documents can the system handle, and what affects response time?",
+    "alternate": "Hány felhasználót és dokumentumot kezel a rendszer, és mitől függ a válaszidő?",
+    "must_find": ["06-03"],
+    "traps": ["05-09"]
+  },
+  {
+    "id": "en07",
+    "language": "English",
+    "question": "What are the steps for onboarding, training, handover, and the acceptance record?",
+    "alternate": "Melyek a bevezetés, az oktatás, az átadás és az átadási jegyzőkönyv lépései?",
+    "must_find": ["04-08"],
+    "traps": ["09-02"]
+  },
+  {
+    "id": "en08",
+    "language": "English",
+    "question": "Can Office AI see files I do not have permission to access?",
+    "alternate": "Láthatja-e az Office AI azokat a fájlokat, amelyekhez nincs jogosultságom?",
+    "must_find": ["06-11"],
+    "traps": ["10-04"]
+  },
+  {
+    "id": "en09",
+    "language": "English",
+    "question": "How do I run a customer trial, and which outcomes should I measure?",
+    "alternate": "Hogyan tartsak ügyfélpróbát, és mit mérjek?",
+    "must_find": ["07-12"],
+    "traps": ["06-14"]
+  },
+  {
+    "id": "en10",
+    "language": "English",
+    "question": "Our IT administrator says we cannot allow a new appliance on the network. How should I respond?",
+    "alternate": "Az informatikusunk szerint nem engedhetünk új eszközt a hálózatra. Mit válaszoljak, és mi legyen a következő lépés?",
+    "must_find": ["08-02"],
+    "traps": ["09-06"]
+  },
+  {
+    "id": "en11",
+    "language": "English",
+    "question": "We already have cloud backup. Why would we need an additional immutable backup?",
+    "alternate": "Már van felhős mentésünk. Miért van szükség további, írásvédett mentésre?",
+    "must_find": ["08-07"],
+    "traps": ["10-13"]
+  },
+  {
+    "id": "en12",
+    "language": "English",
+    "question": "How do I protect a sales lead in the partner portal?",
+    "alternate": "Hogyan védhetek le egy ügyfelet, azaz leadet a partnerportálon?",
+    "must_find": ["10-02"],
+    "traps": ["05-07"]
+  },
+  {
+    "id": "en13",
+    "language": "English",
+    "question": "How do I pair the AI Box with the ViVeSec Box?",
+    "alternate": "Hogyan párosítsam az AI Boxot a ViVeSec Boxszal?",
+    "must_find": ["04-04"],
+    "traps": ["09-10"]
+  },
+  {
+    "id": "en14",
+    "language": "English",
+    "question": "What software version and AI model are current, and what can I promise to a partner?",
+    "alternate": "Mi a jelenlegi szoftververzió és AI-modell, és mit mondhatok ezekről a partnernek?",
+    "must_find": ["01-13"],
+    "traps": ["08-09"]
+  },
+  {
+    "id": "hu01",
+    "language": "Hungarian",
+    "question": "Milyen bejövő és kimenő port kell a Boxhoz, és hogyan kell proxyt beállítani?",
+    "must_find": ["06-01"],
+    "traps": ["05-03"]
+  },
+  {
+    "id": "hu02",
+    "language": "Hungarian",
+    "question": "Mi a nulla tudás, és hogyan történik a végpontok közötti titkosítás?",
+    "must_find": ["02-03"],
+    "traps": ["10-05"]
+  },
+  {
+    "id": "hu03",
+    "language": "Hungarian",
+    "question": "Milyen lépésekből áll az AI Box párosítása a ViVeSec Boxszal?",
+    "must_find": ["04-04"],
+    "traps": ["05-08"]
+  },
+  {
+    "id": "hu04",
+    "language": "Hungarian",
+    "question": "Ha egy új munkatárs belép és kilép, hogyan követik a szerepek és a szobajogok az AI hozzáférést?",
+    "must_find": ["06-07"],
+    "traps": ["09-04"]
+  },
+  {
+    "id": "hu05",
+    "language": "Hungarian",
+    "question": "Mikor válasszak Office AI-t és mikor Matrix AI-t?",
+    "must_find": ["01-11"],
+    "traps": ["09-01"]
+  },
+  {
+    "id": "hu06",
+    "language": "Hungarian",
+    "question": "Mikor kell újraindexelni, és hová kerülnek az AI eredményei?",
+    "must_find": ["04-06"],
+    "traps": ["10-12"]
+  },
+  {
+    "id": "hu07",
+    "language": "Hungarian",
+    "question": "Hogyan lehet igazolni a mentés és a visszaállítás működését egy próbával?",
+    "must_find": ["04-14"],
+    "traps": ["09-07"]
+  },
+  {
+    "id": "hu08",
+    "language": "Hungarian",
+    "question": "Mit mondjak, ha az ügyfél szerint a felhőben már biztonságban van a mentése?",
+    "must_find": ["08-07"],
+    "traps": ["05-11"]
+  },
+  {
+    "id": "hu09",
+    "language": "Hungarian",
+    "question": "Hogyan nyissak hibajegyet, és milyen adatokat kell megadnom?",
+    "must_find": ["10-06"],
+    "traps": ["07-08"]
+  },
+  {
+    "id": "hu10",
+    "language": "Hungarian",
+    "question": "Hogyan zárjam le az elvesztett ügyet, és hagyjak nyitva egy következő lehetőséget?",
+    "must_find": ["07-17"],
+    "traps": ["05-04"]
+  },
+  {
+    "id": "de01",
+    "language": "German",
+    "question": "Welche Netzwerkports und Proxy-Einstellungen benötigt die ViVeSec Box?",
+    "alternate": "Milyen hálózati portokra és proxybeállításokra van szüksége a ViVeSec Boxnak?",
+    "must_find": ["06-01"],
+    "traps": ["05-03"]
+  },
+  {
+    "id": "de02",
+    "language": "German",
+    "question": "Wie funktioniert die Verschlüsselung und was bedeutet Zero-Knowledge?",
+    "alternate": "Hogyan működik a titkosítás, és mit jelent a nulla tudás?",
+    "must_find": ["02-03"],
+    "traps": ["10-05"]
+  },
+  {
+    "id": "de03",
+    "language": "German",
+    "question": "Kann die Office AI Dateien sehen, für die ich keine Berechtigung habe?",
+    "alternate": "Láthatja-e az Office AI azokat a fájlokat, amelyekhez nincs jogosultságom?",
+    "must_find": ["06-11"],
+    "traps": ["09-04"]
+  },
+  {
+    "id": "de04",
+    "language": "German",
+    "question": "Wie füge ich das AI-System mit der ViVeSec Box zusammen?",
+    "alternate": "Hogyan párosítsam az AI-rendszert a ViVeSec Boxszal?",
+    "must_find": ["04-04"],
+    "traps": ["09-10"]
+  },
+  {
+    "id": "de05",
+    "language": "German",
+    "question": "Wie viele Benutzer, Dokumente und wie viel Speicher werden unterstützt?",
+    "alternate": "Hány felhasználót és dokumentumot támogat a rendszer, és mekkora tárhely szükséges?",
+    "must_find": ["06-03"],
+    "traps": ["05-09"]
+  },
+  {
+    "id": "de06",
+    "language": "German",
+    "question": "Was antworte ich, wenn unser IT-Administrator sagt, das neue Gerät sei nicht sicher?",
+    "alternate": "Mit válaszoljak, ha az informatikus szerint az új eszköz nem biztonságos?",
+    "must_find": ["08-02"],
+    "traps": ["09-06"]
+  },
+  {
+    "id": "k24",
+    "language": "English",
+    "kind": "objection",
+    "question": "Our IT administrator says this appliance is not secure because it is another device on the network. Give me a response, the next clarifying question, evidence, and a concrete next step.",
+    "alternate": "Az informatikusunk szerint ez az új hálózati eszköz nem biztonságos. Adj választ, egy következő tisztázó kérdést, bizonyítékot és konkrét következő lépést.",
+    "must_find": ["08-02", "08-00"],
+    "traps": ["09-10"]
+  }
+]

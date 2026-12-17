@@ -102,10 +102,11 @@ def match_source(path, sources):
 # -- spreading the context over documents --------------------------------------
 # One file with many alike chunks (an 80-chunk order export) must not take every
 # slot from another file the question also needs (the one-chunk stock list).
-# A document keeps at most half of the slots when another document comes close
-# to the best hit (RAG_SPREAD_MARGIN of cosine score) or is a top keyword match;
-# otherwise the slots stay with it. The ranking itself is untouched: the wider
-# search only brings candidates of other documents for those freed slots.
+# A document keeps at most half of a small result and at first one passage in a
+# larger one when another document comes close to the best hit (RAG_SPREAD_MARGIN
+# of cosine score) or is a top keyword match; otherwise the slots stay with it.
+# The ranking itself is untouched: the wider search only brings candidates of
+# other documents for those freed slots.
 LEXICAL_RESCUE = 3
 SPREAD_MARGIN_DEFAULT = 0.08
 
@@ -140,7 +141,7 @@ def spread(pool, k, margin, document=None, lexical_rank=None):
     lexical_rank = lexical_rank or (lambda c: None)
     if margin <= 0 or k < 2 or len(pool) <= k:
         return pool
-    cap = (k + 1) // 2
+    cap = (k + 1) // 2 if k < 6 else 1
     chosen = list(range(k))
     counts = {}
     for i in chosen:
