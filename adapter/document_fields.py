@@ -42,7 +42,7 @@ TABLE = "document_fields"
 COLUMNS = ["document_name", "party", "label", "value", "heading", "sentence"]
 RECORDS_TABLE = "document_records"
 MAX_RECORD_COLUMNS = 24
-MAX_LABEL_WORDS = 8
+MAX_LABEL_WORDS = 16
 MAX_HEADING_WORDS = 8
 MAX_VALUE_CHARS = 300
 MAX_VALUE_WORDS = 45
@@ -62,16 +62,42 @@ _ABBREVIATIONS = {
     "ev", "ny", "cg", "art", "par", "pt", "ff",
 }
 _COLON = re.compile(r":(?=\s)")
-_LABEL_START = re.compile(r"[(,;\u2013\u2014]|\.\s|^")
+_LABEL_START = re.compile(r"[(,;|\u2013\u2014]|\.\s|^")
 _TIME_OR_LINK = re.compile(r"(?:\d|https?|ftp|mailto)$", re.I)
 _NEXT_LABEL = re.compile(r",\s+((?:[^\s,;:()]+\s+){0,%d}[^\s,;:()]+):\s" % (MAX_LABEL_WORDS - 1))
 _SENTENCE_END = re.compile(r"[.!?](?=\s+[\"'\u201e\u201c(]?[A-ZÁÉÍÓÖŐÚÜŰÄÆØÅ0-9])|[.!?]\s*$")
 _CONNECTORS = {"és", "es", "and", "und", "og", "&", "-", "\u2013", "of", "für", "for"}
 _ROLE_MARKERS = {"mint", "as", "als", "som"}
+_ID_LABEL = re.compile(
+    r"azonosito|identifier|agreement (?:no|number|ref)|contract (?:no|number|ref)|"
+    r"dpa (?:no|number|ref)|szerzodesszam|szerzodes szama|reference number|referenznummer|"
+    r"kontraktnummer|aftalenummer")
+_TAX_LABEL = re.compile(
+    r"adoszam|tax (?:number|id|no)|vat (?:number|id|no)|steuernummer|steuer id|"
+    r"cvr|momsnummer|cvr nummer")
+_PURPOSE_LABEL = re.compile(
+    r"tevekenyseget vegzi|adatkezeles celja|adatkezelesi cel|purpose of (?:the )?processing|"
+    r"purpose|subject")
+_DATA_LABEL = re.compile(
+    r"adatokat adja at|atadott szemelyes adatok|kezelt adatok kore|szemelyes adatok kore|"
+    r"szemelyes adatokat kezeli|personal data transferred|personal data categories|"
+    r"personal data|processed data")
+RECORD_FIXED_COLUMNS = [
+    "document_name", "party", "party_key", "identifier", "tax_key", "purpose",
+    "data_categories", "is_own_party",
+]
 
 
 def _fold(text):
     return company_names.fold(text)
+
+
+def identifier_key(value):
+    """An identifier without case, accents, spaces or punctuation."""
+    if value is None:
+        return None
+    folded = "".join(ch for ch in _fold(value) if ch.isalnum())
+    return folded or None
 
 
 def paragraphs(text, pdf=False):
@@ -90,7 +116,9 @@ def paragraphs(text, pdf=False):
             continue
         current = (current + " " + line).strip()
         ended = re.search(r"[.!?;]\s*$", line) and not _abbreviation_end(line)
-        if ended or len(line) < SHORT_LINE * full:
+        complete_field = "|" in line and bool(_COLON.search(current)) and \
+            current.count("(") == current.count(")")
+        if ended or complete_field or len(line) < SHORT_LINE * full:
             out.append(current)
             current = ""
     if current:
@@ -242,6 +270,8 @@ def fields(text, pdf=False):
                 continue
             heading = lead if index and lead else section
             names = _names(sentence)
+            heading_names = _names(heading or "")
+            heading_party = heading_names[0][2] if len(heading_names) == 1 else ""
             for colon in _COLON.finditer(sentence):
                 label = _label(sentence, colon.start())
                 if label is None:
@@ -252,7 +282,8 @@ def fields(text, pdf=False):
                 if value is None:
                     continue
                 label_at = colon.start() - len(label)
-                party = next((name for s, e, name in reversed(names) if e <= label_at), "")
+                party = next((name for s, e, name in reversed(names) if e <= label_at),
+                             heading_party)
                 out.append((party, label, value, heading or "",
                             sentence[:MAX_SENTENCE_CHARS]))
     return out
@@ -303,11 +334,11 @@ def rows(texts):
 
 
 def records(rows):
-    """(headers, rows) of RECORDS_TABLE from the rows of TABLE: one row per party of a
-    document (document_name, party, then one column per label: the labels that at least
-    two documents write, or every label of a single document; at most MAX_RECORD_COLUMNS),
-    the value as written; a label written twice for one party with different values holds
-    them both, joined by " | ". ([], []) when no label repeats."""
+    """(headers, rows) of RECORDS_TABLE, one row per party of a document.
+
+    Stable identity and comparison fields precede one column per repeated label. A label
+    written twice for one party with different values holds them both joined by " | ".
+    """
     documents = {row[0] for row in rows}
     seen = {}
     for document, _, label, _, _, _ in rows:
@@ -324,24 +355,48 @@ def records(rows):
         if key in keys:
             order.setdefault(key, len(order))
     keys = sorted(keys, key=order.get)
-    if not keys:
+    if not rows:
         return [], []
-    headers = ["document_name", "party"] + [
+    headers = RECORD_FIXED_COLUMNS + [
         max(seen[key]["labels"].items(), key=lambda item: item[1])[0] for key in keys]
-    out, at = [], {}
+    out, at, semantic, identifiers, owners = [], {}, {}, {}, {}
     for document, party, label, value, _, _ in rows:
+        pair = (document, company_names.key(party) if party else None)
+        if pair not in at:
+            at[pair] = len(out)
+            out.append([document, party, company_names.key(party) if party else None,
+                        None, None, None, None, 0] + [None] * len(keys))
+        elif party and len(party) > len(out[at[pair]][1] or ""):
+            out[at[pair]][1] = party
+        semantic.setdefault(pair, {})
+        folded = _fold(label).strip()
+        if _ID_LABEL.search(folded):
+            identifiers.setdefault(document, value)
+            owners.setdefault(document, pair[1])
+        elif _TAX_LABEL.search(folded):
+            semantic[pair]["tax_key"] = identifier_key(value)
+        elif _PURPOSE_LABEL.search(folded):
+            semantic[pair]["purpose"] = value
+            owners.setdefault(document, pair[1])
+        elif _DATA_LABEL.search(folded):
+            semantic[pair]["data_categories"] = value
+            owners.setdefault(document, pair[1])
         key = _fold(label).strip()
         if key not in keys:
             continue
-        if (document, party) not in at:
-            at[(document, party)] = len(out)
-            out.append([document, party] + [None] * len(keys))
-        row = out[at[(document, party)]]
-        column = 2 + keys.index(key)
+        row = out[at[pair]]
+        column = len(RECORD_FIXED_COLUMNS) + keys.index(key)
         if row[column] is None:
             row[column] = value
         elif value not in row[column].split(" | "):
             row[column] += " | " + value
+    for pair, index in at.items():
+        row = out[index]
+        row[3] = identifiers.get(pair[0])
+        row[4] = semantic[pair].get("tax_key")
+        row[5] = semantic[pair].get("purpose")
+        row[6] = semantic[pair].get("data_categories")
+        row[7] = int(owners.get(pair[0]) == pair[1])
     return headers, out
 
 
@@ -366,8 +421,9 @@ def prompt_lines(table, records_table=None):
         "place, and never type a value from the texts; a field no row holds for a document "
         "stays empty (NULL), and the result says it was not found.",
         "Pair the items of a register with the documents by an identifier both write (a "
-        "tax number, a registration number, an agreement number; compare trimmed values) "
-        "and then every item no identifier paired by company_key() of its name: a document "
+        "tax number, a registration number, an agreement number; compare identifier_key() "
+        "on both sides, so spaces and hyphens do not change it) and then every item no "
+        "identifier paired by company_key() of its name: a document "
         "may write the name longer or shorter than the register, or another identifier "
         "(a difference to show, never a missing document). An item is without a document "
         "only when neither pairs it. Once an item is paired with a document, every other "
@@ -377,11 +433,17 @@ def prompt_lines(table, records_table=None):
     ]
     if records_table:
         lines.append(
-            "The task table %s holds the same values one row per party of a document "
-            "(document_name, party, then one column per label the documents write; its "
-            "column labels are the labels as written): a register is paired with its rows "
-            "(by the identifier column, then company_key(party)), and each paired row "
-            "holds that document's fields, so no other lookup or join of the fields is "
-            "needed; join it once per register item (a LEFT JOIN on one row), never to "
-            "%s." % (records_table, table))
+            "The task table %s holds the same values one row per party of a document. "
+            "Its stable columns are party_key, identifier, tax_key, purpose and "
+            "data_categories, plus is_own_party (1 for the document's processor, not the "
+            "controller), followed by the labels the documents write. Pair a register row "
+            "to identifier first, then tax_key, then party_key (company_key() of its name), "
+            "and use the fields of that same is_own_party row. After an identifier or tax "
+            "number pairs, do not report a longer/shorter company name as a discrepancy. "
+            "Compare in both directions: every register item and every is_own_party document "
+            "row. A document with no register counterpart is an exception just as a register "
+            "item with no document is one; never use a one-way LEFT JOIN that loses either "
+            "side. Headings such as Subject or Personal data transferred are headings, never "
+            "field values. Join once per item (never to %s again)." %
+            (records_table, table))
     return lines
