@@ -87,6 +87,30 @@ class WrongTest(unittest.TestCase):
         self.assertEqual(said("8 Punkte", [{"name": "T", "columns": ["Punkte"],
                                              "rows": [["1.234"], ["12.450,00"]]}]), [])
 
+    def test_a_point_list_checks_its_identifiers_not_only_its_count(self):
+        tables = [{"name": "Matrix", "columns": ["Clause"],
+                   "rows": [["1.4"], ["7.1"], ["11.2"], ["14.2"]]}]
+        bad = count_claims.wrong(
+            "The clauses 1.4, 6.1, 11.2 and 14.2 violate the rule.", tables)
+        self.assertEqual([(item["missing"], item["available"]) for item in bad],
+                         [(["6.1"], ["1.4", "11.2", "14.2", "7.1"])])
+        self.assertIn("6.1", count_claims.ask(bad))
+        self.assertEqual(count_claims.wrong(
+            "Die Ziffern 1.4, 7.1, 11.2 und 14.2 verstoßen.", tables), [])
+        self.assertEqual(count_claims.wrong(
+            "A 1.4, 7.1, 11.2 és 14.2 pontok sérülnek.", tables), [])
+        self.assertEqual(count_claims.wrong(
+            "The clause 6.1 violates the rule.", tables)[0]["missing"], ["6.1"])
+        split = [
+            {"name": "Matrix A", "columns": ["Clause"], "rows": [["1.4"], ["11.2"]]},
+            {"name": "Matrix B", "columns": ["Point"], "rows": [["7.1"], ["14.2"]]},
+        ]
+        [finding] = count_claims.wrong(
+            "The clauses 1.4, 7.1, 11.2 and 14.2 violate the rule.", split)
+        self.assertEqual(finding["facts"][0][0], "Matrix A")
+        self.assertEqual(finding["missing"], ["7.1", "14.2"])
+        self.assertEqual(finding["available"], ["1.4", "11.2"])
+
     def test_a_count_with_a_word_between_or_a_value_after_it_is_held_too(self):
         # AL14 (.69 DE 08): "Fünf … Rot" over four red points passed: the count was written
         # "fünf der neun Ziffern", "davon sind fünf Rot", "fünf Änderungen sind kritisch (Rot)"

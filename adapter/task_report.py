@@ -1703,28 +1703,33 @@ _SUFFIX = re.compile(r"(\d%?)-(?=[^\W\d_])")
 
 def _readings(body):
     """(value, decimals) of every way to read a written number."""
-    plain = re.sub(r"[ \u00a0\u202f]", "", body)
-    spaced = plain != body
-    dots, commas = plain.count("."), plain.count(",")
-    if not dots and not commas:
-        return [(float(plain), 0)]
-    if dots and commas:
-        point = "." if plain.rfind(".") > plain.rfind(",") else ","
-        other = "," if point == "." else "."
-        whole, _, fraction = plain.replace(other, "").partition(point)
-        return [(float(whole + "." + fraction), len(fraction))]
-    mark = "." if dots else ","
-    parts = plain.split(mark)
-    if spaced:
-        # the spaces group the thousands, so the mark is the decimal point
-        return [(float(parts[0] + "." + parts[1]), len(parts[1]))] if len(parts) == 2 else []
-    grouped = all(len(part) == 3 for part in parts[1:])
-    found = []
-    if grouped:
-        found.append((float("".join(parts)), 0))
-    if len(parts) == 2:
-        found.append((float(parts[0] + "." + parts[1]), len(parts[1])))
-    return found
+    try:
+        plain = re.sub(r"[ \u00a0\u202f]", "", body)
+        spaced = plain != body
+        dots, commas = plain.count("."), plain.count(",")
+        if not dots and not commas:
+            return [(float(plain), 0)]
+        if dots and commas:
+            point = "." if plain.rfind(".") > plain.rfind(",") else ","
+            other = "," if point == "." else "."
+            whole, _, fraction = plain.replace(other, "").partition(point)
+            return [(float(whole + "." + fraction), len(fraction))]
+        mark = "." if dots else ","
+        parts = plain.split(mark)
+        if spaced:
+            # the spaces group the thousands, so the mark is the decimal point
+            return [(float(parts[0] + "." + parts[1]), len(parts[1]))] \
+                if len(parts) == 2 else []
+        grouped = all(len(part) == 3 for part in parts[1:])
+        found = []
+        if grouped:
+            found.append((float("".join(parts)), 0))
+        if len(parts) == 2:
+            found.append((float(parts[0] + "." + parts[1]), len(parts[1])))
+        return found
+    except (ValueError, OverflowError):
+        # Comma-separated identifiers such as "6.1,6.2,6.3" are not figures.
+        return []
 
 
 class Grounding:

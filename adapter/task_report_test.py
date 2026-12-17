@@ -112,6 +112,9 @@ class NumberTest(unittest.TestCase):
         for written in ("77,5", "1 236", "84,7", "21 345", "8"):
             with self.subTest(written=written):
                 self.assertFalse(grounding.has(written), written)
+        grounding = tr.Grounding()
+        grounding.add_text("A hibás pontlista 6.1,6.2,6.3, a zárópontok 6.1.6.2.6.3.")
+        self.assertEqual(grounding._values, set())
 
     def test_the_figures_of_the_sources_ground_the_text_only_with_the_store(self):
         store = TableStore()
