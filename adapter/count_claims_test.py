@@ -101,6 +101,15 @@ class WrongTest(unittest.TestCase):
             "A 1.4, 7.1, 11.2 és 14.2 pontok sérülnek.", tables), [])
         self.assertEqual(count_claims.wrong(
             "The clause 6.1 violates the rule.", tables)[0]["missing"], ["6.1"])
+        split = [
+            {"name": "Matrix A", "columns": ["Clause"], "rows": [["1.4"], ["11.2"]]},
+            {"name": "Matrix B", "columns": ["Point"], "rows": [["7.1"], ["14.2"]]},
+        ]
+        [finding] = count_claims.wrong(
+            "The clauses 1.4, 7.1, 11.2 and 14.2 violate the rule.", split)
+        self.assertEqual(finding["facts"][0][0], "Matrix A")
+        self.assertEqual(finding["missing"], ["7.1", "14.2"])
+        self.assertEqual(finding["available"], ["1.4", "11.2"])
 
     def test_a_count_with_a_word_between_or_a_value_after_it_is_held_too(self):
         # AL14 (.69 DE 08): "Fünf … Rot" over four red points passed: the count was written

@@ -284,8 +284,7 @@ def point_claims(text, tables):
                                            for point in _POINT_ID.finditer(sentence)))
         if not listed_points:
             continue
-        available = []
-        facts = []
+        candidates = []
         for table in tables or ():
             columns, rows = table.get("columns") or [], table.get("rows") or []
             for index, label in enumerate(columns):
@@ -293,22 +292,23 @@ def point_claims(text, tables):
                         not _point_column(rows, index):
                     continue
                 values = {str(value).strip().rstrip(".") for value in _distinct(rows, index)}
-                available.append(values)
-                facts.append((table.get("name") or "", label, len(values), len(rows)))
-        if not available or any(set(listed_points).issubset(values) for values in available):
+                candidates.append((values, (table.get("name") or "", label,
+                                            len(values), len(rows))))
+        if not candidates or any(set(listed_points).issubset(values)
+                                 for values, _ in candidates):
             continue
-        missing = [point for point in listed_points
-                   if not any(point in values for values in available)]
-        if not missing:
-            continue
+        available, fact = max(enumerate(candidates),
+                              key=lambda item: (len(set(listed_points) & item[1][0]),
+                                                -item[0]))[1]
+        missing = [point for point in listed_points if point not in available]
         bad = next((point for point in _POINT_ID.finditer(sentence)
                     if point.group("point") in missing), None)
         found.append({
             "start": begin + bad.start(), "stop": begin + bad.end(),
             "end": end, "said": bad.group(0).strip(),
-            "noun": nouns[0], "facts": facts, "value": None, "fix": None,
+            "noun": nouns[0], "facts": [fact], "value": None, "fix": None,
             "points": listed_points, "missing": missing,
-            "available": sorted(set().union(*available)),
+            "available": sorted(available),
         })
     return found
 

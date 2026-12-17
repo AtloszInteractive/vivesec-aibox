@@ -150,6 +150,41 @@ _VERDICT = (re.compile(r"\b(?:then|else)\s+'([^']*)'"),
             re.compile(r"\biif\s*\(.*?,\s*'([^']*)'\s*,\s*'([^']*)'\s*\)"))
 
 
+def _computed_difference_aliases(sql):
+    """Aliases of result columns computed by an explicit arithmetic SQL expression."""
+    import sql_repair
+
+    tokens = sql_repair._tokens(sql or "")
+    computed = set()
+    for at, token in enumerate(tokens):
+        if token[0] != "word" or token[1].lower() != "as":
+            continue
+        alias_at = at + 1
+        while alias_at < len(tokens) and tokens[alias_at][0] in ("ws", "cmt"):
+            alias_at += 1
+        if alias_at >= len(tokens) or tokens[alias_at][0] not in ("word", "qid"):
+            continue
+        alias = tokens[alias_at][1].strip('`"[]').casefold()
+        depth, start = 0, at - 1
+        while start >= 0:
+            kind, value = tokens[start]
+            if kind == "op" and value == ")":
+                depth += 1
+            elif kind == "op" and value == "(":
+                depth -= 1
+            elif depth == 0 and (value == "," or (kind == "word" and value.lower()
+                                                   in ("select", "from"))):
+                start += 1
+                break
+            start -= 1
+        expression = [item for item in tokens[max(start, 0):at]
+                      if item[0] not in ("ws", "cmt")]
+        if any(item == ("op", operator) for item in expression
+               for operator in ("+", "-", "*", "/", "%")):
+            computed.add(alias)
+    return computed
+
+
 def verdict_passed(sql, result):
     """Whether a control's query, against its contract (rows = the rows breaking the
     rule), returned its own verdict, and that verdict is a pass (X33): one column whose
@@ -161,8 +196,10 @@ def verdict_passed(sql, result):
     rows = result.get("rows") or []
     if not rows or len(rows) != result.get("row_count", len(rows)):
         return False
+    computed = _computed_difference_aliases(sql)
     differences = [index for index, column in enumerate(columns)
-                   if any(word in fold(column) for word in DIFFERENCE_WORDS)]
+                   if any(word in fold(column) for word in DIFFERENCE_WORDS) and
+                   fold(column) in computed]
     if differences:
         for index in differences:
             for row in rows:

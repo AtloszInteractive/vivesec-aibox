@@ -262,6 +262,12 @@ class VerdictTest(unittest.TestCase):
         self.assertFalse(task_checks.verdict_passed(
             sql, {"columns": ["claimed", "stated", "difference"],
                   "rows": [[10, 10, ""]], "row_count": 1}))
+        self.assertFalse(task_checks.verdict_passed(
+            "SELECT difference FROM totals",
+            {"columns": ["difference"], "rows": [[0]], "row_count": 1}))
+        self.assertTrue(task_checks.verdict_passed(
+            "SELECT abs(claimed - stated) AS delta FROM totals",
+            {"columns": ["delta"], "rows": [[0]], "row_count": 1}))
 
     def test_an_ok_verdict_passes_the_control(self):
         store = TableStore()
