@@ -126,6 +126,24 @@ class FieldsTest(unittest.TestCase):
         self.assertEqual(tax[1:3], ("Adószám", "11111111-2-41"))
         self.assertEqual(company_names.key(tax[0]), "mintavallalat")
 
+    def test_tax_identifier_is_not_a_document_identifier(self):
+        rows = [
+            ["a.docx", "Mintavállalat Kft.", "Adóazonosító jel", "12345678-2-41", "", ""],
+            ["a.docx", "Mintavállalat Kft.", "Azonosító", "DPA-1", "", ""],
+        ]
+        headers, records = document_fields.records(rows)
+        record = records[0]
+        self.assertEqual(record[headers.index("identifier")], "DPA-1")
+        self.assertEqual(record[headers.index("tax_key")], "12345678241")
+        self.assertEqual(record[headers.index("is_own_party")], 1)
+
+    def test_records_prompt_describes_own_party_as_a_heuristic(self):
+        prompt = "\n".join(document_fields.prompt_lines("document_fields",
+                                                       "document_records"))
+        self.assertIn("a heuristic", prompt)
+        self.assertIn("not a verified processor role", prompt)
+        self.assertNotIn("the document's processor, not the controller", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

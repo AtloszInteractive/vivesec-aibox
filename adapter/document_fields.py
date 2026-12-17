@@ -73,8 +73,8 @@ _ID_LABEL = re.compile(
     r"dpa (?:no|number|ref)|szerzodesszam|szerzodes szama|reference number|referenznummer|"
     r"kontraktnummer|aftalenummer")
 _TAX_LABEL = re.compile(
-    r"adoszam|tax (?:number|id|no)|vat (?:number|id|no)|steuernummer|steuer id|"
-    r"cvr|momsnummer|cvr nummer")
+    r"adoszam|adoazonosito|tax (?:number|id|no)|vat (?:number|id|no)|"
+    r"steuernummer|steuer id|cvr|momsnummer|cvr nummer")
 _PURPOSE_LABEL = re.compile(
     r"tevekenyseget vegzi|adatkezeles celja|adatkezelesi cel|purpose of (?:the )?processing|"
     r"purpose|subject")
@@ -370,11 +370,11 @@ def records(rows):
             out[at[pair]][1] = party
         semantic.setdefault(pair, {})
         folded = _fold(label).strip()
-        if _ID_LABEL.search(folded):
+        if _TAX_LABEL.search(folded):
+            semantic[pair]["tax_key"] = identifier_key(value)
+        elif _ID_LABEL.search(folded):
             identifiers.setdefault(document, value)
             owners.setdefault(document, pair[1])
-        elif _TAX_LABEL.search(folded):
-            semantic[pair]["tax_key"] = identifier_key(value)
         elif _PURPOSE_LABEL.search(folded):
             semantic[pair]["purpose"] = value
             owners.setdefault(document, pair[1])
@@ -435,8 +435,9 @@ def prompt_lines(table, records_table=None):
         lines.append(
             "The task table %s holds the same values one row per party of a document. "
             "Its stable columns are party_key, identifier, tax_key, purpose and "
-            "data_categories, plus is_own_party (1 for the document's processor, not the "
-            "controller), followed by the labels the documents write. Pair a register row "
+            "data_categories, plus is_own_party (a heuristic: 1 for the first party "
+            "assigned an identifier, purpose or data-category field; it is not a verified "
+            "processor role), followed by the labels the documents write. Pair a register row "
             "to identifier first, then tax_key, then party_key (company_key() of its name), "
             "and use the fields of that same is_own_party row. After an identifier or tax "
             "number pairs, do not report a longer/shorter company name as a discrepancy. "
