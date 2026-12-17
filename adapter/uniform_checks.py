@@ -56,7 +56,8 @@ _FINDING = re.compile(
     r"\bnincs|\bhianyz|\bhianyos|\bnem talal|\bnem szerepel|\bnem egyez|\belter|\belavult|"
     r"\blejart|\bervenytelen|\besedekes|\bnem megfelel|"
     r"\bno\b|\bnone\b|\bnot\b|\bmissing|\babsent|\bwithout|\bdiffer|\bmismatch|\boutdated|"
-    r"\bout of date|\bexpired|\boverdue|\bdue\b|\binvalid|\bfail|"
+    r"\bout of date|\bexpired|\boverdue|\bdue\b|\binvalid|\bfail|\bexceed|\bover (?:the )?limit|"
+    r"\bissue|\bproblem|\bviolation|"
     r"\bkein|\bfehlt|\bfehlend|\bohne\b|\babweich|\bveraltet|\babgelaufen|\bfallig|"
     r"\bungultig|\bnicht\b|"
     r"\bingen\b|\bmangler|\bikke\b|\buden\b|\bafvig|\bforaeldet|\bforældet|\budlobet|"
@@ -64,10 +65,12 @@ _FINDING = re.compile(
 # A cell that says "nothing wrong" (folded), in four languages.
 _CLEAR = {"ok", "okay", "in ordnung", "i.o", "i. o", "passt", "korrekt", "richtig", "vollstandig",
           "rendben", "megfelel", "megfelelo", "helyes", "pass", "passed", "fine", "correct",
-          "in order", "complete", "i orden"}
+          "in order", "complete", "i orden", "compliant", "no issue", "no issues",
+          "no problem", "no problems", "within limit", "within limits"}
 # A problem word anywhere in a cell: "Betragsabweichung", "hibás", "mismatch".
 _PROBLEM = re.compile(r"abweich|fehl|falsch|unrichtig|hiany|hibas|elter|differ|mismatch|missing|"
-                      r"wrong|incorrect|error|mangl|afvig|fejl")
+                      r"wrong|incorrect|error|mangl|afvig|fejl|exceed|over.{0,12}limit|"
+                      r"\bissu\w*|\bproblem\w*|\bviolat\w*")
 # An output whose title says it lists only the missing or the faulty items, and not one that
 # says it covers all of them (a status, an overview, a matrix of the deviations).
 _LISTS_EXCEPTIONS = re.compile(
@@ -265,17 +268,20 @@ def clear_rows(outputs):
         rows = [list(row) for row in output.get("rows") or []]
         found = {}
         for number, row in enumerate(rows):
-            if any(isinstance(cell, str) and (_finding(cell, "") or _PROBLEM.search(_fold(cell)))
-                   for cell in row):
+            if any(isinstance(cell, str) and not _clear(cell) and (
+                    _finding(cell, headers[index] if index < len(headers) else "") or
+                    _PROBLEM.search(_fold(cell)))
+                   for index, cell in enumerate(row)):
                 continue
             index = next((i for i, cell in enumerate(row) if _clear(cell)), None)
             if index is not None:
                 found.setdefault(index, []).append(number)
         if found:
             index = max(found, key=lambda column: len(found[column]))
-            out.append((title, headers[index] if index < len(headers) else "",
-                        sorted(number for numbers in found.values() for number in numbers),
-                        len(rows)))
+            indexes = sorted({number for numbers in found.values() for number in numbers})
+            if len(indexes) < len(rows):
+                out.append((title, headers[index] if index < len(headers) else "",
+                            indexes, len(rows)))
     return out
 
 
