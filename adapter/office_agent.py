@@ -175,7 +175,6 @@ import offer_lookup
 import period_checks
 import point_matrix
 import reasoning_regen
-import reference_compare
 import repeated_rows
 import renewed_items
 import requirement_register
@@ -3889,8 +3888,6 @@ class Task:
                 elif step["status"] in ("running", STEP_PENDING):
                     step["status"] = STEP_SKIPPED
                     step["error"] = str(e)
-        if reference_compare.wants(self.request):
-            self._restore_reference_comparison(steps)
         if self._ask_missing(steps):
             return self.result(steps)
         if self.missing and not self.stop and not self._waiting():
@@ -3902,63 +3899,6 @@ class Task:
         self._trim_clear_rows(steps)
         self._content_checks(steps)
         return self.result(steps)
-
-    def _restore_reference_comparison(self, steps):
-        """Replace an unstable model join with deterministic leaflet/reference pairs."""
-        records = reference_compare.build(self.sources, self._reference_sources())
-        if not records:
-            return
-        language = spelling.lang_code(self.lang) or "en"
-        labels = {
-            "hu": ("Javítandó betegtájékoztatók listája",
-                   ["Dokumentum", "Szolgáltatás", "Régi ár (Ft)", "Új ár (Ft)",
-                    "Régi rendelési idő", "Új rendelési idő", "Hibás adat"]),
-            "da": ("Liste over patientvejledninger, der skal rettes",
-                   ["Dokument", "Ydelse", "Gammel pris (HUF)", "Ny pris (HUF)",
-                    "Gamle åbningstider", "Nye åbningstider", "Fejl"]),
-            "de": ("Liste der zu korrigierenden Patienteninformationen",
-                   ["Dokument", "Leistung", "Alter Preis (HUF)", "Neuer Preis (HUF)",
-                    "Alte Sprechzeiten", "Neue Sprechzeiten", "Fehler"]),
-            "en": ("Patient leaflets to correct",
-                   ["Document", "Service", "Old price (HUF)", "New price (HUF)",
-                    "Old opening hours", "New opening hours", "Incorrect data"]),
-        }
-        title, columns = labels.get(language, labels["en"])
-        issue = {
-            "hu": {"price": "ár", "hours": "rendelési idő",
-                   "price_and_hours": "ár és rendelési idő"},
-            "da": {"price": "pris", "hours": "åbningstid",
-                   "price_and_hours": "pris og åbningstid"},
-            "de": {"price": "Preis", "hours": "Sprechzeiten",
-                   "price_and_hours": "Preis und Sprechzeiten"},
-            "en": {"price": "price", "hours": "opening hours",
-                   "price_and_hours": "price and opening hours"},
-        }[language if language in ("hu", "da", "de") else "en"]
-        rows = [[document, service, old_price, new_price, old_hours, new_hours, issue[kind]]
-                for document, service, old_price, new_price, old_hours, new_hours, kind
-                in records]
-        entry = self.store.load("reference_comparison", columns, rows,
-                                source={"file": "reference comparison", "sheet": "computed"})
-        for step in steps:
-            if step.get("status") != STEP_DONE:
-                step["status"] = STEP_DONE
-                step["error"] = None
-                step["rows"] = 0
-            step["output"] = False
-        steps.append({
-            "name": "reference_comparison", "title": title, "task": "Compare dated references",
-            "uses": [], "output": True, "status": STEP_DONE, "sql": None,
-            "table": entry["name"], "rows": len(rows), "attempts": 0, "respelt": [],
-            "error": None, "percent": [], "guarded": [], "piped": [], "restored": [],
-            "regenerated": False, "repeated": None, "overlooked": False, "points": None,
-        })
-        self.controls = [{
-            "name": "reference_comparison", "rule": "Every dated reference difference has a row",
-            "uses": ["reference_comparison"], "sql": None, "status": CHECK_PASSED,
-            "rows": 0, "sample": None, "error": None, "unchecked": None,
-            "engine": True, "wording": None,
-        }]
-        self.stop = None
 
     def _trim_clear_rows(self, steps):
         """54/10 (AL13, O4 DE: a list titled "Fehlende Belege" held all 38 items, the fine ones

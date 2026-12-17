@@ -371,8 +371,6 @@ def transcribed(outputs, texts=()):
     out = []
     if not documents:
         return out
-
-
     for title, headers, rows in _tables(outputs):
         verdict, _ = _verdict_column(headers, rows)
         if verdict is None:
@@ -418,6 +416,10 @@ _OLD_COLUMN = re.compile(
 )
 _NEW_COLUMN = re.compile(r"\b(?:uj|new|neu|ny|aktualis|current|aktuell)\w*")
 _PRICE_COLUMN = re.compile(r"\b(?:ar|dij|price|fee|preis|gebuehr)\w*")
+_CORRECTION_VERDICT = re.compile(
+    r"\b(?:javitando|elavult|elter|needs? correction|must fix|correction required|"
+    r"differs?|abweich\w*|zu korrigieren|afvig\w*|rettelse)\b"
+)
 
 
 def truncated_old_values(outputs, texts=()):
@@ -491,7 +493,9 @@ def _reference_price_rows(references):
         for row in table.get("rows") or ():
             if price >= len(row):
                 continue
-            keys = [fold(cell) for cell in row if isinstance(cell, str) and fold(cell)]
+            keys = [fold(row[index]) for index in range(len(row))
+                    if index != price and index < len(row)
+                    and isinstance(row[index], str) and fold(row[index])]
             if keys:
                 found.append((table.get("document"), keys, row[price]))
     return found
@@ -502,7 +506,7 @@ def reference_price_values(outputs, references, texts=()):
     reference_rows = _reference_price_rows(references)
     documents = {}
     for path, text in texts or ():
-        documents[fold(path)] = (path, fold(text))
+        documents[fold(path)] = (path, str(text or ""))
         documents[fold(os.path.basename(path))] = documents[fold(path)]
     wrong = []
     for title, headers, rows in _tables(outputs):
@@ -523,12 +527,16 @@ def reference_price_values(outputs, references, texts=()):
             if source is None:
                 continue
             path, document = source
-            expected = None
-            reference = None
+            row_keys = {fold(cell) for cell in row
+                        if isinstance(cell, str) and fold(cell)}
+            document_keys = {fold(line) for line in document.splitlines() if fold(line)}
+            candidates = []
             for origin, keys, value in reference_rows:
-                if any(key in document for key in keys):
-                    expected, reference = normalized(value), origin
-                    break
+                if any(key in row_keys or key in document_keys for key in keys):
+                    candidates.append((origin, normalized(value)))
+            if len(candidates) != 1:
+                continue
+            reference, expected = candidates[0]
             if expected is None or expected[0] != "number":
                 continue
             for index in new_prices:
@@ -565,8 +573,7 @@ def source_old_and_schedule_values(outputs, texts=()):
         schedules_new = [index for index in new
                          if re.search(r"rendeles|opening|hours|sprech|abning", fold(headers[index]))]
         verdicts = [index for index, header in enumerate(headers)
-                    if re.search(r"javitando|needs correction|must fix|ellene.*",
-                                 fold(header))]
+                    if _CORRECTION_VERDICT.search(fold(header))]
         for row in rows:
             source = None
             for cell in row:

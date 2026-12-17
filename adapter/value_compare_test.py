@@ -162,6 +162,33 @@ class TranscribedTest(unittest.TestCase):
                      "/d/kardiologia.docx")])
             ])
 
+    def test_reference_price_needs_one_exact_subject_match(self):
+        texts = [("/d/kardiologia.docx",
+                  "Betegtájékoztató\nKardiológiai vizsgálat EKG-val\n"
+                  "A szolgáltatás díja 23 500 Ft.")]
+        references = [{"document": "/d/arlista.pdf",
+                       "headers": ["Kategória", "Szolgáltatás", "Díj"],
+                       "rows": [
+                           ["Díj", "EKG", "20 000 Ft"],
+                           ["Díj", "Kardiológiai vizsgálat EKG-val", "26 000 Ft"],
+                       ]}]
+        table = {"name": "Javítandók",
+                 "columns": ["Dokumentum", "Szolgáltatás", "Régi ár", "Új ár"],
+                 "rows": [["/d/kardiologia.docx", "Kardiológiai vizsgálat EKG-val",
+                           23500, 23500]]}
+        self.assertEqual(value_compare.reference_price_values(
+            [table], references, texts), [
+                ("Javítandók", "Új ár", [
+                    ("/d/kardiologia.docx / Kardiológiai vizsgálat EKG-val",
+                     23500, 26000.0, "/d/arlista.pdf",
+                     "/d/kardiologia.docx")])
+            ])
+        ambiguous = [{"document": "/d/arlista.pdf",
+                      "headers": ["Kategória", "Díj"],
+                      "rows": [["Díj", "20 000 Ft"], ["Díj", "26 000 Ft"]]}]
+        self.assertEqual(value_compare.reference_price_values(
+            [table], ambiguous, texts), [])
+
     def test_opening_hours_from_the_reference_are_not_old_and_equal_ranges_pass(self):
         texts = [("/d/labor.docx", "Betegtájékoztató\nAlap laborcsomag\nA díj 12 900 Ft."),
                  ("/d/fizio.docx", "Betegtájékoztató\nFizioterápia\n"
