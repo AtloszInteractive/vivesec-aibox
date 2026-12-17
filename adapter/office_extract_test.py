@@ -102,6 +102,17 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(rejected, [])
         self.assertEqual(kept[0]["reference"], "3")
 
+    def test_a_leaflet_generic_subject_uses_the_document_title(self):
+        text = ("Klinika\n\nBetegtájékoztató\nKardiológiai vizsgálat EKG-val\n"
+                "Díj\nA vizsgálat díja: 23 500 Ft.")
+        row = {"kind": "parameter", "subject": "Díj", "name": "fee", "value": 23500,
+               "value_text": "", "unit": "HUF", "valid_from": "",
+               "quote": "A vizsgálat díja: 23 500 Ft.",
+               "document": "betegtajekoztato_kardiologia.docx"}
+        kept, rejected = verify([row], [(row["document"], text)])
+        self.assertEqual(rejected, [])
+        self.assertEqual(kept[0]["subject"], "Kardiológiai vizsgálat EKG-val")
+
 
 class NumbersTest(unittest.TestCase):
     def test_written_numbers_and_their_readings(self):

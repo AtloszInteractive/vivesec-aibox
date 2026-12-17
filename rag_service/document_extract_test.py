@@ -279,6 +279,32 @@ class DelimitedAndTextTest(unittest.TestCase):
             doc = de.extract_document(b"%PDF-1.7", "scan.pdf")
         self.assertEqual(_codes(doc), ["no_text_layer", "text_only"])
 
+    def test_pdf_aligned_columns_become_a_table(self):
+        page = [
+            (62, 614, 139, 626, "Szolgáltatás"),
+            (306, 614, 359, 626, "Díj"),
+            (62, 601, 226, 613, "Kardiológiai vizsgálat"),
+            (306, 601, 359, 613, "26 000 Ft"),
+            (62, 588, 182, 600, "Hasi ultrahang"),
+            (306, 588, 359, 600, "18 500 Ft"),
+        ]
+        blocks = de._pdf_table_blocks([(1, page)])
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0][1], [
+            ([62, 306], ["Szolgáltatás", "Díj"]),
+            ([62, 306], ["Kardiológiai vizsgálat", "26 000 Ft"]),
+            ([62, 306], ["Hasi ultrahang", "18 500 Ft"]),
+        ])
+
+    def test_pdf_unaligned_prose_is_not_a_table(self):
+        page = [
+            (62, 700, 200, 712, "Kedves Betegünk!"),
+            (400, 700, 500, 712, "Pécs"),
+            (62, 680, 210, 692, "Üdvözlettel"),
+            (350, 680, 500, 692, "Orvosi igazgató"),
+        ]
+        self.assertEqual(de._pdf_table_blocks([(1, page)]), [])
+
     def test_unsupported_type(self):
         with self.assertRaises(de.UnsupportedFormat):
             de.extract_document(b"\x89PNG", "photo.png")

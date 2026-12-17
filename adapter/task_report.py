@@ -1033,6 +1033,15 @@ TEXT = {
         "rækkens linje (anden værdi: {items})",
         "{table}: die Spalte \u201e{column}\u201c enthält, was die Dokumente in der Zeile "
         "jeder Reihe schreiben (anderer Wert: {items})"),
+    "control_reference_price": (
+        "{table}: the new-price column \u201c{column}\u201d holds the dated price-list value "
+        "(other value: {items})",
+        "{table}: az \u201e{column}\u201d oszlopban a dátumozott árlista új ára szerepel "
+        "(eltérő érték: {items})",
+        "{table}: kolonnen \u00bb{column}\u00ab indeholder den nye pris fra den daterede prisliste "
+        "(anden værdi: {items})",
+        "{table}: die Spalte \u201e{column}\u201c enthält den neuen Preis der datierten "
+        "Preisliste (anderer Wert: {items})"),
     "control_compare_all_differ": (
         "{table}: a difference marked in every row of the column \u201c{column}\u201d "
         "({n} rows) is backed by comparable values",

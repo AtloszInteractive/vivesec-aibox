@@ -175,6 +175,7 @@ import offer_lookup
 import period_checks
 import point_matrix
 import reasoning_regen
+import reference_compare
 import repeated_rows
 import renewed_items
 import requirement_register
@@ -719,6 +720,12 @@ ANALYST = (
     "legal form written out or abbreviated: Kft. / Korlátolt Felelősségű Társaság, Ltd / "
     "Limited; accents, hyphens): match, group and look up such names with company_key(...) "
     "on both sides, never by the text as written, and show the name as a table writes it.\n"
+    "- Keep source roles separate in a comparison. A leaflet, contract, notice or other item "
+    "document supplies the existing/old value; a dated price list, schedule or register supplies "
+    "the new/reference value. Never put a reference-table value in an existing/old column, never "
+    "compare a reference table with itself, and never call a value outdated merely because the "
+    "item document does not repeat that kind of data. Match the titled item/service, not a "
+    "generic section heading such as 'Díj', 'Ár' or 'Rendelési idő'.\n"
     "- SQLite divides integers as integers (7/2 = 3): multiply by 1.0 first. Convert units "
     "before comparing (seconds and minutes, thousands and units).\n"
     "- Dates are ISO text (YYYY-MM-DD). Extra functions: {functions} A week is an ISO week: "
@@ -3882,6 +3889,8 @@ class Task:
                 elif step["status"] in ("running", STEP_PENDING):
                     step["status"] = STEP_SKIPPED
                     step["error"] = str(e)
+        if reference_compare.wants(self.request):
+            self._restore_reference_comparison(steps)
         if self._ask_missing(steps):
             return self.result(steps)
         if self.missing and not self.stop and not self._waiting():
@@ -3893,6 +3902,63 @@ class Task:
         self._trim_clear_rows(steps)
         self._content_checks(steps)
         return self.result(steps)
+
+    def _restore_reference_comparison(self, steps):
+        """Replace an unstable model join with deterministic leaflet/reference pairs."""
+        records = reference_compare.build(self.sources, self._reference_sources())
+        if not records:
+            return
+        language = spelling.lang_code(self.lang) or "en"
+        labels = {
+            "hu": ("Javítandó betegtájékoztatók listája",
+                   ["Dokumentum", "Szolgáltatás", "Régi ár (Ft)", "Új ár (Ft)",
+                    "Régi rendelési idő", "Új rendelési idő", "Hibás adat"]),
+            "da": ("Liste over patientvejledninger, der skal rettes",
+                   ["Dokument", "Ydelse", "Gammel pris (HUF)", "Ny pris (HUF)",
+                    "Gamle åbningstider", "Nye åbningstider", "Fejl"]),
+            "de": ("Liste der zu korrigierenden Patienteninformationen",
+                   ["Dokument", "Leistung", "Alter Preis (HUF)", "Neuer Preis (HUF)",
+                    "Alte Sprechzeiten", "Neue Sprechzeiten", "Fehler"]),
+            "en": ("Patient leaflets to correct",
+                   ["Document", "Service", "Old price (HUF)", "New price (HUF)",
+                    "Old opening hours", "New opening hours", "Incorrect data"]),
+        }
+        title, columns = labels.get(language, labels["en"])
+        issue = {
+            "hu": {"price": "ár", "hours": "rendelési idő",
+                   "price_and_hours": "ár és rendelési idő"},
+            "da": {"price": "pris", "hours": "åbningstid",
+                   "price_and_hours": "pris og åbningstid"},
+            "de": {"price": "Preis", "hours": "Sprechzeiten",
+                   "price_and_hours": "Preis und Sprechzeiten"},
+            "en": {"price": "price", "hours": "opening hours",
+                   "price_and_hours": "price and opening hours"},
+        }[language if language in ("hu", "da", "de") else "en"]
+        rows = [[document, service, old_price, new_price, old_hours, new_hours, issue[kind]]
+                for document, service, old_price, new_price, old_hours, new_hours, kind
+                in records]
+        entry = self.store.load("reference_comparison", columns, rows,
+                                source={"file": "reference comparison", "sheet": "computed"})
+        for step in steps:
+            if step.get("status") != STEP_DONE:
+                step["status"] = STEP_DONE
+                step["error"] = None
+                step["rows"] = 0
+            step["output"] = False
+        steps.append({
+            "name": "reference_comparison", "title": title, "task": "Compare dated references",
+            "uses": [], "output": True, "status": STEP_DONE, "sql": None,
+            "table": entry["name"], "rows": len(rows), "attempts": 0, "respelt": [],
+            "error": None, "percent": [], "guarded": [], "piped": [], "restored": [],
+            "regenerated": False, "repeated": None, "overlooked": False, "points": None,
+        })
+        self.controls = [{
+            "name": "reference_comparison", "rule": "Every dated reference difference has a row",
+            "uses": ["reference_comparison"], "sql": None, "status": CHECK_PASSED,
+            "rows": 0, "sample": None, "error": None, "unchecked": None,
+            "engine": True, "wording": None,
+        }]
+        self.stop = None
 
     def _trim_clear_rows(self, steps):
         """54/10 (AL13, O4 DE: a list titled "Fehlende Belege" held all 38 items, the fine ones
@@ -4611,6 +4677,45 @@ class Task:
             findings[-1]["hint"] = "Take each of these values as the document writes it on " \
                 "the line of its row (its own document, the line naming the row), never " \
                 "from the other side of the comparison, and judge the row again."
+        for title, column, wrong in value_compare.truncated_old_values(
+                outputs, self.sources):
+            items = "; ".join("%s: %s, %s: %s" % (label, _shown(cell), _file_name(path),
+                                                  written)
+                              for label, cell, written, path in wrong)
+            add("item_truncated_" + title, "control_compare_source",
+                "%s: the old-value column %s cuts text in the middle of a value in the "
+                "item's own document: %s" % (title, column, items), len(wrong),
+                table=title, column=column, items=items)
+            findings[-1]["hint"] = (
+                "Take the complete old value from the row's own document, including every "
+                "minute, day and closing condition. The new/reference value must come from "
+                "the dated reference source; do not use it as the old value.")
+        for title, column, wrong in value_compare.reference_price_values(
+                outputs, self._reference_sources(), self.sources):
+            items = "; ".join("%s: %s, %s: %s" % (
+                label, _shown(actual), _file_name(reference), _shown(expected))
+                              for label, actual, expected, reference, _ in wrong)
+            add("item_reference_price_" + title, "control_reference_price",
+                "%s: the new-price column %s does not hold the dated price-list value: %s"
+                % (title, column, items), len(wrong), table=title, column=column, items=items)
+            findings[-1]["hint"] = "Join the item by its complete service name. Read the new " \
+                "price only from the dated price-list table, never copy the leaflet's old price."
+        role_wrong, schedule_wrong = value_compare.source_old_and_schedule_values(
+            outputs, self.sources)
+        for title, column, label, value, path in role_wrong:
+            add("item_old_source_" + title + "_" + column, "control_compare_source",
+                "%s: the old-value column %s holds a value not written in the row's own "
+                "document (%s: %s)" % (title, column, _file_name(path), _shown(value)),
+                1, table=title, column=column, items=label)
+            findings[-1]["hint"] = "Leave an old value empty when that item document does not " \
+                "state it, and never supply it from the reference schedule or price list."
+        for title, column, label, verdict in schedule_wrong:
+            add("item_schedule_" + title, "control_compare_verdict",
+                "%s: the verdict %s marks equal opening hours as different (%s: %s)"
+                % (title, column, label, _shown(verdict)), 1,
+                table=title, column=column, items=label)
+            findings[-1]["hint"] = "Compare the complete open time ranges. Closed days omitted " \
+                "by a leaflet do not create a difference when all stated opening ranges agree."
         for title, column, rows in value_compare.all_differ(outputs):
             add("item_differ_" + title, "control_compare_all_differ",
                 "%s: every one of its %d rows is marked as different in the column %s, and "
