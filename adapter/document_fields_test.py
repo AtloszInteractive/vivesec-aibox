@@ -1,5 +1,6 @@
 import unittest
 
+import company_names
 import document_fields
 
 # A data processing agreement as the PDF extraction gives it: a blank line after every
@@ -74,6 +75,10 @@ class FieldsTest(unittest.TestCase):
         self.assertEqual(
             found[("", "The Processor processes the following personal data")],
             "name, date of birth, health data (the result of the fitness examination)")
+        purpose = next(row for row in document_fields.fields(DOCX)
+                       if row[1] == "The purpose of the processing")
+        self.assertEqual(purpose[3], "Subject")
+        self.assertEqual(purpose[2], "occupational fitness examinations")
 
     def test_times_links_and_documents_with_one_field_give_none(self):
         self.assertEqual(document_fields.fields("Ülés 10:30-kor, lásd https://example.com."),
@@ -96,12 +101,48 @@ class FieldsTest(unittest.TestCase):
         taxes = {(row[0], row[1]) for row in rows if row[2] == "adószám"}
         self.assertIn(("b.pdf", "Mintavállalat Kft."), taxes)
         headers, records = document_fields.records(rows)
-        self.assertEqual(headers[:2] + headers[4:6],
-                         ["document_name", "party", "adószám", "Az adatkezelés célja"])
+        self.assertIn("adószám", headers)
+        self.assertIn("Az adatkezelés célja", headers)
         record = next(row for row in records if row[:2] == ["b.pdf", "Sebespostás Kft."])
-        self.assertEqual(record[4:6], ["12345678-2-13", "könyvelés és adóbevallás"])
+        self.assertEqual([record[headers.index("adószám")],
+                          record[headers.index("Az adatkezelés célja")]],
+                         ["12345678-2-13", "könyvelés és adóbevallás"])
         controller = next(row for row in records if row[:2] == ["b.pdf", "Mintavállalat Kft."])
-        self.assertEqual(controller[4:6], ["11111111-2-41", None])
+        self.assertEqual([controller[headers.index("adószám")],
+                          controller[headers.index("Az adatkezelés célja")]],
+                         ["11111111-2-41", None])
+        self.assertEqual(record[2:7], [
+            "sebespostas", "AFSZ-2026/04", "12345678213",
+            "könyvelés és adóbevallás",
+            "név, számlázási cím, adószám"])
+        self.assertEqual(record[headers.index("is_own_party")], 1)
+        self.assertEqual(controller[headers.index("is_own_party")], 0)
+
+    def test_a_pdf_header_field_keeps_its_party_and_not_the_next_heading(self):
+        text = ("Mintavállalat Kft.\n7400 Kaposvár, Füredi út 120. | Adószám: "
+                "11111111-2-41\n\nAdatfeldolgozói szerződés\nAzonosító: DPA-1")
+        found = document_fields.fields(text, pdf=True)
+        tax = next(row for row in found if document_fields._fold(row[1]) == "adoszam")
+        self.assertEqual(tax[1:3], ("Adószám", "11111111-2-41"))
+        self.assertEqual(company_names.key(tax[0]), "mintavallalat")
+
+    def test_tax_identifier_is_not_a_document_identifier(self):
+        rows = [
+            ["a.docx", "Mintavállalat Kft.", "Adóazonosító jel", "12345678-2-41", "", ""],
+            ["a.docx", "Mintavállalat Kft.", "Azonosító", "DPA-1", "", ""],
+        ]
+        headers, records = document_fields.records(rows)
+        record = records[0]
+        self.assertEqual(record[headers.index("identifier")], "DPA-1")
+        self.assertEqual(record[headers.index("tax_key")], "12345678241")
+        self.assertEqual(record[headers.index("is_own_party")], 1)
+
+    def test_records_prompt_describes_own_party_as_a_heuristic(self):
+        prompt = "\n".join(document_fields.prompt_lines("document_fields",
+                                                       "document_records"))
+        self.assertIn("a heuristic", prompt)
+        self.assertIn("not a verified processor role", prompt)
+        self.assertNotIn("the document's processor, not the controller", prompt)
 
 
 if __name__ == "__main__":

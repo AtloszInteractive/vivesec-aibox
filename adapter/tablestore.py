@@ -32,6 +32,7 @@ import time
 import unicodedata
 
 import company_names
+import document_fields
 import summary_rows
 
 
@@ -666,6 +667,11 @@ def same_value(a, b):
     return 1 if norm_value(a) == norm_value(b) else 0
 
 
+def identifier_key(value):
+    """An identifier without accents, case, spaces or punctuation."""
+    return document_fields.identifier_key(value)
+
+
 # 54/4 (AL5): a list of items written two ways ("név; e-mail cím" and "név, e-mail cím")
 # compared as text was "different" for every processor; the items are compared instead.
 _LIST_WORDS = re.compile(r"\s+(?:és|valamint|illetve|and|und|sowie|og)\s+", re.IGNORECASE)
@@ -880,6 +886,7 @@ FUNCTIONS = {
     "iso_strftime": [(-1, iso_strftime)],
     "fold": [(1, fold)],
     "company_key": [(1, company_names.key)],
+    "identifier_key": [(1, identifier_key)],
     "in_period": [(2, in_period)],
     "norm_value": [(1, norm_value)],
     "same_value": [(2, same_value)],
@@ -895,6 +902,8 @@ FUNCTION_HELP = (
     "company_key(name) is a company's name without its legal form, accents, case, spaces and "
     "punctuation ('Példa Kft.' and 'Pelda Korlátolt Felelősségű Társaság' give 'pelda'), for "
     "matching and grouping companies whose tables spell them differently; "
+    "identifier_key(value) removes case, accents, spaces and punctuation from an identifier, "
+    "so a registration number or tax number with spaces or hyphens matches the same code; "
     "in_period(value, period) is 1 when a date or label falls in a period such as '2026-09'; "
     "same_value(a, b) is 1 when two values are the same once written in one form (time "
     "ranges '8–12' = '8:00-12:00' = '08.00–12.00 óra', '-' = 'closed', dates, numbers), "
