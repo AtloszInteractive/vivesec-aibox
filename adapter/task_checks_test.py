@@ -340,6 +340,16 @@ class PeriodTest(unittest.TestCase):
 
 
 class OutputTest(Case):
+    def test_suspicious_quantity_and_unit_price_roles_are_reported(self):
+        tables = [{"name": "Pótmunkák", "keys": ["mennyiseg", "egysegar_netto_ft"],
+                   "columns": ["Mennyiség", "Egységár nettó Ft"],
+                   "rows": [[7200, 7200], [0, 248000], [1, 1], [2, 500]]}]
+        self.assertEqual(task_checks.quantity_price_gaps(tables),
+                         [("Pótmunkák", "Mennyiség", "Egységár nettó Ft", 2)])
+        other = [{"name": "Articles", "keys": ["qty", "unit_price"],
+                  "columns": ["Quantity", "Unit price"], "rows": [[1, 1], [2, 3]]}]
+        self.assertEqual(task_checks.quantity_price_gaps(other), [])
+
     def test_rank_column_gaps(self):
         """AK17: the total row is no rank holder; ranks follow the value, a tie shares one."""
         def table(rows, name="COM rangsor"):
