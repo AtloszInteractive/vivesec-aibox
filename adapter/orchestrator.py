@@ -2545,7 +2545,6 @@ class Run:
         # read_all is the document side of a plan; the caller runs it.
         calls = self.fresh(self.prefer_investigation(
             [c for c in calls if c["tool"] in GRAPH_TOOLS]))
-        has_record_table = any(c["tool"] == "records" for c in calls)
         # One broad call (a crowded cell) must not crowd out the others' facts.
         self._call_budget = max(6, self.max_facts // max(1, len(calls)))
         for call in calls:
@@ -2564,6 +2563,8 @@ class Run:
             cross = call["tool"] in ("find_pattern", "sequence")
             if self._quiet:
                 continue
+            complete_record_table = any(record_table.complete(info)
+                                        for info in self.record_tables)
             if not facts and len(self.notes) == noted and not self._kind_as_name:
                 text = _t("nothing", self.code) % call["tool"]
                 reason = self._empty_reason() if cross and not self._unmerged_noted else None
@@ -2573,7 +2574,7 @@ class Run:
                     self._unmerged_noted = True
                     self._reason = reason
                 self.notes.append(text)
-            elif not has_record_table and not self.name_join and ((cross and not facts) or (
+            elif not complete_record_table and not self.name_join and ((cross and not facts) or (
                     call["tool"] == "count"
                     and call["args"].get("group_by", "entity") in ("entity", "other"))):
                 self._note_unmerged()

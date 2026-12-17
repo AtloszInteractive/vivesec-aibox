@@ -193,6 +193,31 @@ class ComputeTest(unittest.TestCase):
         self.assertIn("- Alfa Kft. | 2", text)
         self.assertEqual(2, out["info"]["rows"])  # Alfa (2 lines) and Béta (2 machines)
 
+    def test_fallback_keeps_every_computed_result_row(self):
+        rows = [
+            ["J-%d" % number, "2026-10-%02d" % number, "L1 / M%d" % number,
+             "F%d" % number, "K%d" % number, "Supplier %d" % number,
+             "Lot %d" % number, str(number * 10)]
+            for number in range(1, 6)
+        ]
+        sql = (
+            "SELECT beszallito, lot, COUNT(*) AS tickets, SUM(allasido_perc) AS downtime, "
+            "group_concat(_row) AS record_rows FROM hibajegyek "
+            "GROUP BY beszallito, lot ORDER BY beszallito"
+        )
+        out = record_table.compute(
+            "List every supplier and lot", "", [source(rows)], everything,
+            Script(reply(sql)))
+        head = out["contexts"][0]
+        self.assertEqual(3, sum(line.startswith("- ") for line in head["display"].splitlines()))
+        for number in range(1, 6):
+            self.assertIn("Supplier %d | Lot %d | 1 | %d" % (
+                number, number, number * 10), head["fallback"])
+
+        import service
+        self.assertEqual(head["fallback"], service._record_table_answer_fallback(
+            out["contexts"]))
+
     def test_empty_lot_is_not_a_group_for_hu_and_en_headers(self):
         for language, columns in (
                 ("HU", ("beszallito", "alkatresz_tetel", "gyartosor",
@@ -507,6 +532,25 @@ class RunTest(unittest.TestCase):
         self.assertFalse(any(path == "/review/list" for path, _ in client.posts))
         self.assertFalse(any("azonos nevű bejegyzéspár" in c["text"]
                              for c in run.output()))
+
+    def test_failed_register_keeps_the_relevant_unmerged_graph_caveat(self):
+        client = FakeGraph(pending=670)
+        run = orchestrator.Run(
+            client, {"corpus_ids": ["c1"], "access": None}, everything,
+            "Hungarian", message="Melyik beszállító?", record_sources=[
+                dict(source(), rows=None)],
+            table_model=Script(reply("SELECT missing FROM hibajegyek"),
+                               reply("SELECT missing FROM hibajegyek"),
+                               reply("SELECT missing FROM hibajegyek")))
+        run.run([
+            {"tool": "records", "args": {"source": "Hibajegyek"}},
+            {"tool": "count", "args": {"relation": "SUPPLIES",
+                                       "group_by": "entity"}},
+        ])
+        self.assertFalse(run.info()["record_tables"][0].get("complete"))
+        self.assertTrue(any(path == "/review/list" for path, _ in client.posts))
+        self.assertTrue(any("670 azonos nevű bejegyzéspár" in c["text"]
+                            for c in run.output()))
 
     def test_the_run_computes_and_cites_outside_the_facts_cap(self):
         client = FakeGraph()

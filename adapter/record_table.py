@@ -550,6 +550,16 @@ def multiplied(loaded, sql, result):
     return found
 
 
+def complete(info):
+    """Whether a record-table computation is a complete result, not only a partial one."""
+    return bool(info.get("sql")) and not any((
+        info.get("error"),
+        info.get("out_of_time"),
+        info.get("truncated"),
+        info.get("multiplied_left"),
+    ))
+
+
 def _multiplied_hint(found, records):
     parts = []
     for item in found:
@@ -762,7 +772,7 @@ def _contexts(loaded, result, computes, from_text, truncated, info, left_out=())
     rows_at = names.index(ROWS_COLUMN) if ROWS_COLUMN in names else (
         names.index("row") if "row" in names else None)
     one_table = loaded.tables[0][0] if len(loaded.tables) == 1 else None
-    cited, lines, labels = [], [], []
+    cited, lines, full_lines, labels = [], [], [], []
     dropped, dropped_keys = 0, set()
     for row in result["rows"]:
         empty_keys = [at for at in key_indexes if group_checks.empty(row[at])]
@@ -781,12 +791,13 @@ def _contexts(loaded, result, computes, from_text, truncated, info, left_out=())
                 key = _key(r, s)
                 if key not in ids:
                     ids.append(key)
+        shown = " | ".join(_shown(row[i]) for i in keep)
+        if ids:
+            more = len(ids) - MAX_IDS_PER_ROW
+            shown += " | records: %s%s" % (", ".join(ids[:MAX_IDS_PER_ROW]),
+                                           " (+%d)" % more if more > 0 else "")
+        full_lines.append("- " + shown)
         if len(lines) < MAX_RESULT_LISTED:
-            shown = " | ".join(_shown(row[i]) for i in keep)
-            if ids:
-                more = len(ids) - MAX_IDS_PER_ROW
-                shown += " | records: %s%s" % (", ".join(ids[:MAX_IDS_PER_ROW]),
-                                               " (+%d)" % more if more > 0 else "")
             lines.append("- " + shown)
         if keep and row[keep[0]] is not None and len(labels) < 20:
             labels.append(_shown(row[keep[0]]))
@@ -834,8 +845,12 @@ def _contexts(loaded, result, computes, from_text, truncated, info, left_out=())
     path = first_row["path"].rsplit("/", 1)[0] if first_row else "%s/~records/%s" % (
         folder, first_source.get("id"))
     display = [" | ".join(names[i] for i in keep)] + lines[:3] if lines else body[:1]
+    fallback = [" | ".join(names[i] for i in keep)] + notes + full_lines
+    if not full_lines:
+        fallback += body[:1]
     contexts = [{"text": "\n".join([head] + notes + body),
                  "display": "\n".join(display),
+                 "fallback": "\n".join(fallback),
                  "source_path": path, "title": first_source.get("title") or "records",
                  "corpus_id": (first_row or {}).get("corpus_id"), "page_number": None,
                  "chunk_id": None, "score": 1.0, "origin": ORIGIN,
@@ -848,5 +863,7 @@ def _contexts(loaded, result, computes, from_text, truncated, info, left_out=())
                          "title": "%s %s" % (source.get("title") or "", _key(row, source)),
                          "corpus_id": row.get("corpus_id"), "page_number": 1, "chunk_id": None,
                          "score": 1.0, "origin": "graph"})
-    info.update(rows=shown_rows, cited=len(cited), from_text=from_text)
+    info.update(rows=shown_rows, cited=len(cited), from_text=from_text,
+                truncated=bool(truncated))
+    info["complete"] = complete(info)
     return {"contexts": contexts, "notes": [], "info": info, "labels": labels}
