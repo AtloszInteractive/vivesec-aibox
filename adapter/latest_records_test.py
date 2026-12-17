@@ -177,6 +177,48 @@ class SupersededTest(StoreCase):
         span = (D(2026, 12, 17), D(2027, 2, 28), "cutoff")
         self.assertEqual(latest_records.missing_due(store, found, outputs, span),
                          [("Esedékes", [("ME-03", D(2027, 2, 14))])])
+        self.assertEqual(latest_records.missing_due(
+            store, found,
+            [{"name": "Összegzés", "columns": ["Eszkoz"],
+              "rows": [["ME-01"]]}], span),
+            [("Összegzés", [("ME-01", D(2027, 2, 10)),
+                            ("ME-03", D(2027, 2, 14))])])
+        self.assertEqual(latest_records.missing_due(
+            store, found,
+            [{"name": "Esedékes", "columns": ["Eszkoz", "Kovetkezo esedekes"],
+              "rows": []}], span),
+            [("Esedékes", [("ME-01", D(2027, 2, 10)),
+                           ("ME-03", D(2027, 2, 14))])])
+        self.assertTrue(latest_records.due_requested("Which devices are due by February?"))
+        self.assertTrue(latest_records.due_requested(
+            "Melyik mérőeszköz kalibrálása jár le februárig?"))
+        self.assertFalse(latest_records.due_requested("List the device names."))
+        stale = [{"name": "Attekintes",
+                  "columns": ["Eszkoz", "Kovetkezo esedekes",
+                              "Lejar az idoszakban?"],
+                  "rows": [["ME-04", "2027-01-20", "Igen"]]}]
+        self.assertEqual(latest_records.stale_due(
+            store, found, stale, span), [("Attekintes", ["ME-04"])])
+
+    def test_due_dates_are_mended_from_the_source(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("eskozlista", ["Eszkoz", "Kovetkezo esedekes"],
+                   [["ME-01", "2027. 02. 10."], ["ME-03", "2027. 02. 14."]],
+                   source={"file": "eskozlista.xlsx"})
+        result = store.query(
+            "SELECT 'ME-01' AS eszkoz, '2027-02-10' AS kovetkezo_esedekes, "
+            "'Igen' AS idoszakon_belul WHERE 0", "due")
+        task = office_agent.Task(
+            "Melyik eszköz esedékes 2027. február 28-ig?", store, "WORK PACK",
+            today=D(2026, 12, 17), lang="Hungarian")
+        steps = [{"name": "due", "output": True, "title": "Esedékes",
+                  "status": office_agent.STEP_DONE, "table": result["name"]}]
+        self.assertEqual(task._mend_due(steps),
+                         [("ME-01", D(2027, 2, 10)), ("ME-03", D(2027, 2, 14))])
+        self.assertEqual(store.table(result["name"])["rows"], [
+            ["ME-01", "2027-02-10", "Igen"],
+            ["ME-03", "2027-02-14", "Igen"]])
 
     def test_numbered_agreements_are_no_records_of_one_item(self):
         # 54/4 (AL5): "DPA-2026/03" and "DPA-2026/07" are two agreements, not two records

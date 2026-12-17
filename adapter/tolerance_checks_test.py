@@ -117,10 +117,27 @@ bar)
         found = tolerance_checks.points(self.store, TEXTS)
         named = [{"name": "Lista", "rows": [["MM 310", "tűrésen kívül"]]}]
         self.assertEqual(tolerance_checks.missing(found, named), [])
+        self.assertEqual(tolerance_checks.incomplete(found, named), [found[0]])
+        passed = [{"name": "Lista",
+                   "rows": [["MM-310", "+23 V", "±2 V", "MEGFELELT"]]}]
+        self.assertEqual(tolerance_checks.false_pass(found, passed), [found[0]])
         self.assertEqual(len(tolerance_checks.missing(found, [{"name": "L", "rows": []}])), 1)
         self.assertTrue(tolerance_checks.asked("Melyik eszköznél van tűrésen kívüli pont?"))
         self.assertTrue(tolerance_checks.asked("Which device is out of tolerance?"))
         self.assertFalse(tolerance_checks.asked("List the features of the devices."))
+
+    def test_a_passing_verdict_is_mended_from_the_point_values(self):
+        result = self.store.query(
+            "SELECT 'MM-310' AS eszkoz, '+23 V' AS elteres, '±2 V' AS tures, "
+            "'MEGFELELT' AS eredmeny", "oot")
+        task = office_agent.Task(
+            "Melyik eszköz van tűrésen kívül?", self.store, "WORK PACK", TEXTS,
+            lang="Hungarian")
+        steps = [{"name": "oot", "output": True, "title": "Tűrésen kívül",
+                  "status": office_agent.STEP_DONE, "table": result["name"]}]
+        self.assertEqual(task._mend_tolerance_status(steps)[0]["item"], "MM-310")
+        self.assertEqual(self.store.table(result["name"])["rows"][0][-1],
+                         "NEM FELELT MEG")
 
 
 class AgentTest(StoreCase):

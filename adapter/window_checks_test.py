@@ -71,6 +71,8 @@ class RowsTest(unittest.TestCase):
         headers = ["Név", "Kiállítva", "Érvényes", "Megjegyzés"]
         rows = [["A", "2020-01-01", "2027-01-01", ""], ["B", "2021-01-01", "2027-02-01", ""]]
         self.assertEqual(w.date_column(headers, rows), 2)
+        self.assertEqual(w.date_column(
+            ["Eszköz", "Következő kalibrálás dátuma"], [rows[0][:2]]), 1)
         # two date columns, none named for an expiry: nothing is claimed
         self.assertIsNone(w.date_column(["Név", "Kezdet", "Vég"], [r[:3] for r in rows]))
 

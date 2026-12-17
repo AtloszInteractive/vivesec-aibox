@@ -47,6 +47,9 @@ _ANY = re.compile(r"(?<![\w.,])([+\-\u2212\u2013]?)\s?(\d+(?:[.,]\d+)?)\s?" + _U
                   r"(?![^\W\d_])")
 _ASKED = re.compile(r"\btures|toleran|megengedett elteres|out of spec|abweichung|afvigelse|"
                     r"tilladt|zulassig")
+_PASS = re.compile(r"\b(?:megfelelt|megfelel|passed?|ok|valid|bestanden|godkendt)\b")
+_FAIL = re.compile(r"\b(?:nem felelt|nem megfelel|failed?|fail|not passed|nicht bestanden|"
+                   r"ikke godkendt)\b")
 
 # 55/1 (O6): a certificate's measuring table comes out of a PDF as text, its columns one
 # under the other: the header line holds the column's label and unit ("Eltérés (V)",
@@ -301,6 +304,52 @@ def missing(found, outputs):
             named |= latest_records._named(
                 " | ".join("" if value is None else str(value) for value in row), keys)
     return [point for point in found if point["item"] not in named]
+
+
+def incomplete(found, outputs):
+    """Points the output names without either its deviation or its tolerance figure."""
+    if not found:
+        return []
+    texts = {}
+    for output in outputs or ():
+        for row in output.get("rows") or ():
+            for item in latest_records._named(
+                    " | ".join(str(value) for value in row), {point["item"] for point in found}):
+                texts.setdefault(item, []).append(" ".join(
+                    str(value) for value in row if value not in (None, "")))
+    missing = []
+    for point in found:
+        rows = texts.get(point["item"]) or []
+        deviation = abs(_number(re.sub(r"[^\d.,]", "", point["deviation"]) or "0"))
+        tolerance = abs(_number(re.sub(r"[^\d.,]", "", point["tolerance"]) or "0"))
+
+        def has(value, text):
+            return any(abs(float(number.replace(",", ".")) - value) < 1e-9
+                       for number in re.findall(r"(?<![\w.,])\d+(?:[.,]\d+)?", text))
+
+        if rows and not any(has(deviation, row) and has(tolerance, row) for row in rows):
+            missing.append(point)
+    return missing
+
+
+def false_pass(found, outputs):
+    """Points whose row carries a passing verdict despite the computed tolerance error."""
+    out = []
+    for point in found or ():
+        for output in outputs or ():
+            for row in output.get("rows") or ():
+                if point["item"] not in latest_records._named(
+                        " | ".join(str(value) for value in row), {point["item"]}):
+                    continue
+                cells = [item_checks.fold(value) for value in row
+                         if value not in (None, "")]
+                if any(_PASS.search(cell) and not _FAIL.search(cell) for cell in cells):
+                    out.append(point)
+                    break
+            else:
+                continue
+            break
+    return out
 
 
 def prompt_lines(found):

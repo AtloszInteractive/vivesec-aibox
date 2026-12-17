@@ -3990,6 +3990,44 @@ class Task:
         self._rebuilt.append({"table": step["title"] or step["name"],
                               "main": built["against"], "codes": built["codes"]})
 
+    def _mend_tolerance_status(self, steps):
+        """Replace a passing verdict on an engine-proved out-of-tolerance item."""
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            outputs.append({"name": step["title"] or step["name"],
+                            "keys": table["columns"],
+                            "columns": labels if len(labels) == len(table["columns"])
+                            else table["columns"], "rows": table["rows"],
+                            "table": step["table"]})
+        bad = tolerance_checks.false_pass(self._tolerances(), outputs)
+        if not bad:
+            return []
+        failed = {"Hungarian": "NEM FELELT MEG", "Danish": "IKKE GODKENDT",
+                  "German": "NICHT BESTANDEN"}.get(self.lang, "FAILED")
+        repaired = []
+        for point in bad:
+            for output in outputs:
+                for row_index, row in enumerate(output["rows"]):
+                    if point["item"] not in latest_records._named(
+                            " | ".join(str(value) for value in row), {point["item"]}):
+                        continue
+                    for column, value in enumerate(row):
+                        folded = item_checks.fold(value)
+                        if not tolerance_checks._PASS.search(folded) or \
+                                tolerance_checks._FAIL.search(folded):
+                            continue
+                        try:
+                            self.store.set_cells(output["table"], output["keys"][column],
+                                                 {row_index: failed})
+                        except TableError:
+                            continue
+                        repaired.append(point)
+        return repaired
+
     def _item_checks(self, steps):
         """X43, X44: the engine's checks of the output rows' items (item_checks.py): a row
         that names an item expired before the reference date or expiring within the period
@@ -4002,6 +4040,24 @@ class Task:
         if self.plan is None or self._waiting():
             return
         findings = self._item_findings(steps)
+        repaired_due = []
+        if any(finding["name"].startswith("item_due_") for finding in findings):
+            repaired_due = self._mend_due(steps)
+            if repaired_due:
+                findings = self._item_findings(steps)
+                items = ", ".join("%s: %s" % (item, day.isoformat())
+                                  for item, day in repaired_due)
+                self.stop = {"code": "incomplete",
+                             "message": "due dates were corrected from the source: %s" % items}
+        repaired_tolerance = []
+        if any(finding["name"].startswith("item_tolerance_pass_")
+               for finding in findings):
+            repaired_tolerance = self._mend_tolerance_status(steps)
+            if repaired_tolerance:
+                findings = self._item_findings(steps)
+                items = ", ".join(point["item"] for point in repaired_tolerance)
+                self.stop = {"code": "incomplete",
+                             "message": "passing tolerance verdicts were corrected: %s" % items}
         if findings and not self.stop:
             findings = self._item_fix(steps, findings)
         # AL8: a renewed item the reviewer left whose later record lies after the window
@@ -4020,6 +4076,32 @@ class Task:
                 "wording": finding["wording"], "sql": None, "table": None,
                 "rows": finding["rows"], "sample": None, "status": CHECK_FAILED, "error": None,
                 "unchecked": None})
+        if repaired_due:
+            items = ", ".join("%s: %s" % (item, day.isoformat())
+                              for item, day in repaired_due)
+            self.controls.append({
+                "name": "item_due_mended", "rule":
+                "due dates were wrong and were replaced from the source: %s" % items,
+                "uses": [], "engine": True,
+                "wording": {"key": "control_due_mended", "table": "Result", "items": items},
+                "sql": None, "table": None, "rows": len(repaired_due), "sample": None,
+                "status": CHECK_FAILED, "error": None, "unchecked": None})
+            if not self.stop:
+                self.stop = {"code": "incomplete",
+                             "message": "due dates were corrected from the source: %s" % items}
+        if repaired_tolerance:
+            items = ", ".join(point["item"] for point in repaired_tolerance)
+            self.controls.append({
+                "name": "item_tolerance_mended", "rule":
+                "passing verdicts were replaced from the measured tolerance: %s" % items,
+                "uses": [], "engine": True,
+                "wording": {"key": "control_tolerance_mended", "table": "Result",
+                            "items": items},
+                "sql": None, "table": None, "rows": len(repaired_tolerance),
+                "sample": None, "status": CHECK_FAILED, "error": None, "unchecked": None})
+            if not self.stop:
+                self.stop = {"code": "incomplete",
+                             "message": "passing tolerance verdicts were corrected: %s" % items}
         for title, items in self._renewed_dropped:
             self.controls.append({
                 "name": clean_name("item_renewed_dropped_" + title),
@@ -4309,6 +4391,125 @@ class Task:
                 continue
             self._date_sorted[step["title"] or step["name"]] = str(headers[index])
 
+    def _mend_due(self, steps):
+        """Set a due-date table's existing rows to the source's dates in the window.
+
+        The model may copy a certificate's later anniversary instead of the register's
+        due date. The rows are repaired from the source, while _item_checks keeps the
+        original finding as a failed control so the corrected run is not reported done."""
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            outputs.append({"name": step["title"] or step["name"],
+                            "keys": table["columns"],
+                            "columns": labels if len(labels) == len(table["columns"])
+                            else table["columns"], "rows": table["rows"],
+                            "table": step["table"]})
+        gaps = latest_records.missing_due(
+            self.store, self._histories(), outputs, self.window, skip=self._own_tables())
+        stale = latest_records.stale_due(
+            self.store, self._histories(), outputs, self.window, skip=self._own_tables())
+        source_rows = latest_records.due_source_rows(
+            self.store, self._histories(), self.window, skip=self._own_tables())
+        keys = frozenset(latest_records._key_values(self.store, self._own_tables()))
+        by_title = {output["name"]: output for output in outputs}
+        yes = {"Hungarian": "Igen", "Danish": "Ja", "German": "Ja"}.get(
+            self.lang, "Yes")
+        no = {"Hungarian": "Nem", "Danish": "Nej", "German": "Nein"}.get(
+            self.lang, "No")
+        repaired = []
+        for title, missing in gaps:
+            output = by_title.get(title)
+            if output is None:
+                continue
+            rows = output["rows"]
+            dates = [index for index, header in enumerate(output["columns"])
+                     if window_checks._DUE_HEADER.search(
+                         latest_records.fold(header))]
+            markers = [index for index, header in enumerate(output["columns"])
+                       if re.search(r"belul|within|innerhalb|inden", latest_records.fold(header))]
+            dates = [index for index in dates if index not in markers]
+            appended = []
+            for token, day in missing:
+                row_index = next((index for index, row in enumerate(rows)
+                                  if token in latest_records._named(
+                                      " | ".join(str(value) for value in row), keys)), None)
+                if row_index is None:
+                    source = source_rows.get(token)
+                    if source is None:
+                        continue
+                    _, source_headers, source_cells = source
+                    row = [None] * len(output["columns"])
+                    for column, header in enumerate(output["columns"]):
+                        folded = set(re.findall(
+                            r"\w+", latest_records.fold(header)))
+                        index = max(range(len(source_headers)), key=lambda candidate: len(
+                            set(re.findall(
+                                r"\w+", latest_records.fold(source_headers[candidate]))) &
+                            folded), default=None)
+                        words = set(re.findall(
+                            r"\w+", latest_records.fold(source_headers[index]))) & folded \
+                            if index is not None else set()
+                        if index is not None and words:
+                            row[column] = source_cells[index] if index < len(source_cells) else None
+                    for column in dates:
+                        row[column] = day.isoformat()
+                    for column in markers:
+                        row[column] = yes
+                    for column, header in enumerate(output["columns"]):
+                        if re.search(r"azonosit|identifier|\bid\b|\bcode\b",
+                                     latest_records.fold(header)) and row[column] is None:
+                            row[column] = token
+                    appended.append((token, day, row))
+                    continue
+                try:
+                    for column in dates:
+                        self.store.set_cells(output["table"], output["keys"][column],
+                                             {row_index: day.isoformat()})
+                    for column in markers:
+                        self.store.set_cells(output["table"], output["keys"][column],
+                                             {row_index: yes})
+                except TableError:
+                    continue
+                repaired.append((token, day))
+            if appended:
+                try:
+                    self.store.append_rows(output["table"], [row for _, _, row in appended])
+                except TableError:
+                    appended = []
+                repaired.extend((token, day) for token, day, _ in appended)
+            if repaired:
+                rows[:] = self.store.table(output["table"])["rows"]
+        for title, stale_items in stale:
+            output = by_title.get(title)
+            if output is None:
+                continue
+            markers = [index for index, header in enumerate(output["columns"])
+                       if window_checks._DUE_HEADER.search(latest_records.fold(header))]
+            for token in stale_items:
+                for row_index, row in enumerate(output["rows"]):
+                    if token not in latest_records._named(
+                            " | ".join(str(value) for value in row), {token}):
+                        continue
+                    changed = False
+                    for column in markers:
+                        if column < len(row) and latest_records._YES.match(
+                                latest_records.fold(row[column]).strip()):
+                            try:
+                                self.store.set_cells(output["table"], output["keys"][column],
+                                                     {row_index: no})
+                            except TableError:
+                                continue
+                            changed = True
+                    if changed:
+                        day = max(latest_records._event_dates(
+                            self._histories()[token]["current"]))
+                        repaired.append((token, day))
+        return repaired
+
     def _item_findings(self, steps):
         self._date_order(steps)
         omitted, contradicted, misaligned = self._cross_check(steps)
@@ -4520,8 +4721,9 @@ class Task:
                     if self.latest_table else "its document") + \
                 "): drop them from a list of due items, or set their row's status and dates " \
                 "to the latest record's."
-        for title, missing in latest_records.missing_due(
-                self.store, self._histories(), outputs, self.window, skip=self._own_tables()):
+        for title, missing in (latest_records.missing_due(
+                self.store, self._histories(), outputs, self.window, skip=self._own_tables())
+                if latest_records.due_requested(self.request) else []):
             items = ", ".join("%s: %s" % (item, day.isoformat())
                               for item, day in missing)
             add("item_due_" + title, "control_due_missing",
@@ -4530,6 +4732,16 @@ class Task:
             findings[-1]["hint"] = \
                 "Keep every source row whose due date is in the request's window. A newer " \
                 "record may remove a stale due row, but all other due items need one row."
+        for title, stale in (latest_records.stale_due(
+                self.store, self._histories(), outputs, self.window,
+                skip=self._own_tables()) if latest_records.due_requested(self.request) else []):
+            items = ", ".join(stale)
+            add("item_due_stale_" + title, "control_due_stale",
+                "%s: newer records are still marked due: %s" % (title, items),
+                len(stale), table=title, items=items)
+            findings[-1]["hint"] = \
+                "A source row superseded by a newer record is not due from the old date; " \
+                "clear its due marker or remove the stale row from the due list."
         # AL4 (.69, calibration): ME-10's "+23 V" against "±2 V" left out of the result
         lost = tolerance_checks.missing(self._tolerances(), outputs)
         if lost and outputs:
@@ -4546,6 +4758,30 @@ class Task:
                 "Read a document's points as it writes them (a PDF's table comes as text, " \
                 "column by column) and compare abs(norm_value(deviation)) > " \
                 "norm_value(tolerance)."
+        incomplete = tolerance_checks.incomplete(self._tolerances(), outputs)
+        if incomplete and outputs:
+            title = outputs[-1]["name"]
+            items = "; ".join("%s: %s against %s" % (
+                point["item"], point["deviation"], point["tolerance"])
+                for point in incomplete)
+            add("item_tolerance_detail_" + title, "control_tolerance_detail",
+                "%s: out-of-tolerance rows omit the measured or tolerance figure: %s" % (
+                    title, items), len(incomplete), table=title, items=items)
+            findings[-1]["hint"] = \
+                "Keep the signed deviation and the source tolerance in the row of every " \
+                "out-of-tolerance item, not only its id and verdict."
+        false_pass = tolerance_checks.false_pass(self._tolerances(), outputs)
+        if false_pass and outputs:
+            title = outputs[-1]["name"]
+            items = "; ".join("%s: %s against %s" % (
+                point["item"], point["deviation"], point["tolerance"])
+                for point in false_pass)
+            add("item_tolerance_pass_" + title, "control_tolerance_pass",
+                "%s: out-of-tolerance rows carry a passing verdict: %s" % (
+                    title, items), len(false_pass), table=title, items=items)
+            findings[-1]["hint"] = \
+                "A measured deviation outside the tolerance is a failed result even when " \
+                "the certificate cover says passed; set the verdict from the point values."
         # AL8 (AK14, O1: Gulyás Ferenc's licence from his sheet, though a renewal document
         # with a new number is valid until 2036): an item renewed under a new id
         for title, column, found in renewed_items.later(self.store, self.sources, outputs,

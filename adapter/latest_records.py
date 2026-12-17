@@ -357,37 +357,17 @@ def histories(store, texts, skip=()):
     return found
 
 
-def missing_due(store, found, outputs, span, skip=()):
-    """[(title, [(item, due date)])] of due source rows an output left out.
+def due_source_rows(store, found, span, skip=()):
+    """{item: (due date, headers, cells)} of source rows due in `span`.
 
     A row whose item has a newer record is judged from that record; its stale source due
-    date is not a required output row. Without a newer record, every source row whose due
-    date is in `span` must be represented by the output's due-date table."""
+    date is not included."""
     if not span:
-        return []
+        return {}
     start, end, _ = span
     keys = frozenset(key for key in _key_values(store, skip) if _canon(key))
     if not keys:
-        return []
-    due_outputs = []
-    for output in outputs or ():
-        headers = [str(header) for header in output.get("columns") or ()]
-        columns = [index for index, header in enumerate(headers)
-                   if window_checks._DUE_HEADER.search(fold(header))]
-        identifies = any(_named(" | ".join(str(value) for value in row), keys)
-                         for row in output.get("rows") or ())
-        if columns and identifies:
-            due_outputs.append((output, columns))
-    if not due_outputs:
-        return []
-    shown = {}
-    for output, columns in due_outputs:
-        for row in output.get("rows") or ():
-            subjects = _named(" | ".join(str(value) for value in row), keys)
-            days = [day for index in columns if index < len(row)
-                    for day in _dates(row[index])]
-            for token in subjects:
-                shown.setdefault(token, set()).update(days)
+        return {}
     expected = {}
     for name, headers, rows in item_checks._source_tables(store, skip):
         columns = [index for index, header in enumerate(headers)
@@ -406,12 +386,86 @@ def missing_due(store, found, outputs, span, skip=()):
             days = [day for index in columns if index < len(cells)
                     for day in _dates(cells[index]) if start <= day <= end]
             if days:
-                expected[token] = max(days)
-    missing = sorted((token, day) for token, day in expected.items()
-                     if day not in shown.get(token, ()))
+                day = max(days)
+                old = expected.get(token)
+                if old is None or day > old[0]:
+                    expected[token] = (day, list(headers), cells)
+    return expected
+
+
+def due_requested(request):
+    """Whether the request asks which items are due or expire in a period."""
+    return bool(re.search(
+        r"\b(?:lejar\w*|jar\s+le|esedek\w*|kalibralando|expir\w*|due\b|overdue|fallig\w*|"
+        r"uberfallig\w*|udlob\w*|forfald\w*)", fold(request)))
+
+
+def missing_due(store, found, outputs, span, skip=()):
+    """[(title, [(item, due date)])] of due source rows an output left out.
+
+    The output is a due-date table when its rows carry one of the source's shaped ids
+    and it has a due-date column. A later record may remove a stale source row; every
+    other source row due in the window must carry its source date."""
+    expected = due_source_rows(store, found, span, skip)
+    if not expected:
+        return []
+    keys = frozenset(expected)
+    due_outputs = []
+    keyed_view = []
+    for output in outputs or ():
+        headers = [str(header) for header in output.get("columns") or ()]
+        columns = [index for index, header in enumerate(headers)
+                   if window_checks._DUE_HEADER.search(fold(header))]
+        rows = output.get("rows") or ()
+        identifies = any(_named(" | ".join(str(value) for value in row), keys)
+                         for row in rows)
+        if columns:
+            keyed_view.append((output, identifies, rows))
+        if columns and (not rows or identifies):
+            due_outputs.append((output, columns))
+    if not due_outputs:
+        if any(rows and not identifies for _, identifies, rows in keyed_view):
+            return []
+        title = next((output.get("name") for output in reversed(list(outputs or ()))
+                      if output.get("name")), None)
+        return [(title, [(token, value[0]) for token, value in sorted(expected.items())])] \
+            if title else []
+    shown = {}
+    for output, columns in due_outputs:
+        for row in output.get("rows") or ():
+            subjects = _named(" | ".join(str(value) for value in row), keys)
+            days = [day for index in columns if index < len(row)
+                    for day in _dates(row[index])]
+            for token in subjects:
+                shown.setdefault(token, set()).update(days)
+    missing = sorted((token, value[0]) for token, value in expected.items()
+                     if value[0] not in shown.get(token, ()))
     if not missing:
         return []
     return [(output["name"], missing) for output, _ in due_outputs[:1]]
+
+
+def stale_due(store, found, outputs, span, skip=()):
+    """[(title, [item])] whose newer record is still marked due in an output."""
+    expected = set(due_source_rows(store, found, span, skip))
+    out = []
+    for output in outputs or ():
+        headers = [str(header) for header in output.get("columns") or ()]
+        wrong = []
+        for row in output.get("rows") or ():
+            tokens = _named(" | ".join("" if value is None else str(value) for value in row),
+                            set(found)) & set(found)
+            if not (tokens - expected):
+                continue
+            marked = any(_YES.match(fold(value).strip()) and
+                         index < len(headers) and
+                         window_checks._DUE_HEADER.search(fold(headers[index]))
+                         for index, value in enumerate(row) if value is not None)
+            if marked:
+                wrong.extend(sorted(tokens - expected))
+        if wrong:
+            out.append((output["name"], sorted(set(wrong))))
+    return out
 
 
 def _stale_dates(history):

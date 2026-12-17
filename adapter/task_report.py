@@ -964,6 +964,18 @@ TEXT = {
         "(udeladt: {items})",
         "{table}: jedes im angeforderten Zeitraum fällige Quellelement ist enthalten "
         "(ausgelassen: {items})"),
+    "control_due_mended": (
+        "{table}: wrong due dates were replaced from the source ({items})",
+        "{table}: a hibás esedékességeket a forrás alapján javítottuk ({items})",
+        "{table}: forkerte forfaldsdatoer blev rettet ud fra kilden ({items})",
+        "{table}: falsche Fälligkeitstermine wurden anhand der Quelle korrigiert ({items})"),
+    "control_due_stale": (
+        "{table}: an item superseded by a newer record is not marked due ({items})",
+        "{table}: az újabb irat által felülírt tétel nem szerepel esedékesként ({items})",
+        "{table}: et element, der er erstattet af en nyere post, er ikke markeret forfaldent "
+        "({items})",
+        "{table}: ein durch einen neueren Datensatz ersetztes Element ist nicht fällig "
+        "markiert ({items})"),
     "control_tolerance_missing": (
         "{table}: every item whose document writes a deviation beyond its tolerance is named "
         "(left out: {items})",
@@ -973,6 +985,21 @@ TEXT = {
         "nævnt (udeladt: {items})",
         "{table}: jedes Element, dessen Unterlage eine Abweichung außerhalb der Toleranz "
         "angibt, ist genannt (ausgelassen: {items})"),
+    "control_tolerance_detail": (
+        "{table}: out-of-tolerance rows state the signed deviation and tolerance ({items})",
+        "{table}: a tűrésen kívüli sor feltünteti az előjeles eltérést és a tűrést ({items})",
+        "{table}: rækker uden for tolerancen angiver afvigelsen og tolerancen ({items})",
+        "{table}: Zeilen außerhalb der Toleranz nennen Abweichung und Toleranz ({items})"),
+    "control_tolerance_pass": (
+        "{table}: a point outside the tolerance is not marked passed ({items})",
+        "{table}: a tűrésen kívüli pont nincs megfeleltként jelölve ({items})",
+        "{table}: et punkt uden for tolerancen er ikke markeret som godkendt ({items})",
+        "{table}: ein Punkt außerhalb der Toleranz ist nicht als bestanden markiert ({items})"),
+    "control_tolerance_mended": (
+        "{table}: a passing verdict was replaced from the measured tolerance ({items})",
+        "{table}: a megfelelt ítéletet a mért tűrés alapján javítottuk ({items})",
+        "{table}: en godkendt vurdering blev rettet ud fra den målte tolerance ({items})",
+        "{table}: eine bestandene Bewertung wurde anhand der Toleranz korrigiert ({items})"),
     "control_item_renewed": (
         "{table}: an item renewed later is judged by its latest record (taken from an "
         "earlier one: {items})",
