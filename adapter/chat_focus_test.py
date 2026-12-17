@@ -200,6 +200,17 @@ class RetrieveTest(unittest.TestCase):
         contexts = cf._cut(search.ranked + [ctx(self.GY + "/x.pdf", 0.1, long)], 5, 4000)
         self.assertEqual(len(contexts), 2)
 
+    def test_the_final_cut_leaves_room_for_a_close_second_document(self):
+        crowded = [ctx(self.MED + "/one.pdf", 0.9 - i / 100, chunk=i) for i in range(3)]
+        others = [ctx(self.GY + "/%s.pdf" % name, score, chunk=i)
+                  for i, (name, score) in enumerate(
+                      zip("bcdef", (0.87, 0.86, 0.85, 0.84, 0.83)), 1)]
+        close = ctx(self.GY + "/answer.pdf", 0.84)
+        also_close = ctx(self.GY + "/also.pdf", 0.83)
+        chosen = cf._cut(crowded + others + [close, also_close], 8, 4000)
+        self.assertEqual(sum(c["source_path"].startswith(self.MED) for c in chosen), 1)
+        self.assertIn(close["source_path"], [c["source_path"] for c in chosen])
+
     def test_a_weighed_focus_the_wide_search_contradicts_gives_way(self):
         # X17 (test 8): "jogosultságának lejártáig" brought three contract passages and
         # the contract list's "Lejárat" column; the weighing picked the legal folder and

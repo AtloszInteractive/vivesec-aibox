@@ -42,6 +42,17 @@ class AlternatesOfTest(unittest.TestCase):
         self.assertEqual(retrieval.lexical_terms("proxy settings", (), True, ["proxybeállítása"]),
                          [("proxy", False), ("setti", True), ("proxybealli", True)])
 
+    def test_large_context_makes_room_for_a_close_second_document(self):
+        pool = [{"source_path": "a", "chunk_id": "a%d" % i, "score": score}
+                for i, score in enumerate((0.90, 0.89, 0.88))]
+        pool += [{"source_path": name, "chunk_id": name, "score": score}
+                 for name, score in zip("bcdef", (0.87, 0.86, 0.85, 0.84, 0.83))]
+        pool += [{"source_path": "g", "chunk_id": "g", "score": 0.84},
+                 {"source_path": "h", "chunk_id": "h", "score": 0.83}]
+        chosen = retrieval.spread(pool, 8, 0.08)
+        self.assertEqual(sum(item["source_path"] == "a" for item in chosen[:8]), 1)
+        self.assertIn("g", [item["source_path"] for item in chosen[:8]])
+
 
 class JsonStoreTest(unittest.TestCase):
     def make_store(self):

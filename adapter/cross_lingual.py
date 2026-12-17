@@ -6,18 +6,19 @@ in Hungarian (7 of 14 good against 20 of 26): the RAG's vector search (bge-m3) i
 multilingual, but its keyword search is not, so an English question matched the pack by
 its vectors alone, while the English words of other folders matched it by both.
 
-When the passages of the question's first search are written mostly (MIN_SHARE of those
-of a known language, at least MIN_PASSAGES) in another language than the question, the
-question is translated into that language once (llm.translate_query) and every search of
-the request sends the translation as an alternate (the RAG's `alternates`): one more
-vector run and its words in the keyword search. Nothing is translated when the passages
-are in the question's language, when no language is recognised, or when the model call
-fails: the search stays as it was. ADAPTER_CROSS_LINGUAL=off turns it off.
+When the passages of the question's first search contain another language (at least
+MIN_PASSAGES of it), the question is translated into that language
+(llm.translate_query) and every search of the request sends the translations as
+alternates (the RAG's `alternates`): more vector runs and their words in the keyword
+search. At most ALTERNATES_MAX languages are tried, strongest first. Nothing is
+translated when the passages are in the question's language, when no language is
+recognised, or when every model call fails: the search stays as it was.
+ADAPTER_CROSS_LINGUAL=off turns it off.
 """
 import os
 
-MIN_SHARE = 0.5
 MIN_PASSAGES = 2
+ALTERNATES_MAX = 2
 # How much of a passage the language is told from.
 SAMPLE_CHARS = 2000
 
@@ -28,24 +29,23 @@ def enabled(env=None):
     return raw.strip().lower() not in ("off", "0", "false", "no")
 
 
-def target(question_lang, contexts, lang_of):
-    """The language the passages are written in when it is not the question's: the
-    most frequent one, if it holds MIN_SHARE of the passages of a known language and
-    at least MIN_PASSAGES of them; else ''."""
+def targets(question_lang, contexts, lang_of):
+    """Languages of the passages other than the question's, most frequent first."""
     if not question_lang or lang_of is None:
-        return ""
+        return []
     counts = {}
     for context in contexts or ():
         lang = lang_of((context.get("text") or "")[:SAMPLE_CHARS])
         if lang:
             counts[lang] = counts.get(lang, 0) + 1
-    known = sum(counts.values())
-    if not known:
-        return ""
-    count, lang = max((n, name) for name, n in counts.items())
-    if lang == question_lang or count < MIN_PASSAGES or count < MIN_SHARE * known:
-        return ""
-    return lang
+    return [lang for lang, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+            if lang != question_lang and count >= MIN_PASSAGES][:ALTERNATES_MAX]
+
+
+def target(question_lang, contexts, lang_of):
+    """The strongest passage language other than the question's, or ''."""
+    found = targets(question_lang, contexts, lang_of)
+    return found[0] if found else ""
 
 
 def prepare(question, contexts, question_lang, lang_of, translate):
@@ -53,10 +53,16 @@ def prepare(question, contexts, question_lang, lang_of, translate):
     searched in the passages' language too (target), {} otherwise. `contexts`: the
     passages of the question's first search; `translate(text, lang)` returns the
     translation or '' (llm.translate_query)."""
-    lang = target(question_lang, contexts, lang_of)
-    if not lang:
+    languages = targets(question_lang, contexts, lang_of)
+    if not languages:
         return {}
-    text = translate(question, lang)
-    if not text:
-        return {"lang": lang, "alternates": [], "failed": True}
-    return {"lang": lang, "alternates": [text]}
+    translated = [(lang, translate(question, lang)) for lang in languages]
+    alternates = [text for _, text in translated if text]
+    if not alternates:
+        return {"lang": languages[0], "alternates": [], "failed": True}
+    result = {"lang": next(lang for lang, text in translated if text),
+              "alternates": alternates}
+    failed = [name for name, text in translated if not text]
+    if failed:
+        result["failed_languages"] = failed
+    return result
