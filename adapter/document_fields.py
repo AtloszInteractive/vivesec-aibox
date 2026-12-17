@@ -82,6 +82,29 @@ _DATA_LABEL = re.compile(
     r"adatokat adja at|atadott szemelyes adatok|kezelt adatok kore|szemelyes adatok kore|"
     r"szemelyes adatokat kezeli|personal data transferred|personal data categories|"
     r"personal data|processed data")
+_LIST_WORDS = re.compile(r"\s+(?:és|valamint|illetve|and|und|sowie|og)\s+", re.I)
+_REGISTER_NAME = re.compile(
+    r"adatfeldolgozo|processor|service provider|supplier|company|organisation|organization|"
+    r"unternehmer|leverandor")
+_REGISTER_REFERENCE = re.compile(
+    r"^szerzodes(?:$|[\s/].*)|agreement.*(?:order|no|number|ref)|"
+    r"contract.*(?:order|no|number|ref)|processor.*reference|auftrags.*(?:nr|nummer)|"
+    r"aftale.*(?:nr|nummer)")
+_REGISTER_CATEGORIES = re.compile(
+    r"adatkategori|personal data categor|data transferred|personenbezogene daten|"
+    r"personoplysninger|processed data")
+_RECORD_COMPARISON = re.compile(
+    r"adatkezelesi nyilvantartas|adatfeldolgoz|record of processing|records of processing|"
+    r"data processing register|processor register|behandlingsaktivit|verarbeitungsverzeichnis|"
+    r"elt[a-z]*er|discrep|difference|missing|fehlt|mangler")
+_ISSUE = re.compile(
+    r"hi[a-z]*ny|elt[eé]r|kulonb|különb|nincs|nem szerepel|nem tal[a-z]*l|missing|absent|"
+    r"not in|no (?:document|contract|agreement|record|match)|differ|mismatch|"
+    r"abweich|fehlt|nicht vorhanden|mangler|ikke .*forteg|afvig")
+_NO_ISSUE = re.compile(
+    r"nincs elt[eé]r|nincs kulonb|nincs különb|nem elt[eé]r|"
+    r"no (?:difference|discrepancy|mismatch)|"
+    r"without (?:difference|discrepancy)|matches|egyez|keine abweich|ingen afvig")
 RECORD_FIXED_COLUMNS = [
     "document_name", "party", "party_key", "identifier", "tax_key", "purpose",
     "data_categories", "is_own_party",
@@ -98,6 +121,241 @@ def identifier_key(value):
         return None
     folded = "".join(ch for ch in _fold(value) if ch.isalnum())
     return folded or None
+
+
+def list_items(value):
+    """[(folded item, item as written)] of a comma/semicolon-separated list."""
+    if value is None:
+        return []
+    text, depth, parts, current = str(value), 0, [], []
+    for ch in text:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]" and depth:
+            depth -= 1
+        if ch in ",;\n\u2022" and not depth:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(ch)
+    parts.append("".join(current))
+    out = []
+    for part in parts:
+        pieces, start = [], 0
+        for word in _LIST_WORDS.finditer(part):
+            before = part[:word.start()]
+            if before.count("(") + before.count("[") == before.count(")") + before.count("]"):
+                pieces.append(part[start:word.start()])
+                start = word.end()
+        pieces.append(part[start:])
+        for item in pieces:
+            item = item.strip(" .\t-\u2013")
+            if item:
+                out.append((_fold(item), item))
+    return out
+
+
+def same_list(a, b):
+    """Whether two lists hold the same items, independent of order and punctuation."""
+    if a is None or b is None:
+        return None
+    return int({key for key, _ in list_items(a)} == {key for key, _ in list_items(b)})
+
+
+def _text_key(value):
+    if value in (None, ""):
+        return None
+    return " ".join(_fold(value).split()) or None
+
+
+def _row(headers, values):
+    return dict(zip(headers, values))
+
+
+def _register_fields(tables):
+    """[(table name, [(field, value), ...])] of processor-register shaped tables."""
+    out = []
+    for table, headers, rows in tables or ():
+        folded = [_fold(header) for header in headers]
+        roles = {
+            "party": next((i for i, header in enumerate(folded)
+                           if _REGISTER_NAME.search(header)), None),
+            "tax_key": next((i for i, header in enumerate(folded)
+                             if _TAX_LABEL.search(header)), None),
+            "identifier": next((i for i, header in enumerate(folded)
+                                if _REGISTER_REFERENCE.search(header) or
+                                _ID_LABEL.search(header)), None),
+            "purpose": next((i for i, header in enumerate(folded)
+                             if _PURPOSE_LABEL.search(header)), None),
+            "data_categories": next((i for i, header in enumerate(folded)
+                                     if _REGISTER_CATEGORIES.search(header) or
+                                     _DATA_LABEL.search(header)), None),
+        }
+        if not all(roles[name] is not None for name in
+                   ("party", "tax_key", "identifier", "data_categories")):
+            continue
+        for values in rows or ():
+            item = {name: values[index] if index < len(values) else None
+                    for name, index in roles.items()}
+            item["table"] = table
+            item["party_key"] = company_names.key(item["party"])
+            item["tax_key"] = identifier_key(item["tax_key"])
+            item["identifier_key"] = identifier_key(item["identifier"])
+            if item["party_key"] or item["tax_key"] or item["identifier_key"]:
+                out.append(item)
+    return out
+
+
+def _own_documents(headers, rows):
+    if "is_own_party" not in headers:
+        return []
+    out = []
+    for values in rows or ():
+        item = _row(headers, values)
+        if str(item.get("is_own_party") or 0) != "1":
+            continue
+        item["identifier_key"] = identifier_key(item.get("identifier"))
+        out.append(item)
+    return out
+
+
+def _pair_registers(registers, documents):
+    """One-to-one pairs by identifier, tax, then party key; unpaired sides are kept."""
+    left, right, pairs = list(registers), list(documents), []
+    getters = (lambda item: item.get("identifier_key"),
+               lambda item: item.get("tax_key"),
+               lambda item: item.get("party_key"))
+    for getter in getters:
+        by_left, by_right = {}, {}
+        for item in left:
+            key = getter(item)
+            if key:
+                by_left.setdefault(key, []).append(item)
+        for item in right:
+            key = getter(item)
+            if key:
+                by_right.setdefault(key, []).append(item)
+        for key in list(by_left):
+            a, b = by_left[key], by_right.get(key) or []
+            if len(a) != 1 or len(b) != 1:
+                continue
+            pairs.append((a[0], b[0]))
+            left.remove(a[0])
+            right.remove(b[0])
+    return pairs, left, right
+
+
+def record_discrepancies(tables, record_headers, record_rows):
+    """Deterministic differences between processor registers and own-party records."""
+    registers = _register_fields(tables)
+    documents = _own_documents(record_headers, record_rows)
+    pairs, only_register, only_document = _pair_registers(registers, documents)
+    found = []
+    for register in only_register:
+        found.append({
+            "kind": "missing_document", "register": register, "document": None,
+            "party": register.get("party"), "identifier": register.get("identifier"),
+            "tax_key": register.get("tax_key"), "fields": [],
+        })
+    for document in only_document:
+        found.append({
+            "kind": "missing_register", "register": None, "document": document,
+            "party": document.get("party"), "identifier": document.get("identifier"),
+            "tax_key": document.get("tax_key"), "fields": [],
+        })
+    for register, document in pairs:
+        fields = []
+        for field, same in (
+                ("identifier", register.get("identifier_key") ==
+                 document.get("identifier_key")),
+                ("tax_key", register.get("tax_key") == document.get("tax_key")),
+                ("purpose", _text_key(register.get("purpose")) ==
+                 _text_key(document.get("purpose"))),
+                ("data_categories", same_list(register.get("data_categories"),
+                                              document.get("data_categories")))):
+            if same == 0:
+                fields.append(field)
+        if fields:
+            found.append({
+                "kind": "field_mismatch", "register": register, "document": document,
+                "party": register.get("party") or document.get("party"),
+                "identifier": register.get("identifier") or document.get("identifier"),
+                "tax_key": register.get("tax_key") or document.get("tax_key"),
+                "fields": fields,
+            })
+    found.sort(key=lambda item: (item["kind"], item.get("party") or ""))
+    return found, pairs
+
+
+def _compact(value):
+    return "".join(ch for ch in _fold(value) if ch.isalnum())
+
+
+def _issue_matches_row(issue, row):
+    text = " | ".join(str(value) for value in row if value not in (None, ""))
+    compact, folded = _compact(text), _fold(text)
+    entities = []
+    for side in (issue.get("register"), issue.get("document")):
+        if side:
+            entities.extend((side.get("identifier_key") or side.get("identifier"),
+                             side.get("tax_key"), side.get("party_key")))
+    keys = {_compact(value) for value in entities if value}
+    return any(key and key in compact for key in keys) and bool(
+        _ISSUE.search(folded) and not _NO_ISSUE.search(folded))
+
+
+def _row_names_pair(row, register, document):
+    text = _compact(" ".join(str(value) for value in row if value not in (None, "")))
+    for side in (register, document):
+        keys = (identifier_key(side.get("identifier")) if side else None,
+                side.get("tax_key") if side else None, side.get("party_key") if side else None)
+        if any(key and _compact(key) in text for key in keys):
+            return True
+    return False
+
+
+def result_findings(request, tables, record_headers, record_rows, outputs):
+    """Missing or false discrepancies in a model result, if it compares the register."""
+    if not _RECORD_COMPARISON.search(_fold(request)):
+        return []
+    expected, pairs = record_discrepancies(tables, record_headers, record_rows)
+    rows = [(output.get("name") or "Result", row)
+            for output in outputs or ()
+            for row in output.get("rows") or ()]
+    findings = []
+    for issue in expected:
+        if any(_issue_matches_row(issue, row) for _, row in rows):
+            continue
+        findings.append({
+            "kind": "missing_discrepancy",
+            "name": "item_record_missing_%s" % identifier_key(
+                issue.get("identifier") or issue.get("party")),
+            "item": issue.get("party") or issue.get("identifier") or "-",
+            "detail": issue["kind"] + (
+                ": %s" % ", ".join(issue["fields"]) if issue["fields"] else ""),
+        })
+    equal_pairs = [
+        (register, document) for register, document in pairs
+        if not any(issue.get("register") is register and issue.get("document") is document
+                   for issue in expected)
+    ]
+    for _, row in rows:
+        text = _fold(" | ".join(str(value) for value in row if value not in (None, "")))
+        if not _ISSUE.search(text) or _NO_ISSUE.search(text):
+            continue
+        names = [(register, document) for register, document in equal_pairs
+                 if _row_names_pair(row, register, document)]
+        if len(names) != 1:
+            continue
+        register, _ = names[0]
+        findings.append({
+            "kind": "false_discrepancy",
+            "name": "item_record_false_%s" % identifier_key(
+                register.get("identifier") or register.get("party")),
+            "item": register.get("party") or register.get("identifier") or "-",
+            "detail": "paired by identifier, tax or party and fields agree",
+        })
+    return findings
 
 
 def paragraphs(text, pdf=False):

@@ -1171,6 +1171,23 @@ TEXT = {
         "dets identifikator eller navn (skrevet: {items})",
         "{table}: ein Element gilt nur dann als ohne Gegenstück, wenn kein Dokument seine "
         "Kennung oder seinen Namen schreibt (geschrieben: {items})"),
+    "control_record_discrepancy": (
+        "{table}: every discrepancy proved by the processor register and its documents is "
+        "in the result ({items}: {detail})",
+        "{table}: a nyilvántartás és a dokumentumok által bizonyított minden eltérés szerepel "
+        "az eredményben ({items}: {detail})",
+        "{table}: alle forskelle, der er dokumenteret af behandlingsfortegnelsen og dens "
+        "dokumenter, er i resultatet ({items}: {detail})",
+        "{table}: Jede durch das Verarbeitungsverzeichnis und seine Dokumente belegte "
+        "Abweichung steht im Ergebnis ({items}: {detail})"),
+    "control_record_false_discrepancy": (
+        "{table}: an item paired to an agreeing document is not listed as a discrepancy "
+        "({items})",
+        "{table}: az egyező dokumentumhoz párosított tétel nem szerepel eltérésként ({items})",
+        "{table}: et element, der er parret med et ensartet dokument, vises ikke som en "
+        "afvigelse ({items})",
+        "{table}: Ein mit einem übereinstimmenden Dokument gepaartes Element wird nicht als "
+        "Abweichung aufgeführt ({items})"),
     "control_header_cells": (
         "{table}: the cells hold values, not a header or a heading ({items})",
         "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",

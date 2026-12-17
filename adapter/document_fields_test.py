@@ -144,6 +144,81 @@ class FieldsTest(unittest.TestCase):
         self.assertIn("not a verified processor role", prompt)
         self.assertNotIn("the document's processor, not the controller", prompt)
 
+    def test_register_comparison_finds_only_real_gaps_and_field_differences(self):
+        headers = [
+            "#", "Adatfeldolgozó", "Adószám", "Adatkezelési cél",
+            "Érintett adatkategóriák", "Szerződés / megrendelés",
+        ]
+        register = [
+            [1, "Bakonyi Informatika Kft.", "26481357-2-19", "IT operations",
+             "name, email, username", "SZ-2023-011"],
+            [2, "Életerő Foglalkozás-egészségügyi Bt.", "22468024-1-14", "occupational health",
+             "name, telephone, email", "SZ-2024-019"],
+            [3, "Sebespostás Futárszolgálat Kft.", "27531864-2-14", "delivery",
+             "name, address", "SZ-2024-031"],
+            [4, "Balatoni Biztonságtechnika Zrt.", "24680135 2 14", "video surveillance",
+             "camera image", "SZ-2022-015"],
+        ]
+        fixed = document_fields.RECORD_FIXED_COLUMNS
+        records = [
+            ["bakonyi.docx", "Bakonyi Informatikai Szolgáltató Korlátolt Felelősségű "
+             "Társaság", "bakonyiinformatikaiszolgaltato", "SZ-2023-011",
+             "26481357219", "IT operations", "name, email, username", 1],
+            ["eletero.docx", "Életerő Foglalkozás-egészségügyi Bt.",
+             "eleterofoglalkozasegeszsegugyi", "SZ-2024-019", "22468024114",
+             "occupational health", "name, date of birth, health data", 1],
+            ["balatoni.pdf", "Balatoni Biztonságtechnika Zrt.",
+             "balatonibiztonsagtechnika", "SZ-2022-015", "24680135214",
+             "video surveillance", "camera image", 1],
+            ["felhober.pdf", "FelhőBér Számfejtő Kft.", "felhoberszamfejto",
+             "SZ-2025-014", "29753186241", "cloud payroll", "name, TAJ, bank account", 1],
+        ]
+        found, _ = document_fields.record_discrepancies(
+            [("register.xlsx", headers, register)], fixed, records)
+        self.assertEqual(
+            [(item["kind"], item["party"]) for item in found],
+            [("field_mismatch", "Életerő Foglalkozás-egészségügyi Bt."),
+             ("missing_document", "Sebespostás Futárszolgálat Kft."),
+             ("missing_register", "FelhőBér Számfejtő Kft.")])
+        self.assertEqual(found[0]["fields"], ["data_categories"])
+
+    def test_register_comparison_checks_missing_and_false_model_findings(self):
+        headers = ["Adatfeldolgozó", "Adószám", "Adatkezelési cél",
+                   "Érintett adatkategóriák", "Szerződés"]
+        register = [
+            ["Bakonyi Informatika Kft.", "26481357-2-19", "IT",
+             "name, email", "SZ-2023-011"],
+            ["Sebespostás Futárszolgálat Kft.", "27531864-2-14", "delivery",
+             "name, address", "SZ-2024-031"],
+        ]
+        records = [
+            ["bakonyi.docx", "Bakonyi Informatikai Szolgáltató Korlátolt Felelősségű "
+             "Társaság", "bakonyiinformatikaiszolgaltato", "SZ-2023-011",
+             "26481357219", "IT", "name, email", 1],
+            ["felhober.pdf", "FelhőBér Számfejtő Kft.", "felhoberszamfejto",
+             "SZ-2025-014", "29753186241", "payroll", "name, TAJ, bank account", 1],
+        ]
+        outputs = [{"name": "Differences", "rows": [[
+            "Sebespostás Futárszolgálat Kft. (SZ-2024-031): no contract document"
+        ], [
+            "FelhőBér Számfejtő Kft. (SZ-2025-014): missing from the register"
+        ]]}]
+        args = (
+            "Compare the processor register with the agreements and list discrepancies.",
+            [("register.xlsx", headers, register)],
+            document_fields.RECORD_FIXED_COLUMNS, records, outputs)
+        self.assertEqual(document_fields.result_findings(*args), [])
+
+        outputs[0]["rows"].append([
+            "Bakonyi Informatika Kft. (SZ-2023-011): missing contract document"])
+        findings = document_fields.result_findings(*args)
+        self.assertEqual([item["kind"] for item in findings], ["false_discrepancy"])
+
+        outputs[0]["rows"] = outputs[0]["rows"][:1]
+        self.assertEqual(
+            [item["kind"] for item in document_fields.result_findings(*args)],
+            ["missing_discrepancy"])
+
 
 if __name__ == "__main__":
     unittest.main()
