@@ -213,7 +213,7 @@ wurde wurden worden unser unsere unserer unseren unserem gegen
 
 # The verbs of a task request: they say what to do, never which file (R-M6). Folded.
 _TASK_VERBS = frozenset("""
-jelezd jelold keszits keszitsd rendeld rendezd vesd ossze szamold szamitsd ellenorizd
+jelezd jelold keszits keszitsd csinalj rendeld rendezd vesd ossze szamold szamitsd ellenorizd
 csoportositsd tedd gyujtsd listazd hasonlitsd allitsd mutasd adjad kerlek
 mark list show compare check group calculate prepare create make give find
 markiere pruefe prufe vergleiche berechne erstelle zeige gruppiere liste
@@ -228,12 +228,15 @@ marker kontroller sammenlign beregn udarbejd grupper
 # folder of an item list ("tetelazonosito_lista.csv") and of a "rendezve" note over the
 # drivers' folder, whose files write "okmány" in their text only. Folded word starts.
 _FRAME = ("lista", "listat", "listab", "listak", "excel", "tablazat", "rendez", "sorrend",
-          "sorba", "kovetkezo", "elkovetkezo", "valamelyik", "prezentaci", "diasor",
+          "sorba", "kovetkezo", "elkovetkezo", "valamelyik", "prezentaci", "bemutato",
+          "diasor", "dias", "dia",
           "list", "lists", "spreadsheet", "sorted", "sorting", "order", "ordered", "next",
-          "coming", "following", "presentation", "slides",
+          "coming", "following", "presentation", "slides", "meeting",
           "liste", "listen", "tabelle", "sortiert", "sortier", "reihenfolge", "nachsten",
-          "kommenden", "folgenden", "praesentation", "prasentation",
+          "kommenden", "folgenden", "praesentation", "prasentation", "besprechung",
           "sorteret", "sorter", "raekkefolge", "naeste", "kommende", "regneark",
+          "ertekezlet", "mote",
+          "hetfo", "monday", "montag", "mandag", "sunday", "saturday", "friday",
           # the unit of a period counted from now ("a következő 90 napban", "next 3 months")
           "napban", "napon", "napig", "napra", "nappal", "napos", "hetben", "heten", "hetre",
           "honap", "days", "weeks", "months", "years", "evben", "tagen", "wochen", "monate",
@@ -241,7 +244,8 @@ _FRAME = ("lista", "listat", "listab", "listak", "excel", "tablazat", "rendez", 
 # Question words: the word itself only ("mennyi" is not "mennyiségeket").
 _FRAME_EXACT = frozenset((
     "kinek", "kiknek", "valaki", "miert", "hogyan", "milyen", "milyenek", "melyik", "melyek",
-    "mennyi", "mennyit", "mennyiben", "whose", "someone", "anyone", "wessen", "jemand",
+    "mennyi", "mennyit", "mennyiben", "belole", "whose", "someone", "anyone", "wessen",
+    "jemand",
     "warum", "wieso", "wann", "hvorfor", "hvordan", "hvornar", "nogen"))
 _NOT_FRAME = ("rendezveny", "listaar")
 FRAME_SHARE = 0.25
@@ -916,6 +920,88 @@ def _folder_codes(path, roots):
     return out
 
 
+_PATH_LANGUAGE = {
+    "en": "English", "eng": "English", "english": "English", "angol": "English",
+    "hu": "Hungarian", "hun": "Hungarian", "hungarian": "Hungarian",
+    "magyar": "Hungarian", "de": "German", "deu": "German", "ger": "German",
+    "german": "German", "deutsch": "German", "nemet": "German",
+    "da": "Danish", "dan": "Danish", "danish": "Danish", "dansk": "Danish",
+}
+_PATH_VERSION = re.compile(r"(?<![a-z0-9])(v\d+|(?:19|20)\d{2})(?![0-9])")
+
+
+def _path_language(path):
+    found = {_PATH_LANGUAGE[token] for token in re.split(r"[\W_]+", fold(path))
+             if token in _PATH_LANGUAGE}
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _translation_name(path):
+    stem = fold(path.rsplit("/", 1)[-1].rsplit(".", 1)[0])
+    return "-".join(token for token in re.split(r"[\W_]+", stem)
+                    if token and token not in _PATH_LANGUAGE)
+
+
+def _path_versions(path):
+    return set(_PATH_VERSION.findall(fold(path)))
+
+
+def _path_ordinal(path):
+    stem = fold(path.rsplit("/", 1)[-1].rsplit(".", 1)[0])
+    found = re.findall(r"\d+", stem)
+    return found[-1] if found else ""
+
+
+def _copy_of(path, candidate, roots):
+    versions, other_versions = _path_versions(path), _path_versions(candidate)
+    if versions and other_versions and versions != other_versions:
+        return False
+    names = _translation_name(path)
+    if names and names == _translation_name(candidate):
+        return True
+    code = group_code(path)
+    if code and code == group_code(candidate):
+        return True
+    folders = _folder_codes(path, roots)
+    return bool(folders & _folder_codes(candidate, roots)) and \
+        _path_ordinal(path) == _path_ordinal(candidate) != ""
+
+
+def _include_native_copies(paths, scores, foreign, texts, roots, files, language):
+    """Add a visible, same-case copy in `language` when retrieval missed it.
+
+    A score alone may let a translated top-k passage choose the wrong folder. A
+    language-marked file of the same name, case code, or case/ordinal is a
+    counterpart; it receives the source passage's score while the foreign copy
+    keeps the language penalty. No file content is read or moved between scopes.
+    """
+    if not language or not scores or not foreign or \
+            len(paths) != len(scores) or len(paths) != len(foreign):
+        return paths, scores, foreign, texts
+    paths, scores, foreign = list(paths), list(scores), list(foreign)
+    texts = list(texts) if texts is not None else None
+    known = set(paths)
+    wanted = _path_language
+    additions = []
+    for index, (source, score, is_foreign) in enumerate(
+            list(zip(paths, scores, foreign))):
+        if not is_foreign:
+            continue
+        for candidate in files:
+            if candidate in known or wanted(candidate) != language or candidate == source:
+                continue
+            if _copy_of(source, candidate, roots):
+                additions.append((candidate, score, texts[index] if texts is not None else None))
+                known.add(candidate)
+    if additions:
+        paths.extend(path for path, _, _ in additions)
+        scores.extend(score for _, score, _ in additions)
+        foreign.extend([False] * len(additions))
+        if texts is not None:
+            texts.extend(text for _, _, text in additions)
+    return paths, scores, foreign, texts
+
+
 def _steps(a, b):
     """Folder steps between two folders through their common one."""
     sa = [s for s in a.split("/") if s]
@@ -989,6 +1075,7 @@ def _complete_kinds(out, query, roots, files, content_paths, max_files):
 _COMPUTING = re.compile(
     r"\b(?:sz[aá]mol\w*|sz[aá]m[ií]t\w*|kisz[aá]m\w*|[aá]tlag\w*|ar[aá]ny\w*|[oö]sszeg\w*"
     r"|rangsor\w*|darabsz[aá]m\w*|kalkul\w*|calculat\w*|comput\w*|average\w*|ratio\w*"
+    r"|legt[oö]bb\w*|most\b|majority\b|largest\w*|meist\w*|flest\w*"
     r"|rate\b|rates\b|totals?\b|sum\b|rank\w*|berechn\w*|durchschnitt\w*|summe\w*|anteil\w*"
     r"|quote\b|beregn\w*|gennemsnit\w*|andel\w*|rangordn\w*)", re.IGNORECASE)
 
@@ -1147,6 +1234,7 @@ def nearness(content_paths, scores=None, foreign=None, known=None):
 
 
 TEXT_WORD_WEIGHT = 1.0
+SUBJECT_TABLE_WEIGHT = 4.0
 TEXT_CHARS = 4000
 # Words of a frequency are no subject in a passage's text: "havi gyökérok-vizsgálati
 # csomag" is not about a contract's "havi díj" (harness select, v1-UC43). Folded.
@@ -1160,7 +1248,7 @@ _TEXT_SKIP = frozenset((
 
 
 def _text_words(words, family, content_paths, content_texts, near, known, add,
-                subject_passages=None, held=None):
+                subject_passages=None, held=None, subject_tables=()):
     """AL9 (test 22): a subject word of the request (no frame word) that a near passage
     writes in its text is a word of its unit, weighed by how few units of the content
     search write it: the drivers' sheets write "okmány" in their text, never in their
@@ -1179,7 +1267,8 @@ def _text_words(words, family, content_paths, content_texts, near, known, add,
         paths, texts = list(content_paths), list(content_texts)
         close = [near is None or near[i] for i in range(len(paths))]
         extra = [False] * len(paths)
-    for path, text in subject_passages or ():
+    for item in subject_passages or ():
+        path, text = item[:2]
         paths.append(path)
         texts.append(text)
         close.append(True)
@@ -1206,7 +1295,7 @@ def _text_words(words, family, content_paths, content_texts, near, known, add,
         found = found_at[index]
         if not found:
             continue
-        if extra[index]:
+        if extra[index] and path not in (subject_tables or ()):
             found = {word for word in found if family[word] not in placed}
         hits.setdefault(unit(path), set()).update(found)
         if close[index] and not (held or {}).get(unit(path)):
@@ -1220,7 +1309,8 @@ def _text_words(words, family, content_paths, content_texts, near, known, add,
 
 
 def _weights(query, words, roots, files, content_paths, anchors, headers, ided=(),
-             evidence=None, near=None, content_texts=None, subject_passages=None):
+             evidence=None, near=None, content_texts=None, subject_passages=None,
+             subject_tables=()):
     """{path: weight} of the evidence for each file of `files`; `evidence`
     ({path: set}), when given, gets what each file's weight stands on. `near`
     (nearness()) says which content passages are near the request; `content_texts`
@@ -1290,7 +1380,10 @@ def _weights(query, words, roots, files, content_paths, anchors, headers, ided=(
         held.setdefault(unit(path), set()).update(
             item[5:] for item in why if item.startswith("word:"))
     _text_words(words, family, content_paths, content_texts, near, known, add,
-                subject_passages, held)
+                subject_passages, held, subject_tables)
+    if computing(query):
+        for path in subject_tables or ():
+            add(path, SUBJECT_TABLE_WEIGHT, "subject-table")
     for item in anchors:
         base = item.rstrip("/")
         for path in files:
@@ -1365,7 +1458,9 @@ def _group_of(folder, inside, weight):
 
 def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, within=(),
             max_total=None, headers=None, identified=None, content_scores=None,
-            content_foreign=None, content_texts=None, subject_passages=None):
+            content_foreign=None, content_texts=None, subject_passages=None,
+            subject_tables=(),
+            asked_language=None):
     """The proposal from the search results, all of them already inside the
     caller's scope and visible to them: `files` every file of the scope,
     `content_paths` the content search's passages (one source path each, best
@@ -1412,12 +1507,16 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, wi
             if content_foreign and len(content_foreign) == count else None
         content_texts = [content_texts[i] for i in kept] \
             if content_texts and len(content_texts) == count else None
-        subject_passages = [(path, text) for path, text in subject_passages or ()
-                            if inside_named(path)]
+        subject_passages = [item for item in subject_passages or () if inside_named(item[0])]
+        subject_tables = [path for path in subject_tables if inside_named(path)]
+    content_paths, content_scores, content_foreign, content_texts = \
+        _include_native_copies(content_paths, content_scores, content_foreign, content_texts,
+                               roots, files, asked_language)
     near = nearness(content_paths, content_scores, content_foreign, set(files))
     ided = _id_files(query, roots, files, identified)
     out = _choose(query, roots, files, content_paths, anchors, max_files, bases,
-                  max_total, headers, ided, near, content_texts, subject_passages)
+                  max_total, headers, ided, near, content_texts, subject_passages,
+                  subject_tables)
     return _complete_kinds(_force(out, ided, max_files), query, roots, files, content_paths,
                            max_files)
 
@@ -1553,11 +1652,12 @@ def _content_lead(best, pool, found, by_unit, passages, scored=False):
 
 
 def _choose(query, roots, files, content_paths, anchors, max_files, bases, max_total,
-            headers, ided, near=None, content_texts=None, subject_passages=None):
+            headers, ided, near=None, content_texts=None, subject_passages=None,
+            subject_tables=()):
     words = [w for w in keywords(query) if w not in _TASK_VERBS]
     evidence = {}
     weight = _weights(query, words, roots, files, content_paths, anchors, headers, ided,
-                      evidence, near, content_texts, subject_passages)
+                      evidence, near, content_texts, subject_passages, subject_tables)
     out = _empty(words, max_files, anchors, FROM_FOLDER if bases else FROM_SEARCH)
     if not weight:
         if bases:

@@ -6519,30 +6519,69 @@ def _suggest_passages(query, req_scope, access, within=None):
     passages kept to the files of `within` when given. A search that fails gives
     none (the proposal goes by the file names)."""
     out = {"content_paths": [], "content_scores": None, "content_foreign": None,
-           "content_texts": None, "subject_passages": []}
+           "content_texts": None, "subject_passages": [],
+           "subject_tables": [],
+           "asked_language": llm.detect_lang(query) or None}
+    body = {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
+            "corpus_ids": list(req_scope.corpus_ids), "question": query,
+            "top_k": office_suggest.CONTENT_TOP_K,
+            "max_context_tokens": office_suggest.CONTENT_TOKENS,
+            "access": access.as_rag()}
     try:
-        res = rag_post_json("/rag/search_context",
-                            {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
-                             "corpus_ids": list(req_scope.corpus_ids), "question": query,
-                             "top_k": office_suggest.CONTENT_TOP_K,
-                             "max_context_tokens": office_suggest.CONTENT_TOKENS,
-                             "access": access.as_rag()})
+        res = rag_post_json("/rag/search_context", body)
     except (RagError, OSError, ValueError) as e:
         sys.stderr.write("[adapter] task proposal: content search failed: %s\n" % e)
         return out
     contexts = [c for c in _visible_contexts(res.get("contexts") or [], access)
                 if c.get("source_path") and req_scope.contains_path(c["source_path"])
                 and (within is None or c["source_path"] in within)]
+    if CROSS_LINGUAL:
+        cross = cross_lingual.prepare(query, contexts, llm.detect_lang(query),
+                                      llm.detect_lang, llm.translate_query)
+        if cross.get("alternates"):
+            try:
+                # The request is foreign to the corpus's dominant language. Search its
+                # translated words as the main query; sending the original as only an
+                # alternate let generic English/German documents outrank the actual
+                # corpus by exact-word hits (AM2).
+                res = rag_post_json("/rag/search_context",
+                                    dict(body, question=cross["alternates"][0]))
+                contexts = [c for c in _visible_contexts(res.get("contexts") or [], access)
+                            if c.get("source_path")
+                            and req_scope.contains_path(c["source_path"])
+                            and (within is None or c["source_path"] in within)]
+            except (RagError, OSError, ValueError) as e:
+                sys.stderr.write("[adapter] task proposal: translated search failed: %s\n"
+                                 % e)
+    subject = _subject_passages(query, req_scope, access, within)
+    subject_tables = []
+    if office_suggest.computing(query):
+        tables = [item for item in subject
+                  if workpack.extension(item[0]) in office_suggest.TABLE_EXTENSIONS]
+        if tables:
+            best_subject = max(float(item[2] or 0.0) for item in tables)
+            best_content = max(
+                [float(context.get("score") or 0.0) for context in contexts] or [0.0])
+            held = {context.get("source_path") for context in contexts}
+            for path, text, score in tables:
+                if path not in held and float(score or 0.0) >= \
+                        best_subject - office_suggest.NEAR_SCORE:
+                    subject_tables.append(path)
+                    contexts.append({"source_path": path, "text": text,
+                                     "score": best_content + 0.001,
+                                     "chunk_id": "%s#subject" % path})
+                    held.add(path)
     out["content_paths"] = [c["source_path"] for c in contexts]
     out["content_scores"] = chat_focus.scores_of(contexts)
     out["content_foreign"] = chat_focus.foreign(query, contexts, llm.detect_lang)
     out["content_texts"] = [c.get("text") or "" for c in contexts]
-    out["subject_passages"] = _subject_passages(query, req_scope, access, within)
+    out["subject_passages"] = subject
+    out["subject_tables"] = list(dict.fromkeys(subject_tables))
     return out
 
 
 def _subject_passages(query, req_scope, access, within=None):
-    """AL9: [(path, text)] of a content search for the request's subject words alone
+    """AL9: [(path, text, score)] of a content search for the request's subject words alone
     (office_suggest.subject_query), inside the caller's scope and access, for the
     proposal's word evidence; [] when there are none or the search fails."""
     subject = office_suggest.subject_query(query)
@@ -6558,7 +6597,7 @@ def _subject_passages(query, req_scope, access, within=None):
     except (RagError, OSError, ValueError) as e:
         sys.stderr.write("[adapter] task proposal: subject search failed: %s\n" % e)
         return []
-    return [(c["source_path"], c.get("text") or "")
+    return [(c["source_path"], c.get("text") or "", c.get("score") or 0.0)
             for c in _visible_contexts(res.get("contexts") or [], access)
             if c.get("source_path") and req_scope.contains_path(c["source_path"])
             and (within is None or c["source_path"] in within)]

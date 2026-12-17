@@ -241,7 +241,8 @@ def proposed(question, pool, files, roots, headers=None, lang_of=None, subject=N
                                   content_texts=[c.get("text") or "" for c in pool],
                                   subject_passages=[(c.get("source_path"), c.get("text") or "")
                                                     for c in subject or ()
-                                                    if c.get("source_path")]
+                                                    if c.get("source_path")],
+                                  asked_language=lang_of(question or "") if lang_of else None
                                   ).get("files") or []
 
 

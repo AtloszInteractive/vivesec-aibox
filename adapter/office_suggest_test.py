@@ -286,6 +286,45 @@ class ProposeTest(unittest.TestCase):
                         content_foreign=foreign)
         self.assertEqual(out["files"], files[6:])
 
+    def test_a_superlative_asks_for_tabular_evidence(self):
+        self.assertTrue(s.computing("Miért küldik vissza a legtöbben a termékeinket?"))
+        self.assertTrue(s.computing("Why are most products returned?"))
+        self.assertTrue(s.computing("Warum werden die meisten Produkte zurückgeschickt?"))
+        self.assertEqual(
+            s.subject_query("Miért küldik vissza a legtöbben a termékeinket? "
+                            "Csinálj belőle 4 diás bemutatót a hétfői értekezletre."),
+            "küldik vissza legtöbben termékeinket")
+
+    def test_the_subject_table_beats_many_general_documents(self):
+        guide = ROOT + "/Tudascsomag/06_GYIK"
+        matter = ROOT + "/O3"
+        guides = ["%s/faq_%02d.md" % (guide, i) for i in range(4)]
+        table = matter + "/return_log.xlsx"
+        files = guides + [table, matter + "/product_description.pdf"]
+        query = ("Miért küldik vissza a legtöbben a termékeinket? "
+                 "Csinálj belőle 4 diás bemutatót a hétfői értekezletre.")
+        out = s.propose(
+            query, [ROOT], files, content_paths=guides,
+            content_scores=[0.53, 0.48, 0.47, 0.46],
+            content_texts=["termék vissza"] * 4,
+            subject_passages=[(table, "Termék visszaküldés és oka", 0.436)],
+            subject_tables=[table])
+        self.assertEqual(out["files"], sorted(files[4:]))
+
+    def test_a_native_copy_missing_from_top_k_comes_first(self):
+        # AM2: the content search returned only one Hungarian O1 passage, but the drive
+        # also has the same case/record in English.
+        en = ROOT + "/O1_Carrier_EN"
+        hu = ROOT + "/O1_Fuvarozo_HU"
+        english = ["%s/driver_record_%02d.docx" % (en, i) for i in range(1, 7)]
+        hungarian = ["%s/sofor_adatlap_%02d.docx" % (hu, i) for i in range(1, 7)]
+        files = english + hungarian
+        out = s.propose("Whose licence expires soon?", [ROOT], files,
+                        content_paths=[hungarian[0]], content_scores=[0.58],
+                        content_foreign=[True], asked_language="English",
+                        content_texts=["A jogosítvány érvényessége 2027-03-17."])
+        self.assertEqual(out["files"], english)
+
     def test_a_subject_word_in_the_text_over_frame_words_in_names(self):
         # AL9 (test 22, drive B measured with bge-m3): the drivers' sheets write "okmány"
         # in their text only; an item list ("…_lista.csv") and a "rendezve" note matched

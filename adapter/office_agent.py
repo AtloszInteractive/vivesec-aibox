@@ -4073,6 +4073,9 @@ class Task:
         if any(finding["name"].startswith("item_renewed_") for finding in findings) and \
                 self._drop_renewed(steps):
             findings = self._item_findings(steps)
+        if any(finding["name"].startswith("item_window_missing_") for finding in findings) \
+                and self._mend_window(steps):
+            findings = self._item_findings(steps)
         self._mend_groups(steps, findings)
         self._mend_fields(steps, findings)
         # what remains of the content checks the reviewer got, _content_checks reports
@@ -4516,6 +4519,82 @@ class Task:
                         day = max(latest_records._event_dates(
                             self._histories()[token]["current"]))
                         repaired.append((token, day))
+        return repaired
+
+    def _mend_window(self, steps):
+        """AL8/AM1: fill an incomplete expiry list from the dated source records.
+
+        The model may return an empty table when a request spans several data sheets.
+        The engine has already tied each document row to its holder and removed later
+        renewals, so it can restore only the in-window holder/document/date rows.
+        """
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            outputs.append({"name": step["title"] or step["name"],
+                            "keys": table["columns"],
+                            "columns": labels if len(labels) == len(table["columns"])
+                            else table["columns"], "rows": table["rows"],
+                            "table": step["table"]})
+        by_title = {output["name"]: output for output in outputs}
+        repaired = []
+        for title, missing in renewed_items.missing_records(
+                self.store, self.sources, outputs, self.window, skip=self._own_tables()):
+            output = by_title.get(title)
+            if output is None:
+                continue
+            rows = []
+            for record in missing:
+                values = record.get("values") or {}
+                row = [None] * len(output["columns"])
+                for column, header in enumerate(output["columns"]):
+                    folded = latest_records.fold(header)
+                    if window_checks._DUE_HEADER.search(folded):
+                        row[column] = record["day"].isoformat()
+                    elif re.search(r"torzsszam|employee\s*id|staff\s*id", folded) \
+                            and values.get("employee_id"):
+                        row[column] = values["employee_id"]
+                    elif re.search(r"munkavallalo|holder|employee|driver|nev\b|name\b",
+                                   folded) and values.get("holder"):
+                        row[column] = values["holder"]
+                    elif re.search(r"okmany.*tip|document.*type|okmany\b|document\b|certificate",
+                                   folded) and values.get("document"):
+                        row[column] = values["document"]
+                    elif re.search(r"szam|number|group|csoport", folded) and \
+                            not re.search(r"torzsszam|employee\s*id", folded) and \
+                            values.get("number"):
+                        row[column] = values["number"]
+                    elif re.search(r"issued|kiadva|kiallit", folded) and values.get("issued"):
+                        row[column] = values["issued"]
+                    elif re.search(r"forras|source|file|fajl", folded):
+                        row[column] = renewed_items._file(record.get("path"))
+                holder = any(
+                    row[index] and re.search(
+                        r"munkavallalo|holder|employee|driver|nev\b|name\b",
+                        latest_records.fold(header))
+                    for index, header in enumerate(output["columns"]))
+                document = any(
+                    row[index] and re.search(
+                        r"okmany.*tip|document.*type|okmany\b|document\b|certificate",
+                        latest_records.fold(header))
+                    for index, header in enumerate(output["columns"]))
+                dated = any(
+                    row[index] and window_checks._DUE_HEADER.search(
+                        latest_records.fold(header))
+                    for index, header in enumerate(output["columns"]))
+                if holder and document and dated:
+                    rows.append(row)
+            if not rows:
+                continue
+            try:
+                self.store.append_rows(output["table"], rows)
+            except TableError:
+                continue
+            output["rows"] = self.store.table(output["table"])["rows"]
+            repaired.extend(row for row in rows)
         return repaired
 
     def _item_findings(self, steps):
