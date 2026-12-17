@@ -3653,6 +3653,14 @@ class Task:
         if control["status"] == CHECK_FAILED and not control.get("threshold") and \
                 task_checks.verdict_passed(control["sql"], result):
             control.update(status=CHECK_PASSED, rows=0)
+        if control["status"] == CHECK_FAILED and not control.get("engine"):
+            repaired = sql_repair.null_safe_totals(control["sql"])
+            if repaired:
+                self.store.drop(control["table"])
+                control["table"] = None
+                control["sql"] = repaired[0]
+                self._run_control(control)
+                return
         if control["status"] != CHECK_PASSED or control.get("engine"):
             return
         # R-K6: a pass is a pass only on the rows the query tested
@@ -5217,6 +5225,29 @@ class Task:
                 "the item's), then every item still unpaired by company_key() of the names; "
                 "a differing identifier is a difference to show. Mark as missing only what "
                 "neither finds." % (self.fields_table or "the documents"))
+        if self.records_table:
+            records = self.store.table(self.records_table)
+            for item in document_fields.result_findings(
+                    self.request, sources, records["columns"], records["rows"], outputs):
+                if item["kind"] == "missing_discrepancy":
+                    add(item["name"], "control_record_discrepancy",
+                        "the register/document comparison leaves out a proved discrepancy for "
+                        "%s (%s)" % (item["item"], item["detail"]), 1,
+                        table="Result", items=item["item"], detail=item["detail"])
+                    findings[-1]["hint"] = (
+                        "Include this discrepancy in the result table with the processor and "
+                        "contract reference. Pair each register row and is_own_party document "
+                        "row by identifier, then normalized tax number, then company_key(); "
+                        "compare the fields of that paired row.")
+                else:
+                    add(item["name"], "control_record_false_discrepancy",
+                        "the result calls %s a discrepancy although its register and document "
+                        "rows pair and agree (%s)" % (item["item"], item["detail"]), 1,
+                        table="Result", items=item["item"])
+                    findings[-1]["hint"] = (
+                        "Remove this false discrepancy. A differing spelling of a company "
+                        "name is not a gap after the identifier or normalized tax number "
+                        "pairs the same register and document rows.")
         return findings
 
     def _name_variants(self, steps):

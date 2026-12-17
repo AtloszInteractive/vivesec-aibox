@@ -41,12 +41,15 @@ MAX_ID_ROWS = 2         # a document writing more items' identifiers is a list, 
 
 # The headers of columns that hold a text by design (a clause, a quote, a note, a reason).
 _TEXT_HEADER = re.compile(
-    r"szoveg|idezet|mondat|rendelkez|kikotes|\bpont\b|klauzul|megjegyz|leiras|indok|"
+    r"szoveg|idezet|mondat|rendelkez|kikotes|\bpont\b|klauzul|megjegyz|leiras|megnevez|"
+    r"allaspont|tartalek|naplobejegyz|indok|"
     r"magyaraz|forras|bizonyit|reszlet|eszrevetel|"
     r"\btext|quote|sentence|clause|provision|wording|\bnote|comment|remark|descri|reason|"
-    r"explan|evidence|source|basis|detail|finding|"
-    r"wortlaut|zitat|\bsatz|klausel|bestimmung|bemerk|beschreib|begrund|quelle|"
-    r"tekst|citat|saetning|bestemmelse|bemaerk|beskriv|kilde")
+    r"explan|evidence|source|basis|detail|finding|designation|log entry|approved position|"
+    r"fallback|standpunkt|reserve|"
+    r"wortlaut|zitat|\bsatz|klausel|bestimmung|bemerk|beschreib|bezeichn|begrund|quelle|"
+    r"ruckfall|logeintrag|"
+    r"tekst|citat|saetning|bestemmelse|bemaerk|beskriv|kilde|holdning|reserveposition")
 # The headers of an identifier column (a tax number, a registration number).
 _ID_HEADER = re.compile(
     r"adoszam|adoazonosit|cegjegyzek|nyilvantartasi szam|"

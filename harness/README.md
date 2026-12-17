@@ -356,6 +356,22 @@ python usecase_eval.py faq --out D:\eval\faq-35 --code D:\eval\code-cd5f91f
 python usecase_eval.py faq --out D:\eval\faq-35-tudastar --code D:\eval\code-cd5f91f --folder Tudastar
 ```
 
+**Tudáscsomag v3, angol és német kérdés magyar forráson.** A
+`knowledge_pack_v3.json` 14 angol, 10 magyar és 6 német kérdést, valamint a K24
+kifogáskezelési esetet tartalmazza, mindet `must_find` forráskódokkal és független
+`traps` csapdákkal. Az `knowledge_pack_eval.py` a megadott HU csomag összes
+markdown fájlját egy RAG `sqlite-vec` tárba indexeli, az adapter
+`chat_focus` útját futtatja, és jelenti a top-k forrásteljesítést. `VIVESEC_BACKEND=ollama`
+és `OLLAMA_URL` mellett a valódi bge-m3 beágyazást használja; `--answers` a qwen
+válaszát, nyelvét és a „nem találtam” kaput is méri.
+
+```powershell
+python knowledge_pack_eval.py --pack D:\forras\HU --out D:\eval\knowledge-v3 `
+  --persist D:\eval\knowledge-v3.sqlite --answers
+python knowledge_pack_eval.py --pack D:\forras\HU --out D:\eval\knowledge-en11 `
+  --persist D:\eval\knowledge-v3.sqlite --answers --ids en11 en12
+```
+
 ## Sablon-mintakészlet (E32, S0)
 
 Szintetikus mintakészlet és pontozó a sablonkitöltéshez (R-M2, R-Kö5, R-M1). Kitalált cég

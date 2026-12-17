@@ -1171,6 +1171,23 @@ TEXT = {
         "dets identifikator eller navn (skrevet: {items})",
         "{table}: ein Element gilt nur dann als ohne Gegenstück, wenn kein Dokument seine "
         "Kennung oder seinen Namen schreibt (geschrieben: {items})"),
+    "control_record_discrepancy": (
+        "{table}: every discrepancy proved by the processor register and its documents is "
+        "in the result ({items}: {detail})",
+        "{table}: a nyilvántartás és a dokumentumok által bizonyított minden eltérés szerepel "
+        "az eredményben ({items}: {detail})",
+        "{table}: alle forskelle, der er dokumenteret af behandlingsfortegnelsen og dens "
+        "dokumenter, er i resultatet ({items}: {detail})",
+        "{table}: Jede durch das Verarbeitungsverzeichnis und seine Dokumente belegte "
+        "Abweichung steht im Ergebnis ({items}: {detail})"),
+    "control_record_false_discrepancy": (
+        "{table}: an item paired to an agreeing document is not listed as a discrepancy "
+        "({items})",
+        "{table}: az egyező dokumentumhoz párosított tétel nem szerepel eltérésként ({items})",
+        "{table}: et element, der er parret med et ensartet dokument, vises ikke som en "
+        "afvigelse ({items})",
+        "{table}: Ein mit einem übereinstimmenden Dokument gepaartes Element wird nicht als "
+        "Abweichung aufgeführt ({items})"),
     "control_header_cells": (
         "{table}: the cells hold values, not a header or a heading ({items})",
         "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",
@@ -1686,28 +1703,33 @@ _SUFFIX = re.compile(r"(\d%?)-(?=[^\W\d_])")
 
 def _readings(body):
     """(value, decimals) of every way to read a written number."""
-    plain = re.sub(r"[ \u00a0\u202f]", "", body)
-    spaced = plain != body
-    dots, commas = plain.count("."), plain.count(",")
-    if not dots and not commas:
-        return [(float(plain), 0)]
-    if dots and commas:
-        point = "." if plain.rfind(".") > plain.rfind(",") else ","
-        other = "," if point == "." else "."
-        whole, _, fraction = plain.replace(other, "").partition(point)
-        return [(float(whole + "." + fraction), len(fraction))]
-    mark = "." if dots else ","
-    parts = plain.split(mark)
-    if spaced:
-        # the spaces group the thousands, so the mark is the decimal point
-        return [(float(parts[0] + "." + parts[1]), len(parts[1]))] if len(parts) == 2 else []
-    grouped = all(len(part) == 3 for part in parts[1:])
-    found = []
-    if grouped:
-        found.append((float("".join(parts)), 0))
-    if len(parts) == 2:
-        found.append((float(parts[0] + "." + parts[1]), len(parts[1])))
-    return found
+    try:
+        plain = re.sub(r"[ \u00a0\u202f]", "", body)
+        spaced = plain != body
+        dots, commas = plain.count("."), plain.count(",")
+        if not dots and not commas:
+            return [(float(plain), 0)]
+        if dots and commas:
+            point = "." if plain.rfind(".") > plain.rfind(",") else ","
+            other = "," if point == "." else "."
+            whole, _, fraction = plain.replace(other, "").partition(point)
+            return [(float(whole + "." + fraction), len(fraction))]
+        mark = "." if dots else ","
+        parts = plain.split(mark)
+        if spaced:
+            # the spaces group the thousands, so the mark is the decimal point
+            return [(float(parts[0] + "." + parts[1]), len(parts[1]))] \
+                if len(parts) == 2 else []
+        grouped = all(len(part) == 3 for part in parts[1:])
+        found = []
+        if grouped:
+            found.append((float("".join(parts)), 0))
+        if len(parts) == 2:
+            found.append((float(parts[0] + "." + parts[1]), len(parts[1])))
+        return found
+    except (ValueError, OverflowError):
+        # Comma-separated identifiers such as "6.1,6.2,6.3" are not figures.
+        return []
 
 
 class Grounding:

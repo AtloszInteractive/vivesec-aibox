@@ -26,10 +26,25 @@ class TargetTest(unittest.TestCase):
         self.assertEqual(cross_lingual.target("", mostly, lang_of), "")
         self.assertEqual(cross_lingual.target("English", [ctx("?? a")], lang_of), "")
         self.assertEqual(cross_lingual.target("English", [ctx("hu a")], lang_of), "")
-        # Under half of the passages of a known language: not the corpus's language.
+        # A minority other language stays useful beside passages in the question's
+        # language: an English distractor folder must not suppress Hungarian.
         split = [ctx("hu a"), ctx("hu b"), ctx("en c"), ctx("en d"), ctx("en e")]
         self.assertEqual(cross_lingual.target("German", split, lang_of), "English")
-        self.assertEqual(cross_lingual.target("English", split, lang_of), "")
+        self.assertEqual(cross_lingual.target("English", split, lang_of), "Hungarian")
+
+    def test_two_foreign_languages_keep_the_question_searchable_in_both(self):
+        passages = [ctx("en a"), ctx("en b"), ctx("en c"),
+                    ctx("hu d"), ctx("hu e"), ctx("hu f")]
+        self.assertEqual(cross_lingual.targets("German", passages, lang_of),
+                         ["English", "Hungarian"])
+        asked = []
+        translated = cross_lingual.prepare(
+            "Wo ist es?", passages, "German", lang_of,
+            lambda text, lang: asked.append(lang) or "translated " + lang)
+        self.assertEqual(asked, ["English", "Hungarian"])
+        self.assertEqual(translated,
+                         {"lang": "English",
+                          "alternates": ["translated English", "translated Hungarian"]})
 
     def test_prepare_translates_once_and_fails_open(self):
         asked = []

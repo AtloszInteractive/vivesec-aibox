@@ -68,6 +68,10 @@ POOL_TOKENS = 16000
 # X42: the passages a kind of document the question sets beside another one
 # (office_suggest.DOC_KINDS) gets at least, when the focus holds files of it.
 KIND_PASSAGES = 2
+# The adapter cuts a wide 20-passage pool to the final chat size again. Match the
+# RAG's default closeness so three passages of one file do not crowd out the
+# question's second document in a final top 8.
+DOCUMENT_SPREAD_MARGIN = 0.08
 # AK13: how much of a passage its language is told from.
 PASSAGE_SAMPLE = 2000
 # R-K11: what the chat's searches ask the RAG for besides the question: the
@@ -198,8 +202,32 @@ def folders_of(paths, roots):
 def _cut(contexts, top_k, max_tokens):
     """The RAG's own cut: best first, a passage over the budget skipped, at most top_k;
     a presentation's or summary's passage after the primary ones (source_kind, 40/7)."""
+    contexts = secondary_source.primary_first(contexts, top_k)
+    if top_k >= 6 and len(contexts) > top_k:
+        cap = 1
+        chosen = list(range(top_k))
+        counts = {}
+        for i in chosen:
+            path = contexts[i].get("source_path")
+            counts[path] = counts.get(path, 0) + 1
+        best = max(float(contexts[i].get("score") or 0.0) for i in chosen)
+        for i in range(top_k, len(contexts)):
+            crowded = [path for path, count in counts.items() if count > cap]
+            path = contexts[i].get("source_path")
+            if (not crowded or path in counts
+                    or float(contexts[i].get("score") or 0.0) < best - DOCUMENT_SPREAD_MARGIN):
+                continue
+            source = max(crowded, key=lambda value: counts[value])
+            drop = max(j for j in chosen if contexts[j].get("source_path") == source)
+            chosen.remove(drop)
+            counts[source] -= 1
+            chosen.append(i)
+            counts[path] = 1
+        picked = set(chosen)
+        contexts = [contexts[i] for i in sorted(picked)] + [
+            context for i, context in enumerate(contexts) if i not in picked]
     out, used = [], 0
-    for context in secondary_source.primary_first(contexts, top_k):
+    for context in contexts:
         est = estimate_tokens(context.get("text"))
         if out and used + est > max_tokens:
             continue
