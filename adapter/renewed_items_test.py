@@ -184,7 +184,7 @@ class AgentTest(unittest.TestCase):
                      if (c["wording"] or {}).get("key") == "control_item_renewed_dropped"]
         self.assertEqual(control["status"], office_agent.CHECK_PASSED)
 
-    def test_an_empty_window_list_is_repaired_from_real_source_text(self):
+    def test_an_empty_window_list_is_given_to_the_model_but_never_repaired_by_engine(self):
         store = TableStore()
         self.addCleanup(store.close)
         common = (
@@ -194,9 +194,19 @@ class AgentTest(unittest.TestCase):
             "| **Okmány** | **Szám / csoport** | **Kiállítva** | **Érvényes** |\n"
             "| --- | --- | --- | --- |\n"
             "| %s | %s | 2022. 01. 01. | %s |\n")
+        items = [
+            ("csonka", "Csonka Imre", "GKI-kártya", "GKI-1", "2027. 01. 14."),
+            ("farkas_medical", "Farkas Zoltán", "Orvosi alkalmassági igazolás",
+             "2. csoport", "2027. 02. 03."),
+            ("illes", "Illés Norbert", "Vezetői engedély", "CD-1", "2027. 02. 26."),
+            ("farkas_gki", "Farkas Zoltán", "GKI-kártya", "GKI-2", "2027. 03. 17."),
+            ("lukacs", "Lukács Dénes", "Orvosi alkalmassági igazolás",
+             "2. csoport", "2027. 03. 28."),
+        ]
         texts = [
-            ("/d/O1/csonka.docx", common % (
-                "Csonka Imre", "GKI-kártya", "GKI-1", "2027. 01. 14.")),
+            ("/d/O1/%s.docx" % file, common % (holder, document, number, day))
+            for file, holder, document, number, day in items
+        ] + [
             ("/d/O1/gulyas.docx", common % (
                 "Gulyás Attila", "Orvosi alkalmassági igazolás", "2. csoport",
                 "2027. 01. 22.")),
@@ -206,21 +216,29 @@ class AgentTest(unittest.TestCase):
              "Állapot\n\nmegújítva 2026. 12. 08.\n"),
         ]
         model = ScriptedModel(
-            plan(step("list", "expiring", uses=["csonka", "gulyas", "renewals"],
+            plan(step("list", "expiring", uses=["documents"],
                       output=True, title="Lejáró okmányok")),
             sql("SELECT '' AS nev, '' AS torzsszam, '' AS okmany, "
                 "'' AS szam_csoport, '' AS kiallita, '' AS lejarat, "
                 "'' AS forras WHERE 0"),
             json.dumps({"cause": "-", "fixes": []}))
         result = office_agent.run(
-            "Kinek jár le valamelyik okmánya a következő 90 napban? "
+            "Kinek jár le valamelyik okmánya 2027. március 31-ig? "
             "Lejárat szerint rendezve.", store, "WORK PACK", texts, model=model,
             lang="Hungarian", methods=False, rules=False, today=D(2026, 12, 15))
         table = store.table(result["steps"][0]["table"])
-        self.assertEqual(table["rows"], [
-            ["Csonka Imre", "TF-TEST", "GKI-kártya", "GKI-1",
-             "2022. 01. 01.", "2027-01-14", "csonka.docx"]])
-        self.assertEqual(result["status"], office_agent.DONE)
+        fix_prompt = model.calls[-1]["user"]
+        self.assertIn("item_window_missing", fix_prompt)
+        for _, holder, document, _, day in items:
+            self.assertIn(holder, fix_prompt)
+            self.assertIn(document, fix_prompt)
+            self.assertIn(day.replace(". ", "-").rstrip("."), fix_prompt)
+        self.assertEqual(table["rows"], [])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        failed = [control for control in result["controls"]
+                  if control["status"] == office_agent.CHECK_FAILED]
+        self.assertTrue(any((control.get("wording") or {}).get("key") ==
+                            "control_window_missing" for control in failed))
 
 
 if __name__ == "__main__":

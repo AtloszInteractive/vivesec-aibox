@@ -4081,9 +4081,6 @@ class Task:
         if any(finding["name"].startswith("item_renewed_") for finding in findings) and \
                 self._drop_renewed(steps):
             findings = self._item_findings(steps)
-        if any(finding["name"].startswith("item_window_missing_") for finding in findings) \
-                and self._mend_window(steps):
-            findings = self._item_findings(steps)
         self._mend_groups(steps, findings)
         self._mend_fields(steps, findings)
         # what remains of the content checks the reviewer got, _content_checks reports
@@ -4529,82 +4526,6 @@ class Task:
                         repaired.append((token, day))
         return repaired
 
-    def _mend_window(self, steps):
-        """AL8/AM1: fill an incomplete expiry list from the dated source records.
-
-        The model may return an empty table when a request spans several data sheets.
-        The engine has already tied each document row to its holder and removed later
-        renewals, so it can restore only the in-window holder/document/date rows.
-        """
-        outputs = []
-        for step in steps:
-            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
-                continue
-            table = self.store.table(step["table"])
-            labels = [label["label"] for label in self.store.column_labels(step["table"])]
-            outputs.append({"name": step["title"] or step["name"],
-                            "keys": table["columns"],
-                            "columns": labels if len(labels) == len(table["columns"])
-                            else table["columns"], "rows": table["rows"],
-                            "table": step["table"]})
-        by_title = {output["name"]: output for output in outputs}
-        repaired = []
-        for title, missing in renewed_items.missing_records(
-                self.store, self.sources, outputs, self.window, skip=self._own_tables()):
-            output = by_title.get(title)
-            if output is None:
-                continue
-            rows = []
-            for record in missing:
-                values = record.get("values") or {}
-                row = [None] * len(output["columns"])
-                for column, header in enumerate(output["columns"]):
-                    folded = latest_records.fold(header)
-                    if window_checks._DUE_HEADER.search(folded):
-                        row[column] = record["day"].isoformat()
-                    elif re.search(r"torzsszam|employee\s*id|staff\s*id", folded) \
-                            and values.get("employee_id"):
-                        row[column] = values["employee_id"]
-                    elif re.search(r"munkavallalo|holder|employee|driver|nev\b|name\b",
-                                   folded) and values.get("holder"):
-                        row[column] = values["holder"]
-                    elif re.search(r"okmany.*tip|document.*type|okmany\b|document\b|certificate",
-                                   folded) and values.get("document"):
-                        row[column] = values["document"]
-                    elif re.search(r"szam|number|group|csoport", folded) and \
-                            not re.search(r"torzsszam|employee\s*id", folded) and \
-                            values.get("number"):
-                        row[column] = values["number"]
-                    elif re.search(r"issued|kiadva|kiallit", folded) and values.get("issued"):
-                        row[column] = values["issued"]
-                    elif re.search(r"forras|source|file|fajl", folded):
-                        row[column] = renewed_items._file(record.get("path"))
-                holder = any(
-                    row[index] and re.search(
-                        r"munkavallalo|holder|employee|driver|nev\b|name\b",
-                        latest_records.fold(header))
-                    for index, header in enumerate(output["columns"]))
-                document = any(
-                    row[index] and re.search(
-                        r"okmany.*tip|document.*type|okmany\b|document\b|certificate",
-                        latest_records.fold(header))
-                    for index, header in enumerate(output["columns"]))
-                dated = any(
-                    row[index] and window_checks._DUE_HEADER.search(
-                        latest_records.fold(header))
-                    for index, header in enumerate(output["columns"]))
-                if holder and document and dated:
-                    rows.append(row)
-            if not rows:
-                continue
-            try:
-                self.store.append_rows(output["table"], rows)
-            except TableError:
-                continue
-            output["rows"] = self.store.table(output["table"])["rows"]
-            repaired.extend(row for row in rows)
-        return repaired
-
     def _item_findings(self, steps):
         self._date_order(steps)
         omitted, contradicted, misaligned = self._cross_check(steps)
@@ -4894,9 +4815,13 @@ class Task:
                 "left out."
         # AL8 (.69, O1 EN: Csonka's and Farkas's GKI cards left out): the sources' validity
         # dates within the window that no row of the list carries (renewed ones aside)
+        parsed_missing = dict(renewed_items.missing_records(
+            self.store, self.sources, outputs, self.window, skip=self._own_tables()))
         for title, gone in renewed_items.missed(self.store, self.sources, outputs,
                                                 self.window, skip=self._own_tables()):
             items = renewed_items.missed_shown(gone)
+            records = parsed_missing.get(title) or []
+            detail = renewed_items.records_shown(records)
             add("item_window_missing_" + title, "control_window_missing",
                 "%s: the sources hold items whose validity ends within the request's period "
                 "(%s, until %s), but no row lists them: %s" % (
@@ -4906,7 +4831,8 @@ class Task:
             findings[-1]["hint"] = "Read every dated item of every file (a data sheet holds " \
                 "several documents, each a row of its own) and keep each whose date is within " \
                 "the period; an item renewed later (a later record of the same holder's " \
-                "document) is judged by its latest date."
+                "document) is judged by its latest date. Re-read and list these complete " \
+                "source records: %s." % detail
         # AL8 (.69, O1 EN): rows dated after the window the request names, and a list asked
         # in date order that is not in it (the engine orders an output whose date column
         # it can tell, _date_order; this is what is left)

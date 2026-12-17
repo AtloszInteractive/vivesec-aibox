@@ -523,5 +523,24 @@ def missing_records(store, texts, outputs, window, skip=()):
     return out
 
 
+def records_shown(records):
+    """Complete holder/document/number/date records for a model correction hint."""
+    out = []
+    for record in records[:MAX_ITEMS]:
+        values = record.get("values") or {}
+        parts = [
+            ("holder", values.get("holder")),
+            ("employee_id", values.get("employee_id")),
+            ("document", values.get("document") or record.get("label")),
+            ("number", values.get("number")),
+            ("issued", values.get("issued")),
+            ("expiry", record["day"].isoformat()),
+            ("file", _file(record.get("path"))),
+        ]
+        out.append("{%s}" % ", ".join("%s=%s" % (key, value)
+                                     for key, value in parts if value not in (None, "")))
+    return "; ".join(out) or "-"
+
+
 def missed_shown(gone):
     return "; ".join("%s, %s: %s" % (name, kind, day.isoformat()) for name, kind, day in gone)
