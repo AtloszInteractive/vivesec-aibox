@@ -483,6 +483,46 @@ class DescribeTest(unittest.TestCase):
         self.assertFalse(any("counts the tables do not" in call["user"]
                              for call in model.calls))
 
+    def test_a_prose_total_or_currency_against_the_result_is_failed_not_rewritten(self):
+        result = fake_result(controls=[])
+        result["tables"] = [{
+            "name": "Visszaküldési okok", "table": "returns", "origin": "plan",
+            "step": "returns", "columns": [
+                "Ok-kategoria", "Darabszám", "Összeg (Ft)", "Arány (%)"],
+            "keys": ["reason", "count", "amount", "share"], "formats": None,
+            "rows": [
+                ["MÉRET", 8, 249920, 33.3],
+                ["MINŐSÉG", 5, 146950, 20.8],
+                ["SZÍN", 4, 98960, 16.7],
+                ["Összesen", 24, 708760, 100.0],
+            ],
+        }]
+        for summary, kind in (
+                ("A 24 tételből 8 méretes, 5 sérült; a visszatérítés "
+                 "összesen 691 760 Ft.", "amount"),
+                ("A 24 tételből 8 méretes, 5 sérült; a visszatérítés "
+                 "összesen 708 760 USD.", "currency")):
+            with self.subTest(kind=kind):
+                wrong = editor(summary=summary, sections=[{
+                    "heading": "Összegzés",
+                    "text": "A Gerecse kabát 24-ből 9 alkalommal került vissza; "
+                            "a 7/9 méretprobléma közül 5 sérült.",
+                    "tables": ["t1"],
+                }])
+                model = agent_test.ScriptedModel(wrong, wrong)
+                report = tr.describe(result, model, texts=[
+                    ("report-source.txt", "Hibás összeg: 691 760 Ft.")])
+                self.assertIn("monetary totals or currencies", model.calls[1]["user"])
+                self.assertEqual(report["summary"], summary)
+                self.assertEqual(report["status"], "partial")
+                self.assertEqual(result["status"], "partial")
+                self.assertTrue(any(
+                    control["status"] == "failed" and
+                    control.get("wording", {}).get("key") == "control_prose_total"
+                    for control in report["controls"]))
+                self.assertTrue(any(
+                    item["kind"] == kind for item in report["editor"]["total_claims"]))
+
     def test_a_ranking_other_than_the_tables_own_is_asked_again_then_left_out(self):
         # 44/3 (AF4): the second of the table left out of "the largest decreases"
         result = fake_result(controls=[])

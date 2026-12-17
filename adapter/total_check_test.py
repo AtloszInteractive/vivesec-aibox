@@ -3,6 +3,7 @@
   Push-Location adapter; python -m unittest total_check_test; Pop-Location
 """
 import unittest
+from decimal import Decimal
 
 import total_check
 
@@ -19,6 +20,17 @@ TABLE = ("| Order | Date | Net (USD) |\n|---|---|---|\n"
 
 
 class TotalCheckTest(unittest.TestCase):
+    TABLES = [{
+        "name": "Visszaküldési okok",
+        "columns": ["Ok", "Darabszám", "Összeg (Ft)", "Pénznem"],
+        "rows": [
+            ["MÉRET", 8, 249920, "HUF"],
+            ["MINŐSÉG", 5, 146950, "HUF"],
+            ["SZÍN", 4, 98960, "HUF"],
+            ["Összesen", 24, 708760, "HUF"],
+        ],
+    }]
+
     def test_the_demo_box_total_of_four_orders_is_set_to_their_sum(self):
         for text in (ORDERS, TABLE):
             self.assertEqual([("13,999", "14,001")],
@@ -57,6 +69,25 @@ class TotalCheckTest(unittest.TestCase):
             self.assertEqual([], total_check.found(text), text)
         # a total the sources write (the register's own sum over more orders)
         self.assertEqual([], total_check.found(ORDERS, ["Net total of Acme: 13,999 USD"]))
+
+    def test_report_total_is_held_to_the_result_table_amount_and_currency(self):
+        self.assertEqual([], total_check.table_claims(
+            "Összesen 708 760 Ft került visszatérítésre.", self.TABLES))
+        wrong = total_check.table_claims(
+            "A visszatérített összeg összesen 691 760 Ft.", self.TABLES)
+        self.assertEqual((wrong[0]["kind"], wrong[0]["written"], wrong[0]["values"]),
+                         ("amount", "691 760", [Decimal("708760")]))
+        mixed = total_check.table_claims(
+            "The total refunded amount is USD 708,760 HUF.", self.TABLES)
+        self.assertEqual(mixed[0]["kind"], "currency")
+        self.assertEqual(mixed[0]["unit"], "huf/usd")
+        subtotal = total_check.table_claims(
+            "Subtotal: 691 760 Ft.", self.TABLES)
+        self.assertEqual(subtotal[0]["kind"], "amount")
+
+    def test_report_counts_without_money_are_not_table_total_claims(self):
+        self.assertEqual([], total_check.table_claims(
+            "Méret: 8/24 return records; 7/9 coat records; 5 damaged.", self.TABLES))
 
 
 if __name__ == "__main__":
