@@ -100,6 +100,9 @@ PROMPT = (
     "The query computes the whole answer:\n"
     "- grouping and counting: GROUP BY, COUNT(*), COUNT(DISTINCT column), SUM, HAVING (\"which "
     "X appears with more than one Y\" = GROUP BY X HAVING COUNT(DISTINCT Y) > 1);\n"
+    "- when the question asks which X has the same identifier Y on more than one Z, group "
+    "by X and Y (one row per identifier), and test COUNT(DISTINCT Z) > 1; do not merge "
+    "the identifiers of X into one result row;\n"
     "{pairing}"
     "- a record with an empty value stays out of a grouping or pairing by that column "
     "(column IS NOT NULL AND column <> ''), never out of a count or sum by another "
@@ -398,7 +401,6 @@ _QUALIFIER = re.compile(r'(?<![\w."])(?:\w+)\s*\.\s*(?=["`\[]?[^\W\d]\w*)')
 _ALIAS = re.compile(r'(?is)\s*(?:as\s+)?["`\[]?([^\W\d]\w*)["`\]]?\s*(?=,|\bfrom\b|$)')
 _TIMES_AFTER = re.compile(r"(?s)\s*\*\s*(\d+(?:\.\d+)?)")
 _TIMES_BEFORE = re.compile(r"(?s)(\d+(?:\.\d+)?)\s*\*\s*$")
-_JOINED = re.compile(r'(?is)\bjoin\b|\bfrom\s+["`\[]?\w+["`\]]?(?:\s+(?:as\s+)?\w+)?\s*,')
 _COLUMN_ARG = re.compile(r'(?s)^\s*(?:\w+\s*\.\s*)?["`\[]?(\w+)["`\]]?\s*$')
 _ITEM_START = re.compile(r"(?is)(?:,|\bselect|\bselect\s+distinct|\ball)\s*$")
 # a share (x 100) or a cast to a decimal (x 1.0) is no quantity of its own
@@ -502,12 +504,11 @@ def _column_total(loaded, arg, rows=None, expression=False):
 
 def multiplied(loaded, sql, result):
     """53/2 (AK7): [{column, kind, row, value, bound, why}] of the figures of a result no
-    computation that counts each record once gives: over a join, a count above the
-    records of the tables (in one row or all rows together) or above the records its row
-    rests on, a sum above its column's total over the same records; and any count
-    multiplied by a constant (a quantity no column holds)."""
+    computation that counts each record once gives: a count above the records of the
+    tables (in one row or all rows together) or above the records its row rests on, a sum
+    above its column's total over the same records; and any count multiplied by a
+    constant (a quantity no column holds)."""
     columns = result["columns"]
-    joined = bool(_JOINED.search(sql or ""))
     records = max((n for _, _, n in loaded.tables), default=0)
     rows_at = columns.index(ROWS_COLUMN) if ROWS_COLUMN in columns else None
     found = []
@@ -517,8 +518,6 @@ def multiplied(loaded, sql, result):
         if spec["kind"] == "scaled":
             found.append(dict(spec, row="", value=None, bound=None,
                               why="a count multiplied by %s" % _shown(spec["factor"])))
-            continue
-        if not joined:
             continue
         values = [(row, _number(row[at])) for row in result["rows"]]
         values = [(row, v) for row, v in values if v is not None]
@@ -572,6 +571,47 @@ def _without(result, drop):
     keep = [i for i, c in enumerate(result["columns"]) if c not in drop]
     return dict(result, columns=[result["columns"][i] for i in keep],
                 rows=[[row[i] for i in keep] for row in result["rows"]])
+
+
+def _split_group(parts):
+    """Comma-separated GROUP BY terms, without splitting commas in expressions."""
+    out, start, depth, quote = [], 0, 0, None
+    for at, char in enumerate(parts):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "\"'`":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            out.append(parts[start:at].strip())
+            start = at + 1
+    out.append(parts[start:].strip())
+    return [part for part in out if part]
+
+
+def _group_indexes(sql, columns):
+    """Result columns that are direct or positional GROUP BY keys."""
+    names = {str(column).lower(): at for at, column in enumerate(columns)}
+    found = set()
+    direct = re.compile(
+        r'(?is)^\s*(?:(?:\w+)\s*\.\s*)?["`\[]?([^\W\d]\w*)["`\]]?\s*$')
+    for clause in group_checks._clauses([sql or ""]):
+        for part in _split_group(clause):
+            if part.isdigit():
+                index = int(part) - 1
+                if 0 <= index < len(columns):
+                    found.add(index)
+                continue
+            match = direct.match(part)
+            if match:
+                index = names.get(match.group(1).lower())
+                if index is not None:
+                    found.add(index)
+    return sorted(found)
 
 
 def compute(question, standalone, sources, visible, model, truncated=False, cache=None,
@@ -717,16 +757,19 @@ def _keyless_note(loaded, sql):
 def _contexts(loaded, result, computes, from_text, truncated, info, left_out=()):
     names = result["columns"]
     keep = [i for i, n in enumerate(names) if n != ROWS_COLUMN]
+    group_indexes = _group_indexes(info.get("sql"), names)
+    key_indexes = group_indexes or ([keep[0]] if keep else [])
     rows_at = names.index(ROWS_COLUMN) if ROWS_COLUMN in names else (
         names.index("row") if "row" in names else None)
     one_table = loaded.tables[0][0] if len(loaded.tables) == 1 else None
     cited, lines, labels = [], [], []
-    dropped = 0
+    dropped, dropped_keys = 0, set()
     for row in result["rows"]:
-        if keep and (row[keep[0]] is None or
-                     (isinstance(row[keep[0]], str) and not row[keep[0]].strip())):
+        empty_keys = [at for at in key_indexes if group_checks.empty(row[at])]
+        if empty_keys:
             # An empty value is no group (test 20, 15.: the tickets with no lot).
             dropped += 1
+            dropped_keys.update(names[at] for at in empty_keys)
             continue
         ids = []
         for n in _row_numbers(row[rows_at]) if rows_at is not None else []:
@@ -761,7 +804,8 @@ def _contexts(loaded, result, computes, from_text, truncated, info, left_out=())
                      "covers the first %d." % info["records"])
     if dropped:
         notes.append("%d result row%s with an empty %s left out: an empty value is no group."
-                     % (dropped, "" if dropped == 1 else "s", names[keep[0]]))
+                     % (dropped, "" if dropped == 1 else "s",
+                        ", ".join(sorted(dropped_keys))))
     if left_out:
         notes.append("The box left out %s: the query counted records more than once (a join "
                      "repeats a record for each row it matches) or made up a quantity no "
@@ -789,8 +833,9 @@ def _contexts(loaded, result, computes, from_text, truncated, info, left_out=())
     folder = (first_source.get("folders") or [""])[0]
     path = first_row["path"].rsplit("/", 1)[0] if first_row else "%s/~records/%s" % (
         folder, first_source.get("id"))
+    display = [" | ".join(names[i] for i in keep)] + lines[:3] if lines else body[:1]
     contexts = [{"text": "\n".join([head] + notes + body),
-                 "display": "\n".join(lines[:3]) or body[0],
+                 "display": "\n".join(display),
                  "source_path": path, "title": first_source.get("title") or "records",
                  "corpus_id": (first_row or {}).get("corpus_id"), "page_number": None,
                  "chunk_id": None, "score": 1.0, "origin": ORIGIN,

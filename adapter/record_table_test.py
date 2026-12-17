@@ -68,6 +68,46 @@ def source(rows=None, visible_rows=None, from_text=0):
                      for i, r in enumerate(rows)]}
 
 
+M10_HEADERS = {
+    "HU": ["Jegyszám", "Dátum", "Gyártósor", "Gép azonosító", "Gép neve", "Hibakód",
+           "Hiba leírása", "Karbantartó", "Alkatrész", "Beszállító",
+           "Alkatrész tétel", "Állásidő (perc)", "Lezárva"],
+    "EN": ["Ticket no.", "Date", "Line", "Machine ID", "Machine name", "Fault code",
+           "Fault description", "Technician", "Part", "Supplier", "Part lot",
+           "Downtime (min)", "Closed"],
+}
+
+
+def m10_source(language):
+    """120 synthetic records with the real HU/EN CSV shape, not the customer values."""
+    qualified = [
+        ("L1", "Lot-A", 100), ("L2", "Lot-A", 120),
+        ("L4", "Lot-A", 140), ("L1", "Lot-A", 180),
+        ("L2", "Lot-B", 100), ("L4", "Lot-B", 95), ("L1", "Lot-B", 110),
+    ]
+    rows = [["T-%03d" % (i + 1), "2026-10-01", line, "M-%d" % i, "Press",
+             "F1", "test fault", "K. Anna", "Valve", "Túzok Hidraulika Kft.",
+             lot, str(downtime), "Yes"]
+            for i, (line, lot, downtime) in enumerate(qualified)]
+    for i in range(8):
+        rows.append(["T-%03d" % (len(rows) + 1), "2026-10-02", "L%d" % (i % 4 + 1),
+                     "T-%d" % i, "Trap", "F2", "blank lot", "K. Béla", "Seal",
+                     "Réti Alkatrész Bt.", "", str(10 + i), "Yes"])
+    while len(rows) < 120:
+        n = len(rows)
+        rows.append(["T-%03d" % (n + 1), "2026-10-03", "L%d" % (n % 4 + 1),
+                     "F-%d" % n, "Filler", "F%d" % n, "other", "K. Cecil",
+                     "Part", "Egyedi %03d Kft." % n, "X-%03d" % n,
+                     str(5 + n % 10), "Yes"])
+    columns = M10_HEADERS[language]
+    return {"id": "fault_tickets", "title": "Fault tickets", "label": {},
+            "key_columns": [columns[0]], "columns": columns, "count": len(rows),
+            "from_text": 0, "folders": [FOLDER],
+            "rows": [{"record": "m10:%d" % i, "path": "%s/~records/fault_tickets/%04d"
+                      % (FOLDER, i), "corpus_id": "c1", "title": "Fault tickets",
+                      "values": row} for i, row in enumerate(rows)]}
+
+
 REPEAT_SQL = (
     "SELECT a.karbantarto AS karbantarto, count(*) AS esetek, "
     "group_concat(a._row || ',' || b._row) AS record_rows "
@@ -152,6 +192,31 @@ class ComputeTest(unittest.TestCase):
         self.assertNotIn("\n-  |", text)
         self.assertIn("- Alfa Kft. | 2", text)
         self.assertEqual(2, out["info"]["rows"])  # Alfa (2 lines) and Béta (2 machines)
+
+    def test_empty_lot_is_not_a_group_for_hu_and_en_headers(self):
+        for language, columns in (
+                ("HU", ("beszallito", "alkatresz_tetel", "gyartosor",
+                        "allasido_perc")),
+                ("EN", ("supplier", "part_lot", "line", "downtime_min"))):
+            with self.subTest(language=language):
+                supplier, lot, line, downtime = columns
+                sql = (
+                    "SELECT {supplier}, {lot}, COUNT(DISTINCT {line}) AS lines, "
+                    "COUNT(DISTINCT _row) AS tickets, SUM({downtime}) AS downtime, "
+                    "group_concat(_row) AS record_rows FROM fault_tickets "
+                    "GROUP BY {supplier}, {lot} "
+                    "HAVING COUNT(DISTINCT {line}) > 1").format(
+                        supplier=supplier, lot=lot, line=line, downtime=downtime)
+                out = record_table.compute(
+                    "Which supplier's same part lot failed on more than one line?", "",
+                    [m10_source(language)], everything, Script(reply(sql)))
+                text = out["contexts"][0]["text"]
+                self.assertEqual(120, out["info"]["records"])
+                self.assertEqual(2, out["info"]["rows"])
+                self.assertIn("Túzok Hidraulika Kft. | Lot-A | 3 | 4 | 540", text)
+                self.assertIn("Túzok Hidraulika Kft. | Lot-B | 3 | 3 | 305", text)
+                self.assertNotIn("Réti Alkatrész", text)
+                self.assertIn("result row with an empty %s left out" % lot, text)
 
     def test_a_failing_query_is_asked_again_with_the_error(self):
         model = Script(reply("SELECT nincs FROM hibajegyek"), reply(LINES_SQL))
@@ -257,6 +322,18 @@ class MultipliedTest(unittest.TestCase):
         self.assertEqual(["jegyek"], out["info"]["multiplied_left"])
         self.assertEqual(12, out["info"]["multiplied"][0]["value"])
 
+    def test_a_cte_that_counts_records_twice_is_held_to_its_rows(self):
+        doubled = (
+            "WITH doubled AS (SELECT * FROM hibajegyek UNION ALL "
+            "SELECT * FROM hibajegyek) "
+            "SELECT beszallito, COUNT(*) AS jegyek, group_concat(_row) AS record_rows "
+            "FROM doubled WHERE beszallito <> '' GROUP BY beszallito "
+            "HAVING COUNT(DISTINCT substr(gep, 1, 5)) > 1")
+        out = record_table.compute(
+            self.QUESTION, "", [source()], everything, Script(reply(doubled), reply(doubled)))
+        self.assertEqual(["jegyek"], out["info"]["multiplied_left"])
+        self.assertNotIn("| 8 |", out["contexts"][0]["text"])
+
     def test_a_pair_per_record_and_a_share_are_no_multiplication(self):
         out = record_table.compute("?", "", [source()], everything, Script(reply(REPEAT_SQL)))
         self.assertNotIn("multiplied", out["info"])
@@ -331,14 +408,17 @@ class PlannerTest(unittest.TestCase):
 
 
 class FakeGraph:
-    def __init__(self, revision=None):
+    def __init__(self, revision=None, pending=0):
         self.posts = []
         self.revision = revision
+        self.pending = pending
 
     def post(self, path, body):
         self.posts.append((path, body))
         if path == "/query/records":
             return {"sources": [source()], "truncated": False, "revision": self.revision}
+        if path == "/review/list":
+            return {"review": [], "total": self.pending}
         return {}
 
 
@@ -417,6 +497,17 @@ class CacheTest(unittest.TestCase):
 
 
 class RunTest(unittest.TestCase):
+    def test_complete_register_does_not_add_unmerged_graph_pairs(self):
+        client = FakeGraph(pending=670)
+        run = orchestrator.Run(
+            client, {"corpus_ids": ["c1"], "access": None}, everything,
+            "Hungarian", message="Melyik beszállító?", record_sources=[
+                dict(source(), rows=None)], table_model=Script(reply(LINES_SQL)))
+        run.run([{"tool": "records", "args": {"source": "Hibajegyek"}}])
+        self.assertFalse(any(path == "/review/list" for path, _ in client.posts))
+        self.assertFalse(any("azonos nevű bejegyzéspár" in c["text"]
+                             for c in run.output()))
+
     def test_the_run_computes_and_cites_outside_the_facts_cap(self):
         client = FakeGraph()
         run = orchestrator.Run(client, {"corpus_ids": ["c1"], "access": None}, everything,

@@ -3570,6 +3570,13 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             office_grounding.bare_citations(office_grounding.split_citations(text)),
             lang)), label
     answer, backend = generate_answer(contexts)
+    if not (answer or "").strip():
+        table_display = next((c.get("display") for c in contexts
+                              if c.get("origin") == record_table.ORIGIN
+                              and (c.get("display") or "").strip()), None)
+        if table_display:
+            answer = table_display
+            backend = (backend or "unavailable") + " (record-table fallback)"
     # 40/3 (AC3): a second whole answer only while the first left room for it; the
     # first one's time (its checks included) past the checks' budget keeps its answer.
     # 42/1 (AE1): the wide search and the second answer share what is left of that

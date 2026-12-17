@@ -2017,6 +2017,10 @@ CHECK_BUDGET = 120
 # one had no end at all. It must be done within this many seconds, its GPU wait included;
 # with the checks' budget a chat answer ends well before the UI's 420 s.
 ANSWER_TIMEOUT = 240
+# A register result is already computed exactly by record_table.py. The final
+# prose pass must not reopen several model corrections and exceed the UI frame.
+RECORD_ANSWER_TIMEOUT = 90
+RECORD_CHECK_BUDGET = 30
 _MARKER = re.compile(r"\[#\d+\]")
 
 
@@ -2082,10 +2086,13 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
     first one has answer_timeout(). AK9: an answer that repeats the instructions
     (`prompt`, prompt_echo) is asked once more, and withheld when it still does."""
     _LAST_CALL.done_reason = None
-    with gpu_gate.within(answer_timeout()):
+    record_answer = any(c.get("origin") == "record-table" for c in contexts or ())
+    first_budget = min(answer_timeout(), RECORD_ANSWER_TIMEOUT) if record_answer \
+        else answer_timeout()
+    with gpu_gate.within(first_budget):
         content, ec, ed = call(None)
     cut = last_done_reason() == "length"
-    budget = check_budget()
+    budget = min(check_budget(), RECORD_CHECK_BUDGET) if record_answer else check_budget()
     started = time.monotonic()
     allowed = answer_guard.allowed_text(question, contexts, history)
     with gpu_gate.within(budget):
@@ -2201,6 +2208,12 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
     # 53/2 (AK10): "Total: USD 13,999" under four orders that add up to 14,001
     total_sources = [question or ""] + documents
     totals = total_check.found(content, total_sources) if content else []
+    if totals and any(c.get("origin") == "record-table" for c in contexts or ()):
+        content, set_total = total_check.fix(content, total_sources)
+        if set_total:
+            labels.append(TOTAL_FIXED_LABEL)
+            notes.append(arith_fixed_note(set_total, script_lang))
+        totals = total_check.found(content, total_sources) if content else []
     if foreign or english or bare or clash or wrong or verdict or corrected or lead or owned \
             or any(asked_41) or mixed or claims or totals:
         sys.stderr.write("[adapter] answer: %s, asked again\n" % " and ".join(
@@ -2679,6 +2692,14 @@ def generate(question, contexts, lang=None, history=None, task=None,
     lang = lang if lang is not None else ANSWER_LANG
     if GENERATE == "off":
         return None, "disabled"
+    record_result = any(c.get("origin") == "record-table" for c in contexts or ())
+    register_rule = (
+        "\nThe first record-table CONTEXT is the complete computed result. Answer "
+        "compactly from that result: one entry per computed row, preserving every "
+        "requested value and its column meaning. Do not expand the source records "
+        "into ticket-by-ticket details. If the question asks for quantities across "
+        "several computed rows, state their combined total as well.\n"
+        if record_result else "")
     if profile == "hybrid" and not task:
         context_tagged, _ = build_context(contexts)
         system = (
@@ -2771,6 +2792,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
             user += STRICT_NEGATIVE_TAIL
         if strict() and office is not None:
             user += STRICT_HYBRID_TAIL % task_button(lang)
+        user += register_rule
 
         def hybrid_call(extra):
             return _chat(system + ("\n\n" + extra if extra else ""), user, history=history,
@@ -2865,6 +2887,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
         # suggestion; repeated last, they hold.
         user += STRICT_CHAT_TAIL + (STRICT_OFFICE_TAIL % task_button(lang)
                                     if office is not None else "")
+    user += register_rule
     def answer_call(extra):
         return _chat(system + ("\n\n" + extra if extra else ""), user, **chat_kwargs)
     try:
