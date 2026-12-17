@@ -131,6 +131,95 @@ class SupersededTest(StoreCase):
         self.assertEqual(self.check(valid) + self.check(history) + self.check(explained), [])
         due = {"name": "Lista", "columns": ["Eszköz", "Állapot"], "rows": [["MM-103", "due"]]}
         self.assertEqual(self.check(due, horizon=D(2027, 7, 1)), [])
+    def test_a_renewed_item_with_no_next_due_in_the_certificate(self):
+        # 55/1 (O6): the renewed certificate holds only its calibration date, the
+        # register's row the two dates; the certificate supersedes the register's row.
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("eskozlista2", ["Eszkoz azonosito", "Utolso kalibralas",
+                                   "Kovetkezo esedekes"],
+                   [["ME-04", "2026. 01. 20.", "2027. 01. 20."],
+                    ["ME-05", "2026. 02. 01.", "2027. 02. 01."]],
+                   source={"file": "eskozlista2.xlsx"})
+        texts = [("/d/KT-2026-9001.pdf", "Eszkoz azonosito: ME04\n"
+                                          "Kalibralas datuma: 2026. 12. 02.")]
+        found = latest_records.histories(store, texts)
+        self.assertEqual(sorted(found), ["ME-04"])
+        self.assertEqual(found["ME-04"]["current"]["source"], "/d/KT-2026-9001.pdf")
+        self.assertEqual([r["source"] for r in found["ME-04"]["earlier"]],
+                         ["eskozlista2, row 1"])
+
+    def test_an_older_certificate_does_not_supersede_a_newer_register_row(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("eskozlista2", ["Eszkoz azonosito", "Utolso kalibralas",
+                                   "Kovetkezo esedekes"],
+                   [["ME-04", "2026. 01. 20.", "2027. 01. 20."]],
+                   source={"file": "eskozlista2.xlsx"})
+        texts = [("/d/KT-2025-0107.pdf", "Eszkoz azonosito: ME04\n"
+                                         "Kalibralas datuma: 2025. 12. 02.")]
+        self.assertEqual(latest_records.histories(store, texts), {})
+
+    def test_due_rows_missing_from_the_output_are_found(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("eskozlista", ["Eszkoz", "Utolso kalibralas", "Kovetkezo esedekes"],
+                   [["ME-01", "2026. 02. 10.", "2027. 02. 10."],
+                    ["ME-03", "2026. 02. 14.", "2027. 02. 14."],
+                    ["ME-04", "2026. 01. 20.", "2027. 01. 20."],
+                    ["ME-05", "2026. 03. 03.", "2027. 03. 03."]],
+                   source={"file": "eskozlista.xlsx"})
+        texts = [("/d/ME04.pdf", "Eszkoz: ME-04\nKalibralas datuma: 2026. 12. 02.")]
+        found = latest_records.histories(store, texts)
+        outputs = [{"name": "Esedékes", "columns": ["Eszkoz", "Kovetkezo esedekes"],
+                    "rows": [["ME-01", "2027-02-10"],
+                             ["ME-03", "2027-08-14"]]}]
+        span = (D(2026, 12, 17), D(2027, 2, 28), "cutoff")
+        self.assertEqual(latest_records.missing_due(store, found, outputs, span),
+                         [("Esedékes", [("ME-03", D(2027, 2, 14))])])
+        self.assertEqual(latest_records.missing_due(
+            store, found,
+            [{"name": "Összegzés", "columns": ["Eszkoz"],
+              "rows": [["ME-01"]]}], span),
+            [("Összegzés", [("ME-01", D(2027, 2, 10)),
+                            ("ME-03", D(2027, 2, 14))])])
+        self.assertEqual(latest_records.missing_due(
+            store, found,
+            [{"name": "Esedékes", "columns": ["Eszkoz", "Kovetkezo esedekes"],
+              "rows": []}], span),
+            [("Esedékes", [("ME-01", D(2027, 2, 10)),
+                           ("ME-03", D(2027, 2, 14))])])
+        self.assertTrue(latest_records.due_requested("Which devices are due by February?"))
+        self.assertTrue(latest_records.due_requested(
+            "Melyik mérőeszköz kalibrálása jár le februárig?"))
+        self.assertFalse(latest_records.due_requested("List the device names."))
+        stale = [{"name": "Attekintes",
+                  "columns": ["Eszkoz", "Kovetkezo esedekes",
+                              "Lejar az idoszakban?"],
+                  "rows": [["ME-04", "2027-01-20", "Igen"]]}]
+        self.assertEqual(latest_records.stale_due(
+            store, found, stale, span), [("Attekintes", ["ME-04"])])
+
+    def test_due_dates_are_mended_from_the_source(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("eskozlista", ["Eszkoz", "Kovetkezo esedekes"],
+                   [["ME-01", "2027. 02. 10."], ["ME-03", "2027. 02. 14."]],
+                   source={"file": "eskozlista.xlsx"})
+        result = store.query(
+            "SELECT 'ME-01' AS eszkoz, '2027-02-10' AS kovetkezo_esedekes, "
+            "'Igen' AS idoszakon_belul, 'x' AS szines_jelzes WHERE 0", "due")
+        task = office_agent.Task(
+            "Melyik eszköz esedékes 2027. február 28-ig?", store, "WORK PACK",
+            today=D(2026, 12, 17), lang="Hungarian")
+        steps = [{"name": "due", "output": True, "title": "Esedékes",
+                  "status": office_agent.STEP_DONE, "table": result["name"]}]
+        self.assertEqual(task._mend_due(steps),
+                         [("ME-01", D(2027, 2, 10)), ("ME-03", D(2027, 2, 14))])
+        self.assertEqual(store.table(result["name"])["rows"], [
+            ["ME-01", "2027-02-10", "Igen", None],
+            ["ME-03", "2027-02-14", "Igen", None]])
+
     def test_numbered_agreements_are_no_records_of_one_item(self):
         # 54/4 (AL5): "DPA-2026/03" and "DPA-2026/07" are two agreements, not two records
         # of an item "DPA-2026"
@@ -200,6 +289,30 @@ class AgentTest(StoreCase):
                                   self.store, "WORK PACK: eszkozlista.xlsx", TEXTS,
                                   model=model, lang="Hungarian", methods=False, rules=False)
         self.assertEqual(result["status"], office_agent.DONE)
+
+    def test_the_reviewer_completes_due_rows_before_the_engine_mends_them(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("eszkozlista", ["Eszkoz", "Kovetkezo esedekes"],
+                   [["ME-01", "2027. 02. 10."], ["ME-03", "2027. 02. 14."]],
+                   source={"file": "eszkozlista.xlsx"})
+        initial = ("SELECT 'ME-01' AS \"Eszköz\", '2027-02-10' AS "
+                   "\"Következő esedékesség\"")
+        fixed = (initial + " UNION ALL SELECT 'ME-03', '2027-02-14'")
+        model = ScriptedModel(
+            plan(step("due", "devices due", uses=["eszkozlista"], output=True,
+                      title="Esedékes eszközök")),
+            sql(initial),
+            json.dumps({"cause": "ME-03 was omitted",
+                        "fixes": [{"kind": "step", "name": "due", "sql": fixed}]}))
+        result = office_agent.run(
+            "Mely eszközök kalibrálása esedékes 2027. február 28-ig?",
+            store, "WORK PACK: eszkozlista.xlsx", [], model=model, lang="Hungarian",
+            methods=False, rules=False, today=D(2026, 12, 17))
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertFalse(any(
+            (control.get("wording") or {}).get("key") == "control_due_mended"
+            for control in result["controls"]))
 
     def test_an_undated_due_row_of_a_renewed_device_is_partial(self):
         # AL4 (.69): the register the step reads was not updated after the renewal, which

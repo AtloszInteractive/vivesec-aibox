@@ -50,6 +50,63 @@ class PointsTest(StoreCase):
         self.assertEqual((point["item"], point["deviation"], point["tolerance"]),
                          ("MM-311", "-0,9 °C", "±0,5 °C"))
 
+    def test_a_ratio_unit_in_the_register_pairs_with_the_certificate(self):
+        # 55/1 (O6): the register row of an equipment reads "Nyomásmérő 0-10 bar", so its
+        # unit folds to "/bar" while the certificate counts units in "bar". A leading slash
+        # from the range is ignored, but a real mm/s unit stays a ratio.
+        self.assertEqual(tolerance_checks._unit("/bar"), "bar")
+        self.assertEqual(tolerance_checks._unit(" mm / s"), "mm/s")
+
+    def test_tolerance_columns_pair_per_unit_and_split_header(self):
+        tolerances = {"v": [(2, "±2 V"), (20, "±20 V")],
+                      "bar": [(0.06, "±0,06 bar")]}
+        deviations = [("v", 1, "+1 V"), ("v", 21, "+21 V"),
+                      ("bar", 0.09, "+0,09 bar")]
+        self.assertEqual(tolerance_checks._beyond(tolerances, deviations),
+                         [("+21 V", "±20 V"), ("+0,09 bar", "±0,06 bar")])
+
+        text = """ME-06
+Pont
+Névleges érték (bar)
+Mért érték (bar)
+Eltérés (bar) Megengedett
+
+1
+2
+3
+4
+5
+
+0,00
+2,50
+5,00
+7,50
+10,00
+
+-0,03
+2,47
+5,04
+7,59
+9,96
+
+-0,03
+-0,03
++0,04
++0,09
+-0,04
+
+eltérés (±
+bar)
+0,06
+0,06
+0,06
+0,06
+0,06"""
+        found_tolerances, found_deviations = tolerance_checks._columns(text)
+        self.assertEqual(found_tolerances["bar"][-1], (0.06, "±0,06 bar"))
+        self.assertEqual(tolerance_checks._beyond(found_tolerances, found_deviations),
+                         [("+0,09 bar", "±0,06 bar")])
+
     def test_a_superseded_certificate_and_one_naming_more_devices_are_left_out(self):
         self.assertEqual(tolerance_checks.points(self.store, TEXTS,
                                                  earlier={"/d/JK-0355_MM-310.pdf"}), [])
@@ -60,10 +117,27 @@ class PointsTest(StoreCase):
         found = tolerance_checks.points(self.store, TEXTS)
         named = [{"name": "Lista", "rows": [["MM 310", "tűrésen kívül"]]}]
         self.assertEqual(tolerance_checks.missing(found, named), [])
+        self.assertEqual(tolerance_checks.incomplete(found, named), [found[0]])
+        passed = [{"name": "Lista",
+                   "rows": [["MM-310", "+23 V", "±2 V", "MEGFELELT"]]}]
+        self.assertEqual(tolerance_checks.false_pass(found, passed), [found[0]])
         self.assertEqual(len(tolerance_checks.missing(found, [{"name": "L", "rows": []}])), 1)
         self.assertTrue(tolerance_checks.asked("Melyik eszköznél van tűrésen kívüli pont?"))
         self.assertTrue(tolerance_checks.asked("Which device is out of tolerance?"))
         self.assertFalse(tolerance_checks.asked("List the features of the devices."))
+
+    def test_a_passing_verdict_is_mended_from_the_point_values(self):
+        result = self.store.query(
+            "SELECT 'MM-310' AS eszkoz, '+23 V' AS elteres, '±2 V' AS tures, "
+            "'MEGFELELT' AS eredmeny", "oot")
+        task = office_agent.Task(
+            "Melyik eszköz van tűrésen kívül?", self.store, "WORK PACK", TEXTS,
+            lang="Hungarian")
+        steps = [{"name": "oot", "output": True, "title": "Tűrésen kívül",
+                  "status": office_agent.STEP_DONE, "table": result["name"]}]
+        self.assertEqual(task._mend_tolerance_status(steps)[0]["item"], "MM-310")
+        self.assertEqual(self.store.table(result["name"])["rows"][0][-1],
+                         "NEM FELELT MEG")
 
 
 class AgentTest(StoreCase):

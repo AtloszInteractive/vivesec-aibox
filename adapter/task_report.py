@@ -805,6 +805,16 @@ TEXT = {
         "{table}: die Anfrage verlangt eine Liste, und das Ergebnis enthält Elemente (jede "
         "seiner Tabellen ist leer oder sagt nur, dass nichts gefunden wurde: prüfen, ob "
         "wirklich keines zutrifft)"),
+    "control_source_unread": (
+        "{source}: the requested source gave no readable row",
+        "{source}: a kért forrásból egyetlen sor sem volt beolvasható",
+        "{source}: den anmodede kilde gav ingen læsbare rækker",
+        "{source}: aus der angeforderten Quelle war keine Zeile lesbar"),
+    "control_source_unread_note": (
+        "{source}: no row was readable, but no step used the source",
+        "{source}: egyetlen sor sem volt olvasható, de a terv nem használta ezt a forrást",
+        "{source}: ingen rækker kunne læses, men ingen trin brugte kilden",
+        "{source}: keine Zeile war lesbar, aber kein Schritt verwendete diese Quelle"),
     "control_rank_total": (
         "{table}: the total row gets no rank in the column \u201c{column}\u201d",
         "{table}: az összesítő sor nem kap rangot a(z) \u201e{column}\u201d oszlopban",
@@ -960,6 +970,26 @@ TEXT = {
         "eller forfaldent ({items})",
         "{table}: ein Element, dessen neueste Unterlage noch gültig ist, wird nicht als "
         "abgelaufen oder fällig bezeichnet ({items})"),
+    "control_due_missing": (
+        "{table}: every source item due in the requested period is listed (left out: {items})",
+        "{table}: a kért időszakban esedékes minden forrástétel szerepel "
+        "(kimaradt: {items})",
+        "{table}: alle kildeelementer, der forfalder i den anmodede periode, er med "
+        "(udeladt: {items})",
+        "{table}: jedes im angeforderten Zeitraum fällige Quellelement ist enthalten "
+        "(ausgelassen: {items})"),
+    "control_due_mended": (
+        "{table}: wrong due dates were replaced from the source ({items})",
+        "{table}: a hibás esedékességeket a forrás alapján javítottuk ({items})",
+        "{table}: forkerte forfaldsdatoer blev rettet ud fra kilden ({items})",
+        "{table}: falsche Fälligkeitstermine wurden anhand der Quelle korrigiert ({items})"),
+    "control_due_stale": (
+        "{table}: an item superseded by a newer record is not marked due ({items})",
+        "{table}: az újabb irat által felülírt tétel nem szerepel esedékesként ({items})",
+        "{table}: et element, der er erstattet af en nyere post, er ikke markeret forfaldent "
+        "({items})",
+        "{table}: ein durch einen neueren Datensatz ersetztes Element ist nicht fällig "
+        "markiert ({items})"),
     "control_tolerance_missing": (
         "{table}: every item whose document writes a deviation beyond its tolerance is named "
         "(left out: {items})",
@@ -969,6 +999,21 @@ TEXT = {
         "nævnt (udeladt: {items})",
         "{table}: jedes Element, dessen Unterlage eine Abweichung außerhalb der Toleranz "
         "angibt, ist genannt (ausgelassen: {items})"),
+    "control_tolerance_detail": (
+        "{table}: out-of-tolerance rows state the signed deviation and tolerance ({items})",
+        "{table}: a tűrésen kívüli sor feltünteti az előjeles eltérést és a tűrést ({items})",
+        "{table}: rækker uden for tolerancen angiver afvigelsen og tolerancen ({items})",
+        "{table}: Zeilen außerhalb der Toleranz nennen Abweichung und Toleranz ({items})"),
+    "control_tolerance_pass": (
+        "{table}: a point outside the tolerance is not marked passed ({items})",
+        "{table}: a tűrésen kívüli pont nincs megfeleltként jelölve ({items})",
+        "{table}: et punkt uden for tolerancen er ikke markeret som godkendt ({items})",
+        "{table}: ein Punkt außerhalb der Toleranz ist nicht als bestanden markiert ({items})"),
+    "control_tolerance_mended": (
+        "{table}: a passing verdict was replaced from the measured tolerance ({items})",
+        "{table}: a megfelelt ítéletet a mért tűrés alapján javítottuk ({items})",
+        "{table}: en godkendt vurdering blev rettet ud fra den målte tolerance ({items})",
+        "{table}: eine bestandene Bewertung wurde anhand der Toleranz korrigiert ({items})"),
     "control_item_renewed": (
         "{table}: an item renewed later is judged by its latest record (taken from an "
         "earlier one: {items})",

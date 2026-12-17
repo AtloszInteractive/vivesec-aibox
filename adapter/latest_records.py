@@ -51,6 +51,7 @@ import unicodedata
 
 import date_check
 import item_checks
+import window_checks
 
 MAX_ITEMS = 40          # items named in a finding
 KEY_CHARS = 24          # a longer cell is no key value of a source table
@@ -99,6 +100,29 @@ def _label(text):
     """The words of a line before its first date (the dated line's label)."""
     words = re.findall(r"[^\W\d_]+", fold(text))
     return " ".join(words[:8])
+
+
+def _label_key(label):
+    """The first word of a dated line's label: the label two records share when they are
+    about the same thing, whatever the words before it ("Utolsó kalibrálás" and the
+    certificate's own wording, 55/1 O6)."""
+    label = label[0] if isinstance(label, tuple) else label
+    words = str(label or "").split()
+    return words[0] if words else ""
+
+
+def _dates_of(record, key):
+    """[dates] of the labels of `record` whose first word is `key`."""
+    return [day for label, day in record["labels"].items() if _label_key(label) == key]
+
+
+def _event_dates(record):
+    """Dates of the record's own event, not a future due or expiry date."""
+    future = ("kovetkezo", "esedekes", "lejar", "ervenyes", "next", "due", "expir",
+              "valid until", "falder", "udlo", "naechst", "nachst", "ablauf", "gueltig",
+              "gultig")
+    return [day for label, day in record["labels"].items()
+            if not any(word in fold(_label_key(label)) for word in future)]
 
 
 def _shown_label(text):
@@ -150,7 +174,12 @@ def _identifier(value):
 
 def _key_values(store, skip):
     """The key values of the source tables: a column whose every value is distinct, short,
-    holds a digit and a letter and reads as an id (a device id of a device list)."""
+    holds a digit and a letter and reads as an id (a device id of a device list).
+
+    55/1 (O6): a register with a footer row ("Utolsó frissítés: 2026. 11. 30. - ...")
+    holds no such column -- the footer breaks the distinctness -- though its id column is
+    plainly a device id. A column whose values are all ids of one shape (letters and a
+    number, "ME-04") is a key column too, footer or not."""
     found = set()
     for _, _, rows in item_checks._source_tables(store, skip):
         for index in range(max((len(row) for row in rows), default=0)):
@@ -161,6 +190,20 @@ def _key_values(store, skip):
             if all(len(value) <= KEY_CHARS and re.search(r"\d", value) and
                    _identifier(value) and not _dates(value) for value in values):
                 found.update(values)
+    for _, _, rows in item_checks._source_tables(store, skip):
+        for index in range(max((len(row) for row in rows), default=0)):
+            values = [str(row[index]).strip() for row in rows
+                      if index < len(row) and row[index] not in (None, "")]
+            if len(values) < 2 or len(set(values)) != len(values):
+                continue
+            canons = {_canon(value) for value in values}
+            if len(canons) == len(values) and sum(
+                    bool(value) and len(value) <= KEY_CHARS and
+                    bool(_SHAPE.match(_plain(value)))
+                    for value in values) >= 2:
+                found.update(value for value in values
+                             if value and len(value) <= KEY_CHARS and
+                             _SHAPE.match(_plain(value)))
     return found
 
 
@@ -274,13 +317,24 @@ def _records(store, texts, skip):
     return records
 
 
-def _later(new, old):
-    """Whether `new` is a later record of the item than `old`."""
-    shared = set(new["labels"]) & set(old["labels"])
+def _superseded_by(new, old):
+    """Whether `new`'s own event date proves it later than `old`.
+
+    A certificate does not supersede a register row merely because the row has a future
+    due date. With different label wording, compare the last actual event dates and keep
+    the old record when that comparison is inconclusive or points backwards."""
+    shared = {_label_key(label) for label in new["labels"]} & \
+             {_label_key(label) for label in old["labels"]}
     if shared:
-        pairs = [(new["labels"][label], old["labels"][label]) for label in shared]
-        return all(a >= b for a, b in pairs) and any(a > b for a, b in pairs)
-    return min(new["dates"]) > max(old["dates"])
+        pairs = []
+        for key in shared:
+            for day in _dates_of(new, key):
+                for old_day in _dates_of(old, key):
+                    pairs.append((day, old_day))
+        if pairs:
+            return all(a >= b for a, b in pairs) and any(a > b for a, b in pairs)
+    new_dates, old_dates = _event_dates(new), _event_dates(old)
+    return bool(new_dates and old_dates and max(new_dates) > max(old_dates))
 
 
 def histories(store, texts, skip=()):
@@ -294,12 +348,124 @@ def histories(store, texts, skip=()):
         if len(unique) < 2:
             continue
         current = [record for record in unique
-                   if all(record is other or _later(record, other) for other in unique)]
+                   if all(record is other or _superseded_by(record, other)
+                          for other in unique)]
         if len(current) != 1:
             continue
         found[token] = {"current": current[0],
                         "earlier": [record for record in unique if record is not current[0]]}
     return found
+
+
+def due_source_rows(store, found, span, skip=()):
+    """{item: (due date, headers, cells)} of source rows due in `span`.
+
+    A row whose item has a newer record is judged from that record; its stale source due
+    date is not included."""
+    if not span:
+        return {}
+    start, end, _ = span
+    keys = frozenset(key for key in _key_values(store, skip) if _canon(key))
+    if not keys:
+        return {}
+    expected = {}
+    for name, headers, rows in item_checks._source_tables(store, skip):
+        columns = [index for index, header in enumerate(headers)
+                   if window_checks._DUE_HEADER.search(fold(header))]
+        if not columns:
+            continue
+        for number, row in enumerate(rows, 1):
+            cells = ["" if value is None else str(value) for value in row]
+            subjects = _subjects(_named(" | ".join(cells), keys), keys)
+            if len(subjects) != 1:
+                continue
+            token = next(iter(subjects))
+            history = found.get(token)
+            if history and history["current"]["source"] != "%s, row %d" % (name, number):
+                continue
+            days = [day for index in columns if index < len(cells)
+                    for day in _dates(cells[index]) if start <= day <= end]
+            if days:
+                day = max(days)
+                old = expected.get(token)
+                if old is None or day > old[0]:
+                    expected[token] = (day, list(headers), cells)
+    return expected
+
+
+def due_requested(request):
+    """Whether the request asks which items are due or expire in a period."""
+    return bool(re.search(
+        r"\b(?:lejar\w*|jar\s+le|esedek\w*|kalibralando|expir\w*|due\b|overdue|fallig\w*|"
+        r"uberfallig\w*|udlob\w*|forfald\w*)", fold(request)))
+
+
+def missing_due(store, found, outputs, span, skip=()):
+    """[(title, [(item, due date)])] of due source rows an output left out.
+
+    The output is a due-date table when its rows carry one of the source's shaped ids
+    and it has a due-date column. A later record may remove a stale source row; every
+    other source row due in the window must carry its source date."""
+    expected = due_source_rows(store, found, span, skip)
+    if not expected:
+        return []
+    keys = frozenset(expected)
+    due_outputs = []
+    keyed_view = []
+    for output in outputs or ():
+        headers = [str(header) for header in output.get("columns") or ()]
+        columns = [index for index, header in enumerate(headers)
+                   if window_checks._DUE_HEADER.search(fold(header))]
+        rows = output.get("rows") or ()
+        identifies = any(_named(" | ".join(str(value) for value in row), keys)
+                         for row in rows)
+        if columns:
+            keyed_view.append((output, identifies, rows))
+        if columns and (not rows or identifies):
+            due_outputs.append((output, columns))
+    if not due_outputs:
+        if any(rows and not identifies for _, identifies, rows in keyed_view):
+            return []
+        title = next((output.get("name") for output in reversed(list(outputs or ()))
+                      if output.get("name")), None)
+        return [(title, [(token, value[0]) for token, value in sorted(expected.items())])] \
+            if title else []
+    shown = {}
+    for output, columns in due_outputs:
+        for row in output.get("rows") or ():
+            subjects = _named(" | ".join(str(value) for value in row), keys)
+            days = [day for index in columns if index < len(row)
+                    for day in _dates(row[index])]
+            for token in subjects:
+                shown.setdefault(token, set()).update(days)
+    missing = sorted((token, value[0]) for token, value in expected.items()
+                     if value[0] not in shown.get(token, ()))
+    if not missing:
+        return []
+    return [(output["name"], missing) for output, _ in due_outputs[:1]]
+
+
+def stale_due(store, found, outputs, span, skip=()):
+    """[(title, [item])] whose newer record is still marked due in an output."""
+    expected = set(due_source_rows(store, found, span, skip))
+    out = []
+    for output in outputs or ():
+        headers = [str(header) for header in output.get("columns") or ()]
+        wrong = []
+        for row in output.get("rows") or ():
+            tokens = _named(" | ".join("" if value is None else str(value) for value in row),
+                            set(found)) & set(found)
+            if not (tokens - expected):
+                continue
+            marked = any(_YES.match(fold(value).strip()) and
+                         index < len(headers) and
+                         window_checks._DUE_HEADER.search(fold(headers[index]))
+                         for index, value in enumerate(row) if value is not None)
+            if marked:
+                wrong.extend(sorted(tokens - expected))
+        if wrong:
+            out.append((output["name"], sorted(set(wrong))))
+    return out
 
 
 def _stale_dates(history):
@@ -355,7 +521,8 @@ def stale(found, outputs):
 def _last(record):
     """(label as written, date) of a record's latest dated label."""
     key = max(record["labels"], key=lambda label: (record["labels"][label], label))
-    return record["names"].get(key) or key[0], record["labels"][key]
+    label = str(key).strip()
+    return record["names"].get(key) or label, record["labels"][key]
 
 
 def _verdict(row, headers, title_due):

@@ -82,9 +82,9 @@ _DATE_WORDS = re.compile(r"(?:lejar|esedek|hatarid|ervenyes|datum|expir|due\b|de
                          r"udløb|forfald|gyldig|dato)")
 SORT_REACH = 60
 # a header that names an expiry, a due date, a deadline
-_DUE_HEADER = re.compile(r"(?:lejar|esedek|hatarid|ervenyes|ervenyesseg|expir|\bdue\b|"
-                         r"deadline|valid|ablauf|fallig|gultig|frist|udlob|udløb|forfald|"
-                         r"gyldig)")
+_DUE_HEADER = re.compile(r"(?:lejar|esedek|hatarid|ervenyes|ervenyesseg|kovetkezo|"
+                         r"\bnext\b|expir|\bdue\b|deadline|valid|ablauf|fallig|gultig|frist|"
+                         r"udlob|udløb|forfald|gyldig)")
 
 
 def fold(text):
