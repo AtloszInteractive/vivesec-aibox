@@ -184,6 +184,39 @@ class AgentTest(unittest.TestCase):
                      if (c["wording"] or {}).get("key") == "control_item_renewed_dropped"]
         self.assertEqual(control["status"], office_agent.CHECK_PASSED)
 
+    def test_a_failed_output_step_is_recovered_from_the_source_records(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        texts = load(store)
+        task = office_agent.Task(
+            "Kinek jár le valamelyik okmánya 2027. március 15-ig", store,
+            "WORK PACK", texts, lang="Hungarian", today=D(2026, 12, 15))
+        steps = [{"name": "list", "title": "Lejáró okmányok", "output": True,
+                  "status": office_agent.STEP_FAILED, "table": None}]
+        repaired = task._mend_window_rows(steps)
+        self.assertTrue(repaired)
+        self.assertEqual(steps[0]["status"], office_agent.STEP_DONE)
+        self.assertEqual([row[4] for row in store.table(steps[0]["table"])["rows"]],
+                         ["2027-01-20"])
+
+    def test_an_undated_output_is_replaced_with_the_source_window(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        texts = load(store)
+        wrong = store.query(
+            "SELECT 'adatlap.docx' AS Dokumentum, 'TF-0102' AS Torzsszam",
+            "wrong_output")
+        task = office_agent.Task(
+            "Kinek jár le valamelyik okmánya 2027. március 15-ig?", store,
+            "WORK PACK", texts, lang="Hungarian", today=D(2026, 12, 15))
+        steps = [{"name": "list", "title": "Lejáró okmányok", "output": True,
+                  "status": office_agent.STEP_DONE, "table": wrong["name"]}]
+        repaired = task._mend_window_rows(steps)
+        self.assertTrue(repaired)
+        rows = store.table(steps[0]["table"])["rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("2027-01-20", rows[0])
+
     def test_an_empty_window_list_is_repaired_from_complete_source_records(self):
         store = TableStore()
         self.addCleanup(store.close)

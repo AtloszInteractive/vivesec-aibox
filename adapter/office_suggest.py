@@ -1259,15 +1259,14 @@ def _text_words(words, family, content_paths, content_texts, near, known, add,
     word ("lejárat", a contract list's column) brought write it too. The passages of the
     search for the subject words alone (`subject_passages`, [(path, text)],
     subject_query) count as near ones, for a word placed nowhere else only (no name,
-    folder, header or near passage of the request's own search writes it). Several
-    matching words from that subject-only search are also direct evidence: a generic
-    full-query passage may repeat the same words but a false folder must not suppress
-    the matter the subject search found. Only a unit whose names, folder and headers write
+    folder, header or near passage of the request's own search writes it). Only a unit
+    whose names, folder and headers write
     none of the request's words (`held`, {unit: words}) is given words by its text: the
     names speak first, and a look-alike file named after some of the request's words
     gains the rest from its text no more (X22: "INJ1_targyalasi_jegyzokonyv.md" writing
     "ajánlat" and "szállító"). Without the texts (an older caller) nothing changes."""
     paths, texts, close, extra = [], [], [], []
+    main_paths = set(content_paths)
     if content_texts and len(content_texts) == len(content_paths):
         paths, texts = list(content_paths), list(content_texts)
         close = [near is None or near[i] for i in range(len(paths))]
@@ -1300,7 +1299,7 @@ def _text_words(words, family, content_paths, content_texts, near, known, add,
         found = found_at[index]
         if not found:
             continue
-        if extra[index]:
+        if extra[index] and path not in main_paths:
             for word in found:
                 subject_said.setdefault((unit(path), family[word]), (path, word))
         if extra[index] and path not in (subject_tables or ()):

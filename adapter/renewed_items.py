@@ -478,6 +478,18 @@ def missed(store, texts, outputs, window, skip=()):
     return out
 
 
+def window_records(store, texts, window, skip=()):
+    """Current source records whose validity ends within the requested window."""
+    if not window:
+        return []
+    records = _records(store, texts, set(skip or ()))
+    replaced = _superseded(records)
+    return sorted(
+        (record for index, record in enumerate(records)
+         if window[0] <= record["day"] <= window[1] and index not in replaced),
+        key=lambda record: (record["day"], record.get("path") or ""))
+
+
 def missing_records(store, texts, outputs, window, skip=()):
     """[(title, [source record])]: the in-window records the result leaves out.
 

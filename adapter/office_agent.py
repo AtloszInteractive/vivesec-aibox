@@ -4072,7 +4072,8 @@ class Task:
             if repaired_due:
                 findings = self._item_findings(steps)
         repaired_window = []
-        if any(finding["name"].startswith("item_window_") for finding in findings):
+        if self.window and renewed_items.window_records(
+                self.store, self.sources, self.window, skip=self._own_tables()):
             repaired_window = self._mend_window_rows(steps)
             if repaired_window or self._window_beyond_dropped:
                 findings = self._item_findings(steps)
@@ -4477,7 +4478,36 @@ class Task:
                             else table["columns"], "rows": table["rows"],
                             "table": step["table"]})
         by_title = {output["name"]: output for output in outputs}
+        recovered = renewed_items.window_records(
+            self.store, self.sources, self.window, skip=self._own_tables())
         repaired = []
+        has_window_column = any(
+            window_checks.date_column(output["columns"], output["rows"], output["keys"])
+            is not None or any(window_checks._DUE_HEADER.search(renewed_items.fold(header))
+                              for header in output["columns"])
+            for output in outputs)
+        if recovered and not has_window_column:
+            step = next((item for item in steps if item.get("output")), None)
+            if step is not None:
+                headers = ["Név", "Okmány", "Szám / csoport", "Kiállítva",
+                           "Lejárat", "Forrás"]
+                aliases = [clean_name(header) for header in headers]
+                sql = "SELECT %s WHERE 0" % ", ".join(
+                    "NULL AS %s" % alias for alias in aliases)
+                try:
+                    result = self.store.query(sql, step["name"] + "_source_mended")
+                    self.store.append_rows(result["name"], [
+                        self._window_record_row(record, headers) for record in recovered])
+                    step.update(table=result["name"], rows=len(recovered), status=STEP_DONE,
+                                error=None)
+                    output = {"name": step["title"] or step["name"], "keys": aliases,
+                              "columns": headers, "table": result["name"],
+                              "rows": self.store.table(result["name"])["rows"]}
+                    outputs.append(output)
+                    by_title[output["name"]] = output
+                    repaired.append((output["name"], recovered))
+                except TableError:
+                    pass
         for title, records in renewed_items.missing_records(
                 self.store, self.sources, outputs, self.window, skip=self._own_tables()):
             output = by_title.get(title)
