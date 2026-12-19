@@ -45,6 +45,7 @@ An output that lists an item in more rows (a history, every certificate) is not 
 
 Stdlib only.
 """
+import calendar
 import functools
 import re
 import unicodedata
@@ -69,7 +70,7 @@ _SHAPE = re.compile(r"^([^\W\d_]{1,8})[- _/.]?0*(\d{1,6})$")
 # negated ("nem esedékes", "not yet due") and not an expiry still to come ("lejár").
 _DUE = re.compile(
     r"(?<!nem )(?<!not )(?<!yet )(?<!no )(?<!nicht )(?<!noch )(?<!ikke )(?<!endnu )"
-    r"(?:\blejart|\besedekes|\bkalibralando|\btullepett|"
+    r"(?:\blejart|\blejaro\w*|\besedekes|\bkalibralando|\btullepett|"
     r"\bexpired|\boverdue|\bdue\b|\bout of date|\blapsed|"
     r"\babgelaufen|\bfallig|\buberfallig|\bueberfaellig|\bfaellig|"
     r"\budlobet|\budløbet|\bforfalden|\bforfaldent|\boverskredet)")
@@ -317,6 +318,52 @@ def _records(store, texts, skip):
     return records
 
 
+def _month_later(day, months):
+    """The same day `months` later, clamped to that month's last day."""
+    number = day.month - 1 + months
+    year, month = day.year + number // 12, number % 12 + 1
+    return day.replace(year=year, month=month,
+                       day=min(day.day, calendar.monthrange(year, month)[1]))
+
+
+def _derived_due(history):
+    """The current record's next due date from an earlier record's calibration interval.
+
+    O6's renewed certificate states the new calibration date but deliberately no next due
+    date; the register states that the instrument is calibrated every 12 months.  Reusing
+    that proven interval makes the certificate's 2026-12-02 event run until 2027-12-02,
+    rather than treating the certificate's event date as its expiry.
+    """
+    current = history["current"]
+    events = _event_dates(current)
+    if not events:
+        return None
+    event = max(events)
+    if any(day > event for day in current["dates"]):
+        return None
+    intervals = []
+    for record in history["earlier"]:
+        old_events = _event_dates(record)
+        future = [day for day in record["dates"] if any(day > old for old in old_events)]
+        if not old_events or not future:
+            continue
+        old_event, old_due = max(old_events), min(future)
+        months = (old_due.year - old_event.year) * 12 + old_due.month - old_event.month
+        if months >= 1 and _month_later(old_event, months) == old_due:
+            intervals.append((months, old_event))
+    if not intervals:
+        return None
+    return _month_later(event, min(intervals)[0])
+
+
+def _effective_last(history):
+    """The latest explicit or interval-derived date proving that a record is still live."""
+    derived = _derived_due(history)
+    if derived:
+        return "Next due (derived from the calibration interval)", derived
+    return _last(history["current"])
+
+
 def _superseded_by(new, old):
     """Whether `new`'s own event date proves it later than `old`.
 
@@ -430,39 +477,48 @@ def missing_due(store, found, outputs, span, skip=()):
                       if output.get("name")), None)
         return [(title, [(token, value[0]) for token, value in sorted(expected.items())])] \
             if title else []
-    shown = {}
+    out = []
     for output, columns in due_outputs:
+        shown = {}
         for row in output.get("rows") or ():
             subjects = _named(" | ".join(str(value) for value in row), keys)
             days = [day for index in columns if index < len(row)
                     for day in _dates(row[index])]
             for token in subjects:
                 shown.setdefault(token, set()).update(days)
-    missing = sorted((token, value[0]) for token, value in expected.items()
-                     if value[0] not in shown.get(token, ()))
-    if not missing:
-        return []
-    return [(output["name"], missing) for output, _ in due_outputs[:1]]
+        missing = sorted((token, value[0]) for token, value in expected.items()
+                         if value[0] not in shown.get(token, ()))
+        if missing:
+            out.append((output["name"], missing))
+    return out
 
 
 def stale_due(store, found, outputs, span, skip=()):
-    """[(title, [item])] whose newer record is still marked due in an output."""
+    """[(title, [item])] whose renewed record is still listed as due in an output."""
     expected = set(due_source_rows(store, found, span, skip))
     out = []
     for output in outputs or ():
         headers = [str(header) for header in output.get("columns") or ()]
+        due_headers = [index for index, header in enumerate(headers)
+                       if window_checks._DUE_HEADER.search(fold(header))]
+        title_due = bool(_DUE.search(fold(output.get("name") or "")))
+        due_list = title_due or bool(due_headers)
         wrong = []
         for row in output.get("rows") or ():
             tokens = _named(" | ".join("" if value is None else str(value) for value in row),
                             set(found)) & set(found)
-            if not (tokens - expected):
+            stale = tokens - expected
+            if not stale:
                 continue
             marked = any(_YES.match(fold(value).strip()) and
                          index < len(headers) and
                          window_checks._DUE_HEADER.search(fold(headers[index]))
                          for index, value in enumerate(row) if value is not None)
-            if marked:
-                wrong.extend(sorted(tokens - expected))
+            row_days = {day for value in row for day in _dates(value)}
+            old_days = {day for token in stale for record in found[token]["earlier"]
+                        for day in record["dates"]}
+            if marked or (title_due and stale) or (due_list and row_days & old_days):
+                wrong.extend(sorted(stale))
         if wrong:
             out.append((output["name"], sorted(set(wrong))))
     return out
@@ -557,7 +613,7 @@ def superseded(found, outputs, horizon):
     naming the item in more rows (a history) is not judged."""
     if not found or horizon is None:
         return []
-    live = {token: _last(history["current"]) for token, history in found.items()}
+    live = {token: _effective_last(history) for token, history in found.items()}
     live = {token: last for token, last in live.items()
             if last[1] > horizon and all(last[1] > day for record in found[token]["earlier"]
                                          for day in record["dates"])}
@@ -609,6 +665,11 @@ def rows(found):
             for key, day in sorted(record["labels"].items(), key=lambda item: item[1]):
                 out.append([token, record["source"].rsplit("/", 1)[-1],
                             record["names"].get(key) or key[0], day.isoformat(), latest])
+            if latest and _derived_due(history) is not None:
+                day = _derived_due(history)
+                out.append([token, record["source"].rsplit("/", 1)[-1],
+                            "Next due (derived from the calibration interval)",
+                            day.isoformat(), 1])
     return out
 
 

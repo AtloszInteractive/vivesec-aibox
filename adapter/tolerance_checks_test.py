@@ -163,5 +163,24 @@ class AgentTest(StoreCase):
         self.assertIn("kimaradt: MM-310: +23 V against ±2 V", rule)
 
 
+class DeterministicResultTest(StoreCase):
+    def test_an_empty_tolerance_table_is_rebuilt_from_measured_values(self):
+        model = ScriptedModel(
+            plan(step("out", "devices out of tolerance", uses=["nyilvantartas"],
+                      output=True, title="Turesen kivuli eszkozok")),
+            sql("SELECT NULL AS Eszkoz, NULL AS Elteres, NULL AS Tures, "
+                "NULL AS Tanusitvany, NULL AS Eredmeny WHERE 0"),
+            json.dumps({"cause": "the engine table was empty", "fixes": []}))
+        result = office_agent.run(
+            "Melyik eszkoz van turesen kivul?", self.store, "WORK PACK", TEXTS,
+            model=model, lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        [table] = [table for table in result["tables"]
+                   if table["name"] == "Turesen kivuli eszkozok"]
+        self.assertEqual(table["rows"], [[
+            "MM-310", "+23 V", "\u00b12 V", "JK-0355_MM-310.pdf", "NEM FELELT MEG"]])
+        self.assertTrue(any(control["name"] == "item_tolerance_mended"
+                            for control in result["controls"]))
+
 if __name__ == "__main__":
     unittest.main()

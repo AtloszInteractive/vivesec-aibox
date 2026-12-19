@@ -49,6 +49,9 @@ POINT_STEMS = ("pont", "point", "punkt", "ziffer", "klausel", "klausul", "clause
 _POINT_NO = re.compile(r"^\s*(?:§\s*)?\d{1,3}(?:\.\d{1,2}){1,3}\.?\s*$")
 _POINT_ID = re.compile(
     r"(?<![\d.])(?:§\s*)?(?P<point>\d{1,3}(?:\.\d{1,2}){1,3})\.?(?!\d|\.\d)")
+_IDENTIFIER = re.compile(
+    r"(?<![\w-])(?P<id>[A-Z]{1,8}-\d{1,6}(?:-\d{1,6})*)(?![\w-])", re.I)
+_STANDARD_ID = re.compile(r"^(?:ISO|IEC|EN|DIN|MSZ)(?:-|$)", re.I)
 # 54/10 (AL14): the findings a count may be of ("fünf Änderungen sind kritisch (Rot)"), folded
 FINDING_STEMS = ("anderung", "aenderung", "abweich", "change", "deviation", "elteres", "valtozas",
                  "befund", "finding", "issue", "risik", "risk", "problem", "hiba", "fehler",
@@ -323,6 +326,40 @@ def point_claims(text, tables):
             "available": sorted(available),
         })
     return found
+
+
+def _identifiers(text):
+    """Normalized equipment/certificate identifiers in text (not standards)."""
+    return list(dict.fromkeys(match.group("id").upper()
+                              for match in _IDENTIFIER.finditer(str(text or ""))
+                              if not _STANDARD_ID.match(match.group("id"))))
+
+
+def identifier_claims(text, tables):
+    """Identifier names in prose absent from the result tables it discusses.
+
+    The item rows, not the prose, are authoritative: e.g. a sentence naming ME-09 as
+    out of tolerance fails when its table names ME-06 and ME-10.  Whole sentence spans
+    let the report editor repair the sentence and let the task report fail the control
+    if it stays wrong after the correction.
+    """
+    available = {_identifiers(value)[0] for table in tables or ()
+                 for row in table.get("rows") or () for value in row
+                 if _identifiers(value)}
+    out = []
+    for match in re.finditer(r"[^.!?\n]*(?:[.!?](?=\s|$)|$)", str(text or "")):
+        sentence = match.group(0)
+        named = _identifiers(sentence)
+        missing = [token for token in named if token not in available]
+        if not missing:
+            continue
+        bad = next((item for item in _IDENTIFIER.finditer(sentence)
+                    if item.group("id").upper() in missing), None)
+        out.append({"start": match.start() + (bad.start() if bad else 0),
+                    "stop": match.start() + (bad.end() if bad else len(sentence)),
+                    "end": match.end(), "said": bad.group("id") if bad else missing[0],
+                    "missing": missing, "available": sorted(available)})
+    return out
 
 
 def _following(text, match, limit=6):

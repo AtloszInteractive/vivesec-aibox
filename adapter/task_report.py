@@ -1015,6 +1015,12 @@ TEXT = {
         "{table}: a megfelelt ítéletet a mért tűrés alapján javítottuk ({items})",
         "{table}: en godkendt vurdering blev rettet ud fra den målte tolerance ({items})",
         "{table}: eine bestandene Bewertung wurde anhand der Toleranz korrigiert ({items})"),
+    "control_prose_item": (
+        "{table}: report prose names identifiers not present in its table ({items})",
+        "{table}: a jelent\u00e9s sz\u00f6vege olyan azonos\u00edt\u00f3kat nevez meg, amelyek a t\u00e1bl\u00e1ban "
+        "nincsenek ({items})",
+        "{table}: rapportteksten n\u00e6vner id'er, som ikke findes i tabellen ({items})",
+        "{table}: der Berichtstext nennt Kennungen, die in der Tabelle fehlen ({items})"),
     "control_item_renewed": (
         "{table}: an item renewed later is judged by its latest record (taken from an "
         "earlier one: {items})",
@@ -3025,6 +3031,23 @@ def _counts(found, report):
     return out
 
 
+def _identifier_claims(found, report):
+    """{where: [finding]} for prose ids absent from the table(s) it discusses."""
+    out = {}
+    all_tables = report.get("tables") or []
+    by_id = {table.get("id"): table for table in all_tables}
+    for where, value in _texts(found):
+        tables = all_tables
+        kind, _, index = where.partition(":")
+        if kind in ("heading", "text"):
+            ids = found["sections"][int(index)].get("tables") or []
+            tables = [by_id[item] for item in ids if item in by_id]
+        wrong = count_claims.identifier_claims(value, tables)
+        if wrong:
+            out[where] = wrong
+    return out
+
+
 def _total_claims(found, report):
     """{where: [finding]} of monetary totals/currencies the output tables disprove."""
     out = {}
@@ -3166,8 +3189,9 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
         wrong_periods = _periods(found, periods)
         counted = _counts(found, report)
         amount_claims = _total_claims(found, report)
+        item_claims = _identifier_claims(found, report)
         if not bad and not missing and not english and not ranks and not wrong_periods \
-                and not counted and not amount_claims:
+                and not counted and not amount_claims and not item_claims:
             break
         asks = _period_asks(wrong_periods)
         if counted:
@@ -3176,6 +3200,11 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
         if amount_claims:
             asks.append(_total_claim_ask(
                 [item for items in amount_claims.values() for item in items][:4]))
+        if item_claims:
+            wrong = [item for values in item_claims.values() for item in values]
+            asks.append("Your prose names identifiers that are not rows of the table(s) it "
+                        "discusses: %s. Name only the identifiers in those tables."
+                        % ", ".join(item["missing"][0] for item in wrong[:4]))
         for wrong in [item for found_ranks in ranks.values() for item in found_ranks][:4]:
             asks.append("Your text names %s as the %s rows of the table \"%s\" by \"%s\", but "
                         "the table's own order gives %s: name the rows in the table's order "
@@ -3418,6 +3447,34 @@ def _json_text(reply):
     return text[start:end + 1] if 0 <= start < end else text
 
 
+def _settle_identifier_claims(report, result, found):
+    """A report that names different item ids than its tables can never be done."""
+    wrong = _identifier_claims(found, report)
+    items = [item for values in wrong.values() for item in values]
+    if not items:
+        return {}
+    report["editor"]["item_claims"] = [
+        {"where": where, "missing": item["missing"], "available": item["available"]}
+        for where, values in wrong.items() for item in values]
+    for index, item in enumerate(items, 1):
+        report["controls"].append({
+            "name": "prose_item_%d" % index,
+            "rule": "report prose identifiers disagree with the result tables: %s" %
+                    ", ".join(item["missing"]),
+            "uses": [], "engine": True,
+            "wording": {"key": "control_prose_item", "table": "Report prose",
+                        "items": ", ".join(item["missing"])},
+            "sql": None, "table": None, "rows": 1, "sample": None,
+            "status": "failed", "error": None, "unchecked": None,
+        })
+    report.update(status=PARTIAL, stop_code="prose_item",
+                  status_line=phrase("status_partial", report["lang"]))
+    result["status"] = PARTIAL
+    result["error"] = {"code": "prose_item",
+                       "message": "report prose item identifiers disagree with the tables"}
+    return wrong
+
+
 def describe(result, model=None, lang=None, store=None, texts=(), background=""):
     """The report description of an office agent result (see the module doc).
     `store` (the task's tablestore) and `texts` ([(path, text)] of the documents) widen
@@ -3508,6 +3565,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
                               for table in report["tables"] if table.get("restored")]
     if found is not None:
         _settle_total_claims(report, result, found)
+        _settle_identifier_claims(report, result, found)
         report["title"] = replace_names(found["title"], names)
         report["summary"] = replace_table_refs(replace_names(found["summary"], names), report)
         for section in found["sections"]:

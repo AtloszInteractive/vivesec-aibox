@@ -189,6 +189,14 @@ class SupersededTest(StoreCase):
               "rows": []}], span),
             [("Esedékes", [("ME-01", D(2027, 2, 10)),
                            ("ME-03", D(2027, 2, 14))])])
+        complete = {"name": "\u00c1llapot", "columns": ["Eszkoz", "Kovetkezo esedekes"],
+                    "rows": [["ME-01", "2027-02-10"], ["ME-03", "2027-02-14"]]}
+        self.assertEqual(latest_records.missing_due(
+            store, found, [complete, {"name": "Esed\u00e9kes",
+                                      "columns": ["Eszkoz", "Kovetkezo esedekes"],
+                                      "rows": []}], span),
+            [("Esed\u00e9kes", [("ME-01", D(2027, 2, 10)),
+                            ("ME-03", D(2027, 2, 14))])])
         self.assertTrue(latest_records.due_requested("Which devices are due by February?"))
         self.assertTrue(latest_records.due_requested(
             "Melyik mérőeszköz kalibrálása jár le februárig?"))
@@ -199,6 +207,33 @@ class SupersededTest(StoreCase):
                   "rows": [["ME-04", "2027-01-20", "Igen"]]}]
         self.assertEqual(latest_records.stale_due(
             store, found, stale, span), [("Attekintes", ["ME-04"])])
+
+    def test_a_calibration_without_a_next_due_uses_the_register_interval(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("eszkozlista", ["Eszkoz ID", "Utolso kalibralas",
+                                   "Intervallum (honap)", "Kovetkezo esedekesseg"],
+                   [["ME-04", "2026-01-20", 12, "2027-01-20"],
+                    ["ME-09", "2026-08-25", 6, "2027-02-25"]],
+                   source={"file": "eszkozlista.xlsx"})
+        texts = [("/d/KT-2026-0918.pdf",
+                  "Eszkoz azonosito: ME-04\nKalibralas datuma: 2026. 12. 02.")]
+        found = latest_records.histories(store, texts)
+        self.assertEqual(latest_records._effective_last(found["ME-04"])[1],
+                         D(2027, 12, 2))
+        output = {"name": "Esedekes eszkozok",
+                  "columns": ["Eszkoz", "Kovetkezo esedekesseg"],
+                  "rows": [["ME-04", "2027-01-20"], ["ME-09", "2027-02-25"]]}
+        self.assertEqual(latest_records.stale_due(
+            store, found, [output], (D(2026, 12, 17), D(2027, 2, 28), "cutoff")),
+            [("Esedekes eszkozok", ["ME-04"])])
+        self.assertTrue(any(row[0] == "ME-04" and row[3] == "2027-12-02"
+                            for row in latest_records.rows(found)))
+        current = {"name": "Lejaro 2027-ig", "columns": ["Eszkoz", "Datum"],
+                   "rows": [["ME-04", "2026-12-02"]]}
+        self.assertEqual(latest_records.stale_due(
+            store, found, [current], (D(2026, 12, 17), D(2027, 2, 28), "cutoff")),
+            [("Lejaro 2027-ig", ["ME-04"])])
 
     def test_due_dates_are_mended_from_the_source(self):
         store = TableStore()
