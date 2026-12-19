@@ -674,6 +674,20 @@ TEXT = {
         "tælles som en post",
         "{where}: keine Zeile, die wie eine Zwischen- oder Gesamtsumme aussieht "
         "(Quellzeilen {rows}), wird als Datensatz gezählt"),
+    "control_prose_period": (
+        "The prose percentage for {name} agrees with the result table ({said}; table: {values})",
+        "A(z) {name} sz\u00f6veges sz\u00e1zal\u00e9ka megegyezik az eredm\u00e9nyt\u00e1bl\u00e1val "
+        "({said}; t\u00e1bl\u00e1zat: {values})",
+        "Procenten i teksten for {name} stemmer med resultattabellen "
+        "({said}; tabel: {values})",
+        "Der Prozentwert im Text f\u00fcr {name} stimmt mit der Ergebnistabelle \u00fcberein "
+        "({said}; Tabelle: {values})"),
+    "control_period_mended": (
+        "Sheet-period figures were replaced from the file's own total row ({items})",
+        "A lapid\u0151szak sz\u00e1mai a f\u00e1jl saj\u00e1t v\u00e9g\u00f6sszegsora alapj\u00e1n jav\u00edtva lettek ({items})",
+        "Arkperiodens tal blev rettet ud fra filens egen totalr\u00e6kke ({items})",
+        "Die Blattperioden-Zahlen wurden anhand der eigenen Gesamtzeile der Datei korrigiert "
+        "({items})"),
     # 44/3 (AF4): a sheet's row of the result against the sheet's own total row
     "control_period_total": (
         "{table}: the rows that stand for a sheet give the figures of the sheet's own "
@@ -3085,6 +3099,41 @@ def _settle_total_claims(report, result, found):
     return wrong
 
 
+def _settle_table_period_claims(report, result, found, store):
+    """Fail partial when report prose and a sheet's result percentage disagree."""
+    if store is None:
+        return []
+    tables = report.get("tables") or report.get("data_tables") or []
+    wrong = {}
+    for where, value in _texts(found):
+        claims = period_checks.prose_table_percent_claims(value, store, tables)
+        if claims:
+            wrong[where] = claims
+    for index, item in enumerate([item for values in wrong.values() for item in values]):
+        values = ", ".join("%g" % value for value in item["values"])
+        report["controls"].append({
+            "name": "prose_period_%d" % (index + 1),
+            "rule": "the prose percentage %s for %s disagrees with its result table (%s)" % (
+                item["said"], item["name"], values),
+            "uses": [], "engine": True,
+            "wording": {"key": "control_prose_period", "name": item["name"],
+                        "said": item["said"], "values": values},
+            "sql": None, "table": None, "rows": 1, "sample": None,
+            "status": "failed", "error": None, "unchecked": None,
+        })
+    if wrong:
+        report["editor"]["table_period_claims"] = [
+            dict(item, where=where) for where, values in wrong.items() for item in values]
+        report.update(status=PARTIAL, stop_code="prose_table_period",
+                      status_line=phrase("status_partial", report["lang"]))
+        result["status"] = PARTIAL
+        result["error"] = {
+            "code": "prose_table_period",
+            "message": "the report prose percentage disagrees with its result table",
+        }
+    return wrong
+
+
 def _rewrite(found, where, change):
     kind, _, index = where.partition(":")
     if kind in ("title", "summary"):
@@ -3508,6 +3557,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
                               for table in report["tables"] if table.get("restored")]
     if found is not None:
         _settle_total_claims(report, result, found)
+        _settle_table_period_claims(report, result, found, store)
         report["title"] = replace_names(found["title"], names)
         report["summary"] = replace_table_refs(replace_names(found["summary"], names), report)
         for section in found["sections"]:

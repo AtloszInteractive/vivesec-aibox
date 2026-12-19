@@ -200,7 +200,7 @@ DEFAULT_MAX_SECONDS = 1800.0
 # call and the steps it recomputes), the waits for the model included; past it the task
 # stops as time_limit with what it has (partial). The task's own limit stays the outer one.
 DEFAULT_STEP_SECONDS = 900.0
-DEFAULT_FIX_SECONDS = 900.0
+DEFAULT_FIX_SECONDS = 120.0
 DEFAULT_MAX_STEPS = 14
 DEFAULT_SQL_ATTEMPTS = 4        # the first query and three corrections
 PLAN_ATTEMPTS = 2
@@ -1831,6 +1831,7 @@ class Task:
         self._cleared = {}          # 42/3: the rows it took off a list, by (table, code)
         self._tally = None          # 38/2: (matrix title, [(status, [codes])]) of its lists
         self._groups = []           # 52/3: the outputs grouped by a key some rows lack
+        self._period_mended = []    # source total rows deterministically repaired output figures
 
     # -- model calls --
 
@@ -3893,6 +3894,7 @@ class Task:
                 else:
                     step["status"] = STEP_FAILED
                     broken.add(step["name"])
+            self._mend_periods(steps)
             if self.plan["controls"] or any(self._threshold_pairs(step) for step in steps):
                 self._verify(steps)
         except _Stop as e:
@@ -4092,6 +4094,21 @@ class Task:
                 "wording": finding["wording"], "sql": None, "table": None,
                 "rows": finding["rows"], "sample": None, "status": CHECK_FAILED, "error": None,
                 "unchecked": None})
+        if self._period_mended:
+            items = ", ".join("%s %s: %s -> %s" % (
+                item["title"], item["column"], item["old"], item["new"])
+                              for item in self._period_mended[:6])
+            self.controls.append({
+                "name": "period_total_mended", "rule":
+                "sheet-period figures were wrong and were replaced from the file's own total "
+                "row: %s" % items,
+                "uses": [], "engine": True,
+                "wording": {"key": "control_period_mended", "items": items},
+                "sql": None, "table": None, "rows": len(self._period_mended),
+                "sample": None, "status": CHECK_FAILED, "error": None, "unchecked": None})
+            if not self.stop:
+                self.stop = {"code": "incomplete", "message":
+                             "sheet-period figures were corrected from the file's total row"}
         if repaired_due:
             items = ", ".join("%s: %s" % (item, day.isoformat())
                               for item, day in repaired_due)
@@ -4141,6 +4158,26 @@ class Task:
             self.stop = {"code": "incomplete", "message": "the result does not hold what the "
                          "request asks for: %s" % "; ".join(finding["rule"]
                                                            for finding in findings)}
+
+    def _mend_periods(self, steps):
+        """Use a sheet's own total row before a generic model repair is considered."""
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            keys = list(table["columns"])
+            rows = [list(row) for row in table["rows"]]
+            if len(labels) == len(keys) - 1 and keys and keys[0] == ROW_COLUMN:
+                keys, rows = keys[1:], [row[1:] for row in rows]
+            outputs.append({
+                "name": step["title"] or step["name"], "table": step["table"],
+                "columns": labels if len(labels) == len(keys) else keys,
+                "keys": keys, "rows": rows,
+            })
+        self._period_mended = period_checks.mend(self.store, outputs)
+        return self._period_mended
 
     def _grouped_outputs(self, steps):
         return [{"title": step["title"] or step["name"], "table": step["table"]}

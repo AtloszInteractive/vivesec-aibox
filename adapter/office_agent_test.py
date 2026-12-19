@@ -2126,6 +2126,34 @@ class FileTotalTest(unittest.TestCase):
                       "(forrássorok: 4) sem számít adatsornak",
                       [c["rule"] for c in report["controls"]])
 
+    def test_bramac_totals_are_mended_without_a_model_repair_loop(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("bramac", ["Vev\u0151k\u00f6rzet", "Megrendel\u0151",
+                               "2022 azonos id\u0151szak", "2023 \u00e9v\u00e9rt\u00e9k"],
+                   [["VESZPR\u00c9M", "M1", 10804993960.2, 5608205086.72],
+                    ["\u00d6sszeredm\u00e9ny", None, 10875529883.07,
+                     5608497733.35]], summaries=True,
+                   source={"file": "Forgalmak.xlsx", "path": "/d/Forgalmak.xlsx",
+                           "sheet": "Bramac 2023"})
+        model = ScriptedModel(
+            plan(step("lapok", "per sheet", uses=["bramac"], output=True, title="Lapok")),
+            sql('SELECT \'Bramac\' AS "Lap", '
+                'sum(c_2022_azonos_idoszak) AS "2022 azonos id\u0151szak", '
+                'sum(c_2023_evertek) AS "2023", '
+                'round((sum(c_2023_evertek) / sum(c_2022_azonos_idoszak) - 1) * 100, 1) '
+                'AS "V\u00e1ltoz\u00e1s %" FROM bramac'))
+        result = office_agent.run("Bramac forgalom 2023 vs 2022", store, "WORK PACK", (),
+                                  model=model, lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertAlmostEqual(result["tables"][0]["rows"][0][1], 10875529883.07, places=2)
+        self.assertAlmostEqual(result["tables"][0]["rows"][0][2], 5608497733.35, places=2)
+        self.assertAlmostEqual(result["tables"][0]["rows"][0][3], -48.4, places=1)
+        self.assertEqual(len(model.calls), 2)
+        self.assertTrue(any(control["name"] == "period_total_mended"
+                            and control["status"] == "failed"
+                            for control in result["controls"]))
+
     def test_a_change_against_the_full_year_leaves_the_result_partial(self):
         # 44/3 (AF4): the part year 2023 against the whole of 2022 halves the change
         store = TableStore()
@@ -2140,19 +2168,18 @@ class FileTotalTest(unittest.TestCase):
                  "FROM com")
         model = ScriptedModel(
             plan(step("lapok", "per sheet", uses=["com"], output=True, title="Lapok")),
-            sql(query.format(base="c_2022_evertek")), json.dumps({"cause": "-", "fixes": []}))
+            sql(query.format(base="c_2022_evertek")))
         result = office_agent.run("Forgalom laponként", store, "WORK PACK", (), model=model,
                                   lang="Hungarian", methods=False, rules=False)
         self.assertEqual(result["status"], office_agent.PARTIAL)
         self.assertEqual(result["error"]["code"], "incomplete")
-        control = next(c for c in result["controls"] if c["name"].startswith("period_base"))
-        self.assertIn("COM, Változás: -0.3 against the full year 2022 (against its same "
-                      "period: -0.2222)", control["rule"])
-        self.assertIn("same period of the earlier year", model.calls[-1]["user"])
+        self.assertAlmostEqual(result["tables"][0]["rows"][0][2], -0.2222, places=4)
+        control = next(c for c in result["controls"] if c["name"] == "period_total_mended")
+        self.assertEqual((control["status"], control["rows"]), ("failed", 1))
+        self.assertEqual(len(model.calls), 2)
         import task_report
         report = task_report.describe(result)
-        self.assertTrue(any(c["rule"].startswith("Lapok: a tárgyév változását az előző év "
-                                                 "azonos időszakához méri")
+        self.assertTrue(any(c["rule"].startswith("A lapid\u0151szak sz\u00e1mai")
                             for c in report["controls"]))
         # the same period as the base passes
         model = ScriptedModel(

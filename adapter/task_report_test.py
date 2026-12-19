@@ -574,6 +574,31 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(report["editor"]["period_claims"],
                          ["A Bramac forgalma 50,1%-kal csökkent."])
 
+    def test_a_prose_percentage_disagreeing_with_the_result_table_is_partial(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("bramac", ["Megrendel\u0151", "2022 Azonos id\u0151szak",
+                               "2023 \u00c9v\u00e9rt\u00e9k"],
+                   [["M1", 10875529883.07, 5608497733.35],
+                    ["\u00d6sszeredm\u00e9ny", 10875529883.07, 5608497733.35]], summaries=True,
+                   source={"file": "f.xlsx", "path": "/d/f.xlsx", "sheet": "Bramac"})
+        result = fake_result(controls=[])
+        result["tables"].append({
+            "name": "Lapok", "table": "lapok", "origin": "plan", "step": "lapok",
+            "columns": ["Lap", "V\u00e1ltoz\u00e1s %"], "keys": ["lap", "valtozas"],
+            "formats": None, "rows": [["Bramac", -48.1]],
+        })
+        right = editor(summary="A Bramac forgalma 48,4%-kal cs\u00f6kkent.")
+        model = agent_test.ScriptedModel(right, right)
+        report = tr.describe(result, model, store=store,
+                             texts=[("note.txt", "Bramac: 48,4%")])
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(report["summary"], "A Bramac forgalma 48,4%-kal cs\u00f6kkent.")
+        self.assertTrue(any(control.get("wording", {}).get("key") == "control_prose_period"
+                            for control in report["controls"]))
+        self.assertEqual(report["editor"]["table_period_claims"][0]["said"], "48,4%")
+
     def test_a_query_alias_reads_as_words_unless_it_is_camel_case(self):
         self.assertEqual([tr.pretty_label(label) for label in
                           ("unit_price", "Új_érték", "Uj_atlag_ertek", "TotalAmount",

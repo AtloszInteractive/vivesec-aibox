@@ -131,9 +131,12 @@ def _sheets(store):
         ambiguous = [items[0] for key, items in seen.items() if key and len(items) > 1]
         ambiguous += [headers[name] for name in period_columns.unresolved(pairs, context, names)
                       if name in additive]
+        all_measures = {period_columns.measure(header) for header in headers.values()
+                        if period_columns.measure(header)}
         found.append({"sheet": source.get("sheet") or "",
                       "file": source.get("path") or source.get("file") or entry["name"],
-                      "figures": figures, "columns": named, "values": additive,
+                      "figures": figures, "columns": named, "all_measures": all_measures,
+                      "values": additive,
                       "rows": rows, "years": years, "ambiguous": ambiguous,
                       "end": period_end})
     return found
@@ -282,6 +285,13 @@ def _check_row(row, headers, ref):
                         else current_year - 1 if current_year else None)
         if kind is not None and kind.get("year"):
             year = kind["year"]
+            measure = period_columns.measure(header)
+            own_measure = [period_columns.measure(ref["columns"].get(key) or "")
+                           for key in figures if key[1] == year]
+            if measure and any(item and item != measure for item in own_measure):
+                continue
+            if measure and measure not in (ref.get("all_measures") or ()):
+                continue
             own = {key: value for key, value in figures.items() if key[1] == year}
             if not own:
                 continue
@@ -331,7 +341,8 @@ def _refs(store):
     """(sheets with their "key", the files' total or None) of a store."""
     sheets = _sheets(store)
     for sheet in sheets:
-        sheet["key"] = _plain(sheet["sheet"])
+        key = _plain(sheet["sheet"])
+        sheet["key"] = re.sub(r"\s+(?:19|20)\d\d$", "", key) or key
     # the files' total row only when the sheets of one file are all there and resolved
     resolved = [sheet for sheet in sheets if _resolved(sheet)]
     files = {sheet["file"] for sheet in resolved}
@@ -340,6 +351,100 @@ def _refs(store):
             sheet["file"] in files and not _resolved(sheet) for sheet in sheets):
         grand = _combined(resolved)
     return sheets, grand
+
+
+def repairs(store, outputs):
+    """Exact replacements for sheet-period figures taken from detail rows instead of
+    the sheet's total. Returns {title, table, row, key, column, old, new, kind}.
+    """
+    sheets, grand = _refs(store)
+    out = []
+    for output in outputs or ():
+        headers = [str(header) for header in output.get("columns") or []]
+        keys = list(output.get("keys") or headers)
+        for row_number, row in enumerate(output.get("rows") or []):
+            ref = _label(row, sheets, grand)
+            if ref is None:
+                continue
+            totals, bases = _check_row(row, headers, ref)
+            used = set()
+            for header, old, want in totals:
+                for index, cell in enumerate(row):
+                    if index in used or index >= len(headers) or headers[index] != header:
+                        continue
+                    if isinstance(cell, (int, float)) and _same(cell, old):
+                        out.append({"title": output.get("name") or "",
+                                    "table": output.get("table"), "row": row_number,
+                                    "index": index, "key": keys[index],
+                                    "column": header, "old": cell, "new": want,
+                                    "kind": "total"})
+                        used.add(index)
+                        break
+            for header, old, want, _ in bases:
+                for index, cell in enumerate(row):
+                    if index in used or index >= len(headers) or headers[index] != header:
+                        continue
+                    if isinstance(cell, (int, float)) and _same(cell, old):
+                        out.append({"title": output.get("name") or "",
+                                    "table": output.get("table"), "row": row_number,
+                                    "index": index, "key": keys[index],
+                                    "column": header, "old": cell, "new": want,
+                                    "kind": "base"})
+                        used.add(index)
+                        break
+            rows = ref.get("rows") or {}
+            current = next((value for (role, _), value in ref["figures"].items()
+                            if role == "current"), None)
+            rows_current = next((value for (role, _), value in rows.items()
+                                 if role == "current"), None)
+            for (role, year), same in ref["figures"].items():
+                if role != "same" or not current or not rows_current or \
+                        ("same", year) not in rows:
+                    continue
+                wrong_forms = _changes(rows_current, rows[("same", year)])
+                right_forms = _changes(current, same)
+                for form, want in zip(wrong_forms, right_forms):
+                    for index, cell in enumerate(row):
+                        header = headers[index] if index < len(headers) else ""
+                        if index in used or not _PERCENT_HEADER.search(header) or \
+                                not isinstance(cell, (int, float)) or \
+                                not _same(cell, form) or _same(cell, want):
+                            continue
+                        out.append({"title": output.get("name") or "",
+                                    "table": output.get("table"), "row": row_number,
+                                    "index": index, "key": keys[index], "column": header,
+                                    "old": cell, "new": want, "kind": "rows"})
+                        used.add(index)
+    return out
+
+
+def mend(store, outputs):
+    """Replace wrong result figures from sheet total rows, leaving an audit record."""
+    found = repairs(store, outputs)
+    by_table = {}
+    by_output = {output.get("table"): output for output in outputs or ()
+                 if output.get("table")}
+    for item in found:
+        if not item.get("table") or not item.get("key"):
+            continue
+        by_table.setdefault(item["table"], {}).setdefault(item["key"], {})[item["row"]] = item["new"]
+    done = []
+    for table, columns in by_table.items():
+        output = by_output.get(table)
+        for key, rows in columns.items():
+            try:
+                store.set_cells(table, key, rows)
+            except Exception:  # noqa: BLE001 -- an output may have been dropped meanwhile
+                continue
+            if output is not None:
+                names = output.get("keys") or output.get("columns") or ()
+                index = next((i for i, own in enumerate(names) if own == key), None)
+                if index is not None:
+                    for row, value in rows.items():
+                        output["rows"][row][index] = value
+            done.extend(item for item in found
+                        if item["table"] == table and item["key"] == key)
+    return done
 
 
 def findings(store, outputs):
@@ -436,6 +541,47 @@ def text_refs(store):
     if grand is not None:
         refs.append(dict(grand, sheet=""))
     return refs
+
+
+_PERCENT_HEADER = re.compile(
+    r"(?i)%|percent|prozent|procent|andel|v\u00e1ltoz|valtoz|change|delta|arany|rate")
+
+
+def prose_table_percent_claims(text, store, tables):
+    """Sentences whose percent names a sheet but disagrees with its result row."""
+    refs = text_refs(store)
+    if not text or not refs:
+        return []
+    out = []
+    sheets = [item for item in refs if item.get("key")]
+    grand = next((item for item in refs if not item.get("key")), None)
+    for begin, end in _segments(text):
+        segment = text[begin:end]
+        named = _named(segment, refs)
+        if len(named) != 1:
+            continue
+        ref = named[0]
+        table_values = []
+        for table in tables or ():
+            headers = [str(value) for value in table.get("columns") or ()]
+            for row in table.get("rows") or ():
+                if _label(row, sheets, grand) is not ref:
+                    continue
+                for index, value in enumerate(row):
+                    if index >= len(headers) or not _PERCENT_HEADER.search(headers[index]):
+                        continue
+                    if isinstance(value, (int, float)) and not isinstance(value, bool) and \
+                            abs(value) <= 200:
+                        table_values.append(abs(value * 100) if abs(value) < 2 else abs(value))
+        if not table_values:
+            continue
+        for value, tolerance, said in _percents(segment):
+            if any(abs(value - table_value) <= tolerance for table_value in table_values):
+                continue
+            out.append({"start": begin, "end": end, "said": said,
+                        "name": ref.get("sheet") or "total", "values": table_values})
+            break
+    return out
 
 
 def _segments(text):
