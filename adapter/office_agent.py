@@ -2811,7 +2811,10 @@ class Task:
                 if unsure:
                     # the second look gave nothing usable: the first plan stands
                     return unsure
-                textual = self._textual_plan(reply, tables, error) or textual
+                forced = self._tabular_plan(reply, tables, error)
+                textual = forced or self._textual_plan(reply, tables, error) or textual
+                if forced:
+                    self._tabular_fallback = True
             else:
                 self._drop_judgements(plan)
                 if unsure:
@@ -2877,11 +2880,41 @@ class Task:
         if kept:
             return kept
         if textual:
+            if getattr(self, "_tabular_fallback", False):
+                return textual
             # X20: a pack of documents the planner found nothing to compute in (UC04, the
             # comparison of two contracts): its plan is kept, the text is the documents'
             self.text_only = True
             return textual
         raise _Stop("plan_invalid", "the planner gave no usable plan: %s" % error)
+
+    def _tabular_plan(self, reply, tables, error):
+        """Turn a refused list/check plan into one auditable output step over the sources."""
+        if error != EMPTY_STEPS or self.prose or not uniform_checks._LIST_REQUEST.search(
+                item_checks.fold(self.request)) and not re.search(
+                    r"\b(?:check|review|verify|compare|calculate|pruf|uberpruf|kontroll|ellenorz)\w*\b",
+                    item_checks.fold(self.request)):
+            return None
+        try:
+            raw = _json_object(reply)
+        except _BadReply:
+            return None
+        if raw.get("steps") not in (None, []):
+            return None
+        uses = [entry["name"] for entry in self.store.catalog()
+                if entry.get("kind") == "source" and entry.get("rows")][:12]
+        if not uses:
+            return None
+        raw = dict(raw)
+        raw["steps"] = [{
+            "name": "result", "task": self.request, "uses": uses,
+            "output": True, "title": str(raw.get("summary") or self.request)[:160],
+        }]
+        try:
+            return parse_plan(json.dumps(raw, ensure_ascii=False), tables, self.limits.max_steps,
+                              self.library)
+        except _BadReply:
+            return None
 
     def _textual_plan(self, reply, tables, error):
         """X20: the plan refused only for its empty steps list, when the pack holds
@@ -3933,8 +3966,22 @@ class Task:
                 title = step["title"] or step["name"]
                 stored[title] = step
                 outputs.append({"name": title, "keys": table["columns"], "rows": table["rows"]})
+        trims = {}
         for title, column, indexes, total in uniform_checks.clear_rows(outputs):
-            if total <= len(set(indexes)):
+            if total > len(set(indexes)):
+                trims.setdefault(title, {"indexes": set(), "total": total,
+                                        "column": column, "proof": False})
+                trims[title]["indexes"].update(indexes)
+        tables = item_checks._source_tables(self.store, self._own_tables())
+        for title, indexes, total in uniform_checks.false_receipt_rows(outputs, tables):
+            item = trims.setdefault(title, {"indexes": set(), "total": total,
+                                           "column": "receipt register", "proof": True})
+            item.update(total=total, column="receipt register", proof=True)
+            item["indexes"].update(indexes)
+        for title, trim in trims.items():
+            indexes = sorted(trim["indexes"])
+            total = trim["total"]
+            if not trim["proof"] and total <= len(indexes):
                 continue
             step = stored[title]
             try:
@@ -3945,7 +3992,7 @@ class Task:
             self.controls.append({
                 "name": clean_name("item_trimmed_" + title),
                 "rule": "%s: the %d rows of items with nothing wrong (%s) are left out of the "
-                        "list" % (title, len(indexes), column),
+                        "list" % (title, len(indexes), trim["column"]),
                 "uses": [], "engine": True,
                 "wording": {"key": "control_clear_trimmed", "table": title,
                             "n": len(indexes)},
@@ -5696,6 +5743,12 @@ class Task:
                            "formats": [PERCENT_FORMAT if key in percent else None
                                        for key in table["columns"]] if percent else None,
                            "rows": table["rows"]})
+        if tables and all(table.get("rows") and all(
+                all(cell in (None, "") for cell in row) for row in table["rows"])
+                for table in tables):
+            working = self._working_tables(steps, catalog)
+            if any(table.get("rows") for table in working):
+                tables = working
         if not tables:
             tables = self._working_tables(steps, catalog)
         return tables

@@ -81,6 +81,24 @@ _COVERS_ALL = re.compile(
     r"matrix|(?<![a-z])(?:all|every|each|alle|jede\w*|minden\w*|osszes\w*)(?![a-z])")
 
 
+_RECEIPT_ID = re.compile(
+    r"bizonylat.*(?:szam|number)|receipt|voucher|beleg(?:nr|nummer)?", re.IGNORECASE)
+_EMPLOYEE = re.compile(r"munkavallalo|employee|mitarbeiter|medarbejder", re.IGNORECASE)
+_RECEIPT_TYPE = re.compile(r"tipus|typ|type|kategorie|art\b|category", re.IGNORECASE)
+_REGISTER_ABSENCE = re.compile(
+    r"(?:not|missing).*(?:receipt|voucher|register)|nicht.*(?:beleg|verzeichnis)|"
+    r"fehlt.*beleg|nem.*(?:bizonylat|nyilvantart)|hianyz.*bizonylat|"
+    r"mangler.*(?:bilag|kvittering)", re.IGNORECASE)
+_CATEGORY_WORDS = {
+    "train": ("vonat", "menetjegy", "bahn", "zug", "train", "rail"),
+    "meal": ("etkez", "etterem", "mahlzeit", "essen", "meal", "restaurant", "mad"),
+    "hotel": ("szallas", "szallo", "hotel", "unterkunft", "lodging", "accommodation"),
+    "taxi": ("taxi",),
+    "mileage": ("gepkocsi", "km", "kilometer", "mileage", "own car", "fahrt"),
+    "parking": ("parkol", "parkplatz", "parking"),
+}
+
+
 def _promises_exceptions(title):
     title = _fold(title)
     return bool(_LISTS_EXCEPTIONS.search(title)) and not _COVERS_ALL.search(title)
@@ -105,6 +123,35 @@ _NOTHING = re.compile(
 
 def _fold(value):
     return value_compare.fold(value)
+
+
+def _category(value):
+    text = _fold(value)
+    return next((name for name, words in _CATEGORY_WORDS.items()
+                 if any(word in text for word in words)), "")
+
+
+def _receipt_register(sources):
+    """The broad receipt register: several employees, each with an identifier and type."""
+    candidates = []
+    for name, headers, rows in sources or ():
+        folded = [_fold(header) for header in headers]
+        person = next((i for i, header in enumerate(folded)
+                       if _EMPLOYEE.search(header)), None)
+        identifier = next((i for i, header in enumerate(folded)
+                           if _RECEIPT_ID.search(header)), None)
+        category = next((i for i, header in enumerate(folded)
+                         if _RECEIPT_TYPE.search(header)), None)
+        if person is None or identifier is None or category is None:
+            continue
+        people = {_fold(row[person]) for row in rows
+                  if person < len(row) and str(row[person] or "").strip()}
+        if len(people) >= 2:
+            named = bool(re.search(r"register|bizonylat|receipt|beleg|voucher",
+                                   _fold(name)))
+            candidates.append((int(named), len(people), len(rows), person,
+                               identifier, category, rows))
+    return max(candidates, default=None, key=lambda item: item[:3])
 
 
 def _same(value):
@@ -282,6 +329,63 @@ def clear_rows(outputs):
             if len(indexes) < len(rows):
                 out.append((title, headers[index] if index < len(headers) else "",
                             indexes, len(rows)))
+    return out
+
+
+def false_receipt_rows(outputs, sources):
+    """Rows that call a receipt missing although the broad register holds it.
+
+    O4 German output repeatedly had a blank receipt cell and a translated employee/type;
+    the register still proved the row false. An explicit identifier never present in the
+    register remains a finding. The category fallback is intentionally conservative: it is
+    used only when the output omitted the identifier.
+    """
+    chosen = _receipt_register(sources)
+    if chosen is None:
+        return []
+    _, _, _, person_at, receipt_at, type_at, register_rows = chosen
+    registered = {}
+    identifiers = {_fold(row[receipt_at]) for row in register_rows if receipt_at < len(row)}
+    for row in register_rows:
+        person = _fold(row[person_at]) if person_at < len(row) else ""
+        category = _category(row[type_at]) if type_at < len(row) else ""
+        if person and category:
+            registered.setdefault(person, set()).add(category)
+    out = []
+    for output in outputs or ():
+        title = str(output.get("name") or "")
+        if not _promises_exceptions(title):
+            continue
+        rows = [list(row) for row in output.get("rows") or ()]
+        headers = [_fold(header) for header in (output.get("columns") or output.get("keys") or ())]
+        person_output = next((i for i, header in enumerate(headers)
+                              if _EMPLOYEE.search(header)), None)
+        receipt_output = next((i for i, header in enumerate(headers)
+                               if _RECEIPT_ID.search(header)), None)
+        type_output = next((i for i, header in enumerate(headers)
+                            if _RECEIPT_TYPE.search(header)), None)
+        false = []
+        for number, row in enumerate(rows):
+            if not any(_REGISTER_ABSENCE.search(str(cell or "")) for cell in row):
+                continue
+            receipt = _fold(row[receipt_output]) if receipt_output is not None and \
+                receipt_output < len(row) else ""
+            if receipt:
+                if receipt in identifiers:
+                    false.append(number)
+                continue
+            person = _fold(row[person_output]) if person_output is not None and \
+                person_output < len(row) else ""
+            categories = {_category(row[index]) for index in range(len(row))
+                          if index != person_output and _category(row[index])}
+            if type_output is not None and type_output < len(row):
+                categories.add(_category(row[type_output]))
+                categories.discard("")
+            known = registered.get(person, set())
+            if known and categories and categories <= known:
+                false.append(number)
+        if false:
+            out.append((title, sorted(false), len(rows)))
     return out
 
 

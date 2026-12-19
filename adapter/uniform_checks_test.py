@@ -119,6 +119,20 @@ class ClearRowsTest(unittest.TestCase):
                   "rows": [["B-2611-115", "OK", "Betragsabweichung"]]}
         self.assertEqual(uniform_checks.clear_rows([output]), [])
 
+    def test_german_false_missing_rows_are_removed_by_the_receipt_register(self):
+        sources = [("register", ["Belegnummer", "Typ", "Mitarbeiter"], [
+            ["B-1", "Bahnfahrkarte", "Fodor Agnes"],
+            ["B-2", "Unterkunft", "Fodor Agnes"],
+            ["B-3", "Bahnfahrkarte", "Takacs Levente"],
+        ])]
+        output = {"name": "Fehlende Belege", "columns": [
+            "Mitarbeiter", "Typ", "Belegnummer", "Status"], "rows": [
+                ["Fodor Agnes", "Bahnfahrkarte", None, "nicht im Belegverzeichnis"],
+                ["Racz Daniel", "Taxi", "B-9", "nicht im Belegverzeichnis"],
+            ]}
+        self.assertEqual(uniform_checks.false_receipt_rows([output], sources),
+                         [("Fehlende Belege", [0], 2)])
+
     def test_english_clear_and_finding_statuses_are_kept_apart(self):
         output = {
             "name": "Missing receipts",
@@ -211,6 +225,26 @@ class AgentTest(unittest.TestCase):
         control = next(control for control in result["controls"]
                        if (control.get("wording") or {}).get("key") == "control_clear_trimmed")
         self.assertEqual((control["status"], control["wording"]["n"]), ("passed", 3))
+
+    def test_a_german_false_receipt_list_is_trimmed_from_source_evidence(self):
+        claims = ("claims", ["Mitarbeiter", "Typ", "Belegnummer"], [
+            ["Fodor Agnes", "Bahnfahrkarte", "B-1"],
+            ["Fodor Agnes", "Unterkunft", "B-2"],
+            ["Takacs Levente", "Bahnfahrkarte", "B-3"],
+            ["Racz Daniel", "Taxi", "B-9"],
+        ])
+        register = ("register", ["Belegnummer", "Typ", "Mitarbeiter"], [
+            ["B-1", "Bahnfahrkarte", "Fodor Agnes"],
+            ["B-2", "Unterkunft", "Fodor Agnes"],
+            ["B-3", "Bahnfahrkarte", "Takacs Levente"],
+        ])
+        query = ('SELECT mitarbeiter AS "Mitarbeiter", typ AS "Typ", '
+                 'belegnummer AS "Belegnummer", CASE WHEN belegnummer IN ("B-1", "B-9") '
+                 'THEN "nicht im Belegverzeichnis" ELSE "OK" END AS "Status" FROM claims')
+        result = self.run_task([claims, register], query, "Welche Belege fehlen?",
+                               title="Fehlende Belege")
+        self.assertEqual(result["tables"][0]["rows"], [[
+            "Racz Daniel", "Taxi", "B-9", "nicht im Belegverzeichnis"]])
 
     def test_an_english_exception_list_is_not_emptied(self):
         receipts = ("receipts", ["Employee", "Status"],
