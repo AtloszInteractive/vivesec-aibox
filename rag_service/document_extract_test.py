@@ -279,6 +279,24 @@ class DelimitedAndTextTest(unittest.TestCase):
             doc = de.extract_document(b"%PDF-1.7", "scan.pdf")
         self.assertEqual(_codes(doc), ["no_text_layer", "text_only"])
 
+    def test_pdf_text_and_table_share_one_layout_pass(self):
+        lines = [
+            (62, 614, 139, 626, "Service"),
+            (306, 614, 359, 626, "Fee"),
+            (62, 601, 226, 613, "Examination"),
+            (306, 601, 359, 613, "26 000 Ft"),
+        ]
+
+        def parse(raw, path, on_page=None):
+            on_page(object(), lines)
+            return "Service\nFee\nExamination\n26 000 Ft\f"
+
+        with patch.object(extract, "_extract_pdf", side_effect=parse) as reader:
+            doc = de.extract_document(b"%PDF-1.7", "ar.pdf")
+        reader.assert_called_once()
+        self.assertEqual(doc["text"], "Service\nFee\nExamination\n26 000 Ft")
+        self.assertEqual(doc["tables"][0]["rows"], [["Examination", "26 000 Ft"]])
+
     def test_pdf_aligned_columns_become_a_table(self):
         page = [
             (62, 614, 139, 626, "Szolgáltatás"),
