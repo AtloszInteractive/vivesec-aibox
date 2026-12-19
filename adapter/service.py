@@ -1719,13 +1719,29 @@ def _index_content(path, data, size, mtime):
     token = res.get("token")
     if not token:
         return {"status": drivestore.STORED, "reason": res.get("reason") or "not_indexed"}
-    out = rag_post_raw("/index/upsert/file/content/" + token, data)
+    rag_started = time.perf_counter()
+    try:
+        out = rag_post_raw("/index/upsert/file/content/" + token, data)
+    except Exception as exc:
+        setattr(exc, "reindex_metrics", {
+            "rag_seconds": time.perf_counter() - rag_started})
+        raise
+    rag_seconds = time.perf_counter() - rag_started
+    rag_timings = out.get("timings") or {}
+    out["reindex_metrics"] = {
+        "rag_seconds": rag_seconds,
+        "extraction_seconds": rag_timings.get("extraction_seconds") or 0.0,
+        "embedding_seconds": rag_timings.get("embedding_seconds") or 0.0,
+        "chunks": out.get("chunks") or 0,
+        "embed_calls": out.get("embed_calls") or 0,
+    }
     if _flat_acl(path) != flat:
         _acl_changed(path)
     if out.get("doc_id"):
         GRAPH_FORWARD.file(path, corpus_id, out["doc_id"], data)
         _doc_questions_touch(path)
-    return {"status": drivestore.INDEXED, "chunks": out.get("chunks")}
+    return {"status": drivestore.INDEXED, "chunks": out.get("chunks"),
+            "reindex_metrics": out.get("reindex_metrics")}
 
 
 def _store_unindex(path):
@@ -1827,20 +1843,36 @@ def _box_index(path, box_user):
     meta = MIRROR.get(path)
     if meta is None or not meta.get("file"):
         return {"status": "gone"}
+    fetch_started = time.perf_counter()
     try:
         header, data = WSFS.get_file(box_user, path, timeout=GETFILE_TIMEOUT)
     except wsfs.ChannelError:
-        raise reindex.Abort("no_channel")
+        raise reindex.Abort("no_channel", {
+            "fetch_seconds": time.perf_counter() - fetch_started})
+    fetch_seconds = time.perf_counter() - fetch_started
     error = (header or {}).get("error")
     if error in ("not-found", "missing"):
         _store_unindex(path)
-        return {"status": "gone"}
+        return {"status": "gone", "reindex_metrics": {"fetch_seconds": fetch_seconds}}
     if error:
-        raise RuntimeError(str(error))
+        exc = RuntimeError(str(error))
+        exc.reindex_metrics = {"fetch_seconds": fetch_seconds}
+        raise exc
     if not data:
-        raise RuntimeError("the box returned no file content")
+        exc = RuntimeError("the box returned no file content")
+        exc.reindex_metrics = {"fetch_seconds": fetch_seconds}
+        raise exc
     size = meta.get("size")
-    return _index_content(path, data, len(data) if size is None else size, meta.get("mtime"))
+    try:
+        result = _index_content(path, data, len(data) if size is None else size,
+                                meta.get("mtime"))
+    except Exception as exc:
+        metrics = getattr(exc, "reindex_metrics", {})
+        exc.reindex_metrics = dict(metrics, fetch_seconds=fetch_seconds)
+        raise
+    metrics = dict(result.get("reindex_metrics") or {}, fetch_seconds=fetch_seconds)
+    result["reindex_metrics"] = metrics
+    return result
 
 
 def _reindex_plan(drive):
@@ -1876,8 +1908,9 @@ def _reindex_worker(drive, box_user, user, cancel_event=None):
         reindex.run(REINDEX, drive, _reindex_plan, index, _reindex_drop, cancel_event)
     state = REINDEX.get(drive) or {}
     STORE.event("reindex_" + str(state.get("status")), user, drive,
-                **{key: state.get(key) for key in ("total", "indexed", "skipped", "removed",
-                                                   "failed", "error")})
+                **{key: state.get(key) for key in ("total", "processed", "indexed", "skipped",
+                                                   "removed", "failed", "error")},
+                summary=state.get("metrics"))
 
 
 # The viewer's simplified preview of office documents (/ui/file/preview): what the
@@ -13937,6 +13970,12 @@ class Handler(BaseHTTPRequestHandler):
                                    (drive, box_user, caller.user), worker=_reindex_worker)
         except scheduler.QueueFull:
             REINDEX.finish(drive, reindex.FAILED, "busy")
+            state = REINDEX.get(drive) or {}
+            self._admin_event("reindex_failed", caller, drive,
+                              total=state.get("total"), processed=state.get("processed"),
+                              indexed=state.get("indexed"), skipped=state.get("skipped"),
+                              removed=state.get("removed"), failed=state.get("failed"),
+                              error="busy", summary=state.get("metrics"))
             self._send(503, {"ok": False, "error": "busy"})
             return
         self._admin_event("reindex_start", caller, drive)

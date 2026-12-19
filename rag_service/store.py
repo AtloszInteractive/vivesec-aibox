@@ -127,12 +127,19 @@ def normalize_corpus_ids(corpus_id=None, corpus_ids=None):
     return out
 
 
-def index_result(doc_id, page_records, chunk_records, source_path, size):
+def index_result(doc_id, page_records, chunk_records, source_path, size,
+                timings=None, embed_calls=0):
     """Build the ingest response, flagging documents that produced no chunks."""
     result = {
         "doc_id": doc_id,
         "pages": len(page_records),
         "chunks": len(chunk_records),
+        "embed_calls": embed_calls,
+        "timings": timings or {
+            "total_seconds": 0.0,
+            "extraction_seconds": 0.0,
+            "embedding_seconds": 0.0,
+        },
     }
     if not chunk_records:
         result["warning"] = EMPTY_EXTRACTION_WARNING
@@ -537,6 +544,7 @@ class RagStore:
             self._persist()
 
     def commit_content(self, token, raw):
+        ingest_started = time.perf_counter()
         with self._lock:
             meta = self._pending.get(token)
             if meta is None:
@@ -546,7 +554,9 @@ class RagStore:
                 self._pending.pop(token, None)
                 return None
             self._pending.pop(token, None)
+        extraction_started = time.perf_counter()
         pages = extract.extract_pages(raw, meta["source_path"])
+        extraction_seconds = time.perf_counter() - extraction_started
         return self._index_document(
             corpus_id=meta["corpus_id"],
             tenant_id=meta["tenant_id"],
@@ -556,6 +566,8 @@ class RagStore:
             mtime=meta["mtime"],
             size=meta["size"],
             acl=meta.get("acl"),
+            ingest_started=ingest_started,
+            extraction_seconds=extraction_seconds,
         )
 
     # ----- direct ingest -----------------------------------------------------
@@ -576,7 +588,10 @@ class RagStore:
 
     def ingest_content(self, corpus_id, tenant_id, path, title, raw, metadata):
         metadata = metadata or {}
+        ingest_started = time.perf_counter()
+        extraction_started = time.perf_counter()
         pages = extract.extract_pages(raw, path)
+        extraction_seconds = time.perf_counter() - extraction_started
         return self._index_document(
             corpus_id=corpus_id,
             tenant_id=tenant_id,
@@ -586,11 +601,14 @@ class RagStore:
             mtime=metadata.get("mtime"),
             size=metadata.get("size"),
             acl=metadata.get("acl"),
+            ingest_started=ingest_started,
+            extraction_seconds=extraction_seconds,
         )
 
     # ----- core indexing -----------------------------------------------------
     def _index_document(self, corpus_id, tenant_id, source_path, title, pages, mtime, size,
-                        acl=None, tag=None):
+                        acl=None, tag=None, ingest_started=None, extraction_seconds=0.0):
+        ingest_started = ingest_started or time.perf_counter()
         doc_id = _doc_id(tenant_id, corpus_id, source_path)
         page_records = []
         chunk_records = []
@@ -619,7 +637,9 @@ class RagStore:
 
         # Embedding a large document takes minutes, so it runs outside the lock:
         # holding it here made every search wait for the whole ingest.
+        embedding_started = time.perf_counter()
         vectors = self._embed(chunk_texts) if chunk_texts else []
+        embedding_seconds = time.perf_counter() - embedding_started
 
         with self._lock:
             # The corpus may have been reconfigured while we were embedding.
@@ -651,7 +671,14 @@ class RagStore:
             self._pages[doc_id] = page_records
             self._chunks[doc_id] = chunk_records
             self._persist()
-        return index_result(doc_id, page_records, chunk_records, source_path, size)
+        timings = {
+            "total_seconds": time.perf_counter() - ingest_started,
+            "extraction_seconds": extraction_seconds,
+            "embedding_seconds": embedding_seconds,
+        }
+        embed_calls = (len(chunk_texts) + 31) // 32 if self._use_ollama else 0
+        return index_result(doc_id, page_records, chunk_records, source_path, size,
+                            timings, embed_calls)
 
     # ----- delete ------------------------------------------------------------
     def drop_tree(self, corpus_id, path, keep_exact):

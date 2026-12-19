@@ -424,6 +424,18 @@ export type ReindexRun = {
   skipped: number;
   removed: number;
   failed: number;
+  metrics: {
+    total_seconds: number;
+    fetch_seconds: number;
+    fetch_max_seconds: number;
+    rag_seconds: number;
+    rag_max_seconds: number;
+    extraction_seconds: number;
+    embedding_seconds: number;
+    chunks: number;
+    embed_calls: number;
+    slow_fetches: { path: string; seconds: number }[];
+  };
   errors: { path: string; error: string }[];
   error: string | null;
 };
