@@ -82,20 +82,26 @@ _COVERS_ALL = re.compile(
 
 
 _RECEIPT_ID = re.compile(
-    r"bizonylat.*(?:szam|number)|receipt|voucher|beleg(?:nr|nummer)?", re.IGNORECASE)
-_EMPLOYEE = re.compile(r"munkavallalo|employee|mitarbeiter|medarbejder", re.IGNORECASE)
-_RECEIPT_TYPE = re.compile(r"tipus|typ|type|kategorie|art\b|category", re.IGNORECASE)
+    r"\b(?:bizonylat(?:szam)?|receipt(?: number)?|voucher|beleg(?:nr|nummer)?)\b",
+    re.IGNORECASE)
+_EMPLOYEE = re.compile(
+    r"\b(?:munkavallalo|employee|mitarbeiter|medarbejder)\b", re.IGNORECASE)
+_RECEIPT_TYPE = re.compile(
+    r"\b(?:tipus|typ|type|kategorie|art|category)\b", re.IGNORECASE)
+_AMOUNT = re.compile(
+    r"\b(?:osszeg(?: \(.*?\))?|amount|betrag|belob)\b", re.IGNORECASE)
+_DATE = re.compile(r"\b(?:datum|date|dato)\b", re.IGNORECASE)
 _REGISTER_ABSENCE = re.compile(
     r"(?:not|missing).*(?:receipt|voucher|register)|nicht.*(?:beleg|verzeichnis)|"
     r"fehlt.*beleg|nem.*(?:bizonylat|nyilvantart)|hianyz.*bizonylat|"
     r"mangler.*(?:bilag|kvittering)", re.IGNORECASE)
 _CATEGORY_WORDS = {
-    "train": ("vonat", "menetjegy", "bahn", "zug", "train", "rail"),
-    "meal": ("etkez", "etterem", "mahlzeit", "essen", "meal", "restaurant", "mad"),
-    "hotel": ("szallas", "szallo", "hotel", "unterkunft", "lodging", "accommodation"),
+    "train": ("vonatjegy", "menetjegy", "bahnfahrkarte", "zugticket", "train ticket", "rail"),
+    "meal": ("etkezes", "mahlzeit", "meal", "restaurant", "mad"),
+    "hotel": ("szallas", "hotel", "unterkunft", "lodging", "accommodation"),
     "taxi": ("taxi",),
-    "mileage": ("gepkocsi", "km", "kilometer", "mileage", "own car", "fahrt"),
-    "parking": ("parkol", "parkplatz", "parking"),
+    "mileage": ("gepkocsi", "kilometer", "mileage", "own car", "km terites"),
+    "parking": ("parkolas", "parkolasi", "parkplatz", "parking"),
 }
 
 
@@ -125,14 +131,18 @@ def _fold(value):
     return value_compare.fold(value)
 
 
+def _word_has(text, word):
+    return bool(re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(_fold(word)),
+                          _fold(text)))
+
+
 def _category(value):
-    text = _fold(value)
     return next((name for name, words in _CATEGORY_WORDS.items()
-                 if any(word in text for word in words)), "")
+                 if any(_word_has(value, word) for word in words)), "")
 
 
 def _receipt_register(sources):
-    """The broad receipt register: several employees, each with an identifier and type."""
+    """The broad receipt register and its identifier, type, amount and date columns."""
     candidates = []
     for name, headers, rows in sources or ():
         folded = [_fold(header) for header in headers]
@@ -142,15 +152,17 @@ def _receipt_register(sources):
                            if _RECEIPT_ID.search(header)), None)
         category = next((i for i, header in enumerate(folded)
                          if _RECEIPT_TYPE.search(header)), None)
+        amount = next((i for i, header in enumerate(folded) if _AMOUNT.search(header)), None)
+        date = next((i for i, header in enumerate(folded) if _DATE.search(header)), None)
         if person is None or identifier is None or category is None:
             continue
         people = {_fold(row[person]) for row in rows
                   if person < len(row) and str(row[person] or "").strip()}
         if len(people) >= 2:
-            named = bool(re.search(r"register|bizonylat|receipt|beleg|voucher",
+            named = bool(re.search(r"\b(?:register|bizonylat|receipt|beleg|voucher)\b",
                                    _fold(name)))
-            candidates.append((int(named), len(people), len(rows), person,
-                               identifier, category, rows))
+            candidates.append((int(named), len(people), len(rows), person, identifier,
+                               category, amount, date, rows))
     return max(candidates, default=None, key=lambda item: item[:3])
 
 
@@ -333,56 +345,82 @@ def clear_rows(outputs):
 
 
 def false_receipt_rows(outputs, sources):
-    """Rows that call a receipt missing although the broad register holds it.
+    """Rows proved false by a specific, not-yet-used row of the receipt register.
 
-    O4 German output repeatedly had a blank receipt cell and a translated employee/type;
-    the register still proved the row false. An explicit identifier never present in the
-    register remains a finding. The category fallback is intentionally conservative: it is
-    used only when the output omitted the identifier.
+    A blank receipt number is not enough to pair through a person's type: one employee can
+    have several train tickets, only one of which is in the register. It must also match the
+    row's amount and/or date. A register row can prove at most one output row false.
     """
     chosen = _receipt_register(sources)
     if chosen is None:
         return []
-    _, _, _, person_at, receipt_at, type_at, register_rows = chosen
-    registered = {}
-    identifiers = {_fold(row[receipt_at]) for row in register_rows if receipt_at < len(row)}
-    for row in register_rows:
-        person = _fold(row[person_at]) if person_at < len(row) else ""
-        category = _category(row[type_at]) if type_at < len(row) else ""
-        if person and category:
-            registered.setdefault(person, set()).add(category)
+    _, _, _, person_at, receipt_at, type_at, amount_at, date_at, register_rows = chosen
     out = []
+
+    def cell(row, at):
+        return row[at] if at is not None and at < len(row) else None
+
+    def same(left, right):
+        if left in (None, "") or right in (None, ""):
+            return False
+        return tablestore.norm_value(left) == tablestore.norm_value(right)
+
     for output in outputs or ():
         title = str(output.get("name") or "")
         if not _promises_exceptions(title):
             continue
         rows = [list(row) for row in output.get("rows") or ()]
         headers = [_fold(header) for header in (output.get("columns") or output.get("keys") or ())]
-        person_output = next((i for i, header in enumerate(headers)
-                              if _EMPLOYEE.search(header)), None)
-        receipt_output = next((i for i, header in enumerate(headers)
-                               if _RECEIPT_ID.search(header)), None)
-        type_output = next((i for i, header in enumerate(headers)
-                            if _RECEIPT_TYPE.search(header)), None)
+        roles = {
+            "person": next((i for i, header in enumerate(headers)
+                            if _EMPLOYEE.search(header)), None),
+            "receipt": next((i for i, header in enumerate(headers)
+                             if _RECEIPT_ID.search(header)), None),
+            "type": next((i for i, header in enumerate(headers)
+                          if _RECEIPT_TYPE.search(header)), None),
+            "amount": next((i for i, header in enumerate(headers)
+                            if _AMOUNT.search(header)), None),
+            "date": next((i for i, header in enumerate(headers)
+                          if _DATE.search(header)), None),
+        }
         false = []
+        used = set()
         for number, row in enumerate(rows):
-            if not any(_REGISTER_ABSENCE.search(str(cell or "")) for cell in row):
+            if not any(_REGISTER_ABSENCE.search(str(item or "")) for item in row):
                 continue
-            receipt = _fold(row[receipt_output]) if receipt_output is not None and \
-                receipt_output < len(row) else ""
+            person = _fold(cell(row, roles["person"]))
+            category = _category(cell(row, roles["type"]))
+            receipt = _fold(cell(row, roles["receipt"]))
+            candidates = []
+            for index, registered in enumerate(register_rows):
+                if index in used:
+                    continue
+                if person and _fold(cell(registered, person_at)) != person:
+                    continue
+                if category and _category(cell(registered, type_at)) != category:
+                    continue
+                candidates.append((index, registered))
             if receipt:
-                if receipt in identifiers:
-                    false.append(number)
-                continue
-            person = _fold(row[person_output]) if person_output is not None and \
-                person_output < len(row) else ""
-            categories = {_category(row[index]) for index in range(len(row))
-                          if index != person_output and _category(row[index])}
-            if type_output is not None and type_output < len(row):
-                categories.add(_category(row[type_output]))
-                categories.discard("")
-            known = registered.get(person, set())
-            if known and categories and categories <= known:
+                matched = next(((index, registered) for index, registered in candidates
+                                if _fold(cell(registered, receipt_at)) == receipt), None)
+            else:
+                if not person or not category:
+                    continue
+                amount = cell(row, roles["amount"])
+                date = cell(row, roles["date"])
+                if amount in (None, "") and date in (None, ""):
+                    continue
+                matched = None
+                for index, registered in candidates:
+                    amount_matches = same(amount, cell(registered, amount_at)) \
+                        if amount not in (None, "") else True
+                    date_matches = same(date, cell(registered, date_at)) \
+                        if date not in (None, "") else True
+                    if amount_matches and date_matches:
+                        matched = (index, registered)
+                        break
+            if matched:
+                used.add(matched[0])
                 false.append(number)
         if false:
             out.append((title, sorted(false), len(rows)))

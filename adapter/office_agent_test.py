@@ -386,6 +386,24 @@ class OfficeAgentTest(StoreCase):
                 self.assertEqual(result["error"]["code"], "plan_invalid")
                 self.assertFalse(result["text_only"])
 
+    def test_x20_document_comparisons_are_not_recast_as_table_steps(self):
+        textual = plan(not_covered=["Differences and drafting suggestions in the contracts."])
+        texts = [("contract_v2.docx", "Payment is due in 30 days."),
+                 ("contract_v3.docx", "Payment is due in 60 days.")]
+        requests = (
+            "Review the two contracts and list every change.",
+            "Prüfe und vergleiche die zwei Verträge; liste alle Änderungen auf.",
+            "Ellenőrizd és hasonlítsd össze a két szerződést; sorold fel a változásokat.",
+        )
+        for request in requests:
+            with self.subTest(request=request):
+                model = ScriptedModel(textual, textual)
+                result = office_agent.run(request, self.store, "WORK PACK", texts, model=model,
+                                          lang="English", methods=False, rules=False)
+                self.assertTrue(result["text_only"])
+                self.assertEqual((result["steps"], result["tables"]), ([], []))
+                self.assertIsNone(result["error"])
+
     def test_a_presentation_of_tables_alone_is_planned_from_steps(self):
         """.161 deck run: "make a presentation of Q4 sales" over a CSV alone (no document
         text): the planner left the steps empty ("the box fills the template"), the plan

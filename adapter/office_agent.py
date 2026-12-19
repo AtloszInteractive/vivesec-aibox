@@ -2890,10 +2890,14 @@ class Task:
 
     def _tabular_plan(self, reply, tables, error):
         """Turn a refused list/check plan into one auditable output step over the sources."""
-        if error != EMPTY_STEPS or self.prose or not uniform_checks._LIST_REQUEST.search(
-                item_checks.fold(self.request)) and not re.search(
-                    r"\b(?:check|review|verify|compare|calculate|pruf|uberpruf|kontroll|ellenorz)\w*\b",
-                    item_checks.fold(self.request)):
+        request = item_checks.fold(self.request)
+        documents = re.search(
+            r"(?:contract|agreement|document|szerzodes|dokument|vertrag|dokumentversion)",
+            request)
+        comparison = re.search(
+            r"(?:compar|difference|change|redline|hasonlit|elt[e]?r|valtozas|"
+            r"vergleich|anderung|abweich)", request)
+        if error != EMPTY_STEPS or self.prose or (documents and comparison) or                 not uniform_checks._LIST_REQUEST.search(request):
             return None
         try:
             raw = _json_object(reply)

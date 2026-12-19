@@ -119,19 +119,77 @@ class ClearRowsTest(unittest.TestCase):
                   "rows": [["B-2611-115", "OK", "Betragsabweichung"]]}
         self.assertEqual(uniform_checks.clear_rows([output]), [])
 
-    def test_german_false_missing_rows_are_removed_by_the_receipt_register(self):
-        sources = [("register", ["Belegnummer", "Typ", "Mitarbeiter"], [
-            ["B-1", "Bahnfahrkarte", "Fodor Agnes"],
-            ["B-2", "Unterkunft", "Fodor Agnes"],
-            ["B-3", "Bahnfahrkarte", "Takacs Levente"],
-        ])]
+    def test_receipt_categories_and_headers_are_whole_words(self):
+        self.assertEqual(uniform_checks._category("madár"), "")
+        self.assertEqual(uniform_checks._category("Abfahrt"), "")
+        self.assertIsNone(uniform_checks._RECEIPT_TYPE.search("Typologie"))
+        self.assertIsNone(uniform_checks._RECEIPT_TYPE.search("artificial"))
+
+    def test_o4_false_rows_match_one_specific_register_row(self):
+        people = ["Fodor Ágnes", "Takács Levente", "Simon Krisztina",
+                  "Vida Henrietta", "Orbán Zsolt"]
+        kinds = ["Bahnfahrkarte", "Hotel", "Mahlzeit", "Taxi"]
+        register_rows = []
+        false_rows = []
+        for person_number, person in enumerate(people):
+            for item_number, kind in enumerate(kinds):
+                amount = 25 + person_number * 10 + item_number
+                date = "2026-11-%02d" % (10 + person_number)
+                receipt = "B-%d-%d" % (person_number, item_number)
+                register_rows.append([receipt, kind, date, amount, person])
+                false_rows.append([person, kind, None, amount, date,
+                                   "nicht im Belegverzeichnis"])
+        register = ("register", ["Belegnummer", "Typ", "Datum", "Betrag",
+                                  "Mitarbeiter"], register_rows)
         output = {"name": "Fehlende Belege", "columns": [
-            "Mitarbeiter", "Typ", "Belegnummer", "Status"], "rows": [
-                ["Fodor Agnes", "Bahnfahrkarte", None, "nicht im Belegverzeichnis"],
-                ["Racz Daniel", "Taxi", "B-9", "nicht im Belegverzeichnis"],
+            "Mitarbeiter", "Typ", "Belegnummer", "Betrag", "Datum", "Status"],
+            "rows": false_rows + [
+                ["Rácz Dániel", "Taxi", "B-2611-121", 6800,
+                 "2026-11-17", "nicht im Belegverzeichnis"],
+                ["Fodor Ágnes", "Hotel", "B-2611-133", 76000,
+                 "2026-11-19", "Limit überschritten"],
+                ["Pásztor Márk", "Kilometer", None, 14040,
+                 "2026-11-23", "Fahrtenbuch fehlt"],
             ]}
-        self.assertEqual(uniform_checks.false_receipt_rows([output], sources),
+        found = uniform_checks.false_receipt_rows([output], [register])
+        self.assertEqual(found, [("Fehlende Belege", list(range(20)), 23)])
+
+        # The one-register-row/one-output-row rule also keeps a second alleged missing trip.
+        duplicate = dict(output, rows=[
+            ["Fodor Ágnes", "Bahnfahrkarte", None, 25, "2026-11-10",
+             "nicht im Belegverzeichnis"],
+            ["Fodor Ágnes", "Bahnfahrkarte", None, 25, "2026-11-10",
+             "nicht im Belegverzeichnis"],
+        ])
+        self.assertEqual(uniform_checks.false_receipt_rows([duplicate], [register]),
                          [("Fehlende Belege", [0], 2)])
+
+    def test_o4_expected_findings_survive_in_hu_en_and_de(self):
+        register = ("register", ["Bizonylatszám", "Típus", "Dátum", "Összeg (Ft)",
+                                  "Munkavállaló"], [
+            ["B-2611-133", "számla", "2026-11-19", 76000, "Fodor Ágnes"],
+            ["ÚT-2611-05", "útnyilvántartás", "2026-11-26", None, "Orbán Zsolt"],
+        ])
+        variants = (
+            ("Hiányzó bizonylatok", ["Munkavállaló", "Típus", "Bizonylatszám",
+                                      "Összeg (Ft)", "Dátum", "Állapot"],
+             "nem szerepel a bizonylat-nyilvántartásban", "túllépés", "hiányzó útnyilvántartás"),
+            ("Missing receipts", ["Employee", "Type", "Receipt number", "Amount", "Date",
+                                  "Status"], "not in the receipt register", "limit exceeded",
+             "mileage log missing"),
+            ("Fehlende Belege", ["Mitarbeiter", "Typ", "Belegnummer", "Betrag", "Datum",
+                                 "Status"], "nicht im Belegverzeichnis", "Limit überschritten",
+             "Fahrtenbuch fehlt"),
+        )
+        for title, columns, missing, limit, mileage in variants:
+            with self.subTest(language=title):
+                rows = [
+                    ["Rácz Dániel", "Taxi", "B-2611-121", 6800, "2026-11-17", missing],
+                    ["Fodor Ágnes", "Hotel", "B-2611-133", 76000, "2026-11-19", limit],
+                    ["Pásztor Márk", "Kilometer", None, 14040, "2026-11-23", mileage],
+                ]
+                output = {"name": title, "columns": columns, "rows": rows}
+                self.assertEqual(uniform_checks.false_receipt_rows([output], [register]), [])
 
     def test_english_clear_and_finding_statuses_are_kept_apart(self):
         output = {
@@ -227,24 +285,26 @@ class AgentTest(unittest.TestCase):
         self.assertEqual((control["status"], control["wording"]["n"]), ("passed", 3))
 
     def test_a_german_false_receipt_list_is_trimmed_from_source_evidence(self):
-        claims = ("claims", ["Mitarbeiter", "Typ", "Belegnummer"], [
-            ["Fodor Agnes", "Bahnfahrkarte", "B-1"],
-            ["Fodor Agnes", "Unterkunft", "B-2"],
-            ["Takacs Levente", "Bahnfahrkarte", "B-3"],
-            ["Racz Daniel", "Taxi", "B-9"],
+        claims = ("claims", ["Mitarbeiter", "Typ", "Belegnummer", "Betrag", "Datum"], [
+            ["Fodor Agnes", "Bahnfahrkarte", "B-1", 25, "2026-11-10"],
+            ["Fodor Agnes", "Unterkunft", "B-2", 190, "2026-11-10"],
+            ["Takacs Levente", "Bahnfahrkarte", "B-3", 25, "2026-11-11"],
+            ["Racz Daniel", "Taxi", "B-9", 17, "2026-11-17"],
         ])
-        register = ("register", ["Belegnummer", "Typ", "Mitarbeiter"], [
-            ["B-1", "Bahnfahrkarte", "Fodor Agnes"],
-            ["B-2", "Unterkunft", "Fodor Agnes"],
-            ["B-3", "Bahnfahrkarte", "Takacs Levente"],
+        register = ("register", ["Belegnummer", "Typ", "Mitarbeiter", "Betrag", "Datum"], [
+            ["B-1", "Bahnfahrkarte", "Fodor Agnes", 25, "2026-11-10"],
+            ["B-2", "Unterkunft", "Fodor Agnes", 190, "2026-11-10"],
+            ["B-3", "Bahnfahrkarte", "Takacs Levente", 25, "2026-11-11"],
         ])
         query = ('SELECT mitarbeiter AS "Mitarbeiter", typ AS "Typ", '
-                 'belegnummer AS "Belegnummer", CASE WHEN belegnummer IN ("B-1", "B-9") '
+                 'belegnummer AS "Belegnummer", betrag AS "Betrag", datum AS "Datum", '
+                 'CASE WHEN belegnummer IN ("B-1", "B-9") '
                  'THEN "nicht im Belegverzeichnis" ELSE "OK" END AS "Status" FROM claims')
         result = self.run_task([claims, register], query, "Welche Belege fehlen?",
                                title="Fehlende Belege")
         self.assertEqual(result["tables"][0]["rows"], [[
-            "Racz Daniel", "Taxi", "B-9", "nicht im Belegverzeichnis"]])
+            "Racz Daniel", "Taxi", "B-9", 17, "2026-11-17",
+            "nicht im Belegverzeichnis"]])
 
     def test_an_english_exception_list_is_not_emptied(self):
         receipts = ("receipts", ["Employee", "Status"],
