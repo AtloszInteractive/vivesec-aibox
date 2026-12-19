@@ -200,7 +200,7 @@ DEFAULT_MAX_SECONDS = 1800.0
 # call and the steps it recomputes), the waits for the model included; past it the task
 # stops as time_limit with what it has (partial). The task's own limit stays the outer one.
 DEFAULT_STEP_SECONDS = 900.0
-DEFAULT_FIX_SECONDS = 120.0
+DEFAULT_FIX_SECONDS = 900.0
 DEFAULT_MAX_STEPS = 14
 DEFAULT_SQL_ATTEMPTS = 4        # the first query and three corrections
 PLAN_ATTEMPTS = 2
@@ -3501,9 +3501,20 @@ class Task:
             self._run_control(control)
             self.controls.append(control)
         live += engine
+        previous = None
         for round_ in range(1, CHECK_ROUNDS + 1):
-            if not any(control["status"] == CHECK_FAILED for control in live):
+            failed = [control for control in live if control["status"] == CHECK_FAILED]
+            if not failed:
                 break
+            signature = tuple(sorted((control["name"], control.get("rows"),
+                                      control.get("error"), control.get("status"),
+                                      control.get("sql"),
+                                      json.dumps(control.get("sample"), sort_keys=True,
+                                                 ensure_ascii=False))
+                                     for control in failed))
+            if signature == previous:
+                break
+            previous = signature
             self._checkpoint()
             with self._budget("the time limit of a correction round", self.limits.fix_seconds):
                 self._fix(steps, live, round_)

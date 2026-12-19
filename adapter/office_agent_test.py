@@ -1156,20 +1156,18 @@ class InputsAndControlsTest(StoreCase):
         refused = json.dumps({"cause": "?", "fixes": [{"kind": "step", "name": "tetelek",
                                                        "sql": "SELECT nincs FROM szamla"}]})
         model = ScriptedModel(two_steps(controls=[CONTROL]), sql(ALL_ROWS), sql(SUMMARY),
-                              controls(osszeg_egyezik=TOTAL_CONTROL), refused,
-                              json.dumps({"cause": "?", "fixes": []}))
+                              controls(osszeg_egyezik=TOTAL_CONTROL), refused)
         result = self.run_task(model)
         self.assertEqual(result["status"], office_agent.PARTIAL)
         self.assertEqual(result["error"]["code"], "check_failed")
         self.assertIn("The summary adds up to the unique rows. (1 rows)", result["error"]["message"])
         self.assertEqual(result["tables"][0]["rows"], [["Gyártás", 150], ["Logisztika", 60]])
         self.assertEqual([call["role"] for call in result["model_calls"]],
-                         ["plan", "sql", "sql", "check", "fix", "fix"])
+                         ["plan", "sql", "sql", "check", "fix"])
         first = result["fixes"][0]["fixes"][0]
         self.assertEqual((first["sql_before"], first["sql"]), (ALL_ROWS, "SELECT nincs FROM szamla"))
         self.assertIn("no such column", first["error"])
         self.assertEqual(result["steps"][0]["sql"], ALL_ROWS)
-        self.assertIn("(refused: no such column", model.calls[5]["user"])
         self.assertIn("failed (1 rows break it)", result["text"])
 
     def test_a_failed_control_of_the_row_order_alone_does_not_stop_the_task(self):
