@@ -119,6 +119,7 @@ _DELIVERABLE = re.compile(
     r"report\w*|tables?|spreadsheet\w*|breakdown\w*|reconcil\w*|match(?:es|ing)?\b"
     r"|compar\w*|list\s+(?:all|every)\w*"
     r"|(?:prepare|create|compile|calculate|compute|tabulate|aggregate|draw\s+up)\b"
+    r"|list\w*.{0,24}\bexcel\w*\b|excel\w*\b.{0,24}\blist\w*"
     # Hungarian
     r"|jelent[eé]s\w*|riport\w*|kimutat[aá]s\w*|t[aá]bl[aá]zat\w*|t[aá]bl[aá]\w*"
     r"|[oö]sszes[ií]t\w*|[oö]sszevet\w*|[oö]sszehasonl[ií]t\w*|egyeztet\w*|egyeztes\w*"
@@ -1235,6 +1236,8 @@ def nearness(content_paths, scores=None, foreign=None, known=None):
 
 TEXT_WORD_WEIGHT = 1.0
 SUBJECT_TABLE_WEIGHT = 4.0
+SUBJECT_PASSAGE_WEIGHT = 2.0
+SUBJECT_PASSAGE_MIN_WORDS = 2
 TEXT_CHARS = 4000
 # Words of a frequency are no subject in a passage's text: "havi gyökérok-vizsgálati
 # csomag" is not about a contract's "havi díj" (harness select, v1-UC43). Folded.
@@ -1256,8 +1259,10 @@ def _text_words(words, family, content_paths, content_texts, near, known, add,
     word ("lejárat", a contract list's column) brought write it too. The passages of the
     search for the subject words alone (`subject_passages`, [(path, text)],
     subject_query) count as near ones, for a word placed nowhere else only (no name,
-    folder, header or near passage of the request's own search writes it). Only a unit
-    whose names, folder and headers write
+    folder, header or near passage of the request's own search writes it). Several
+    matching words from that subject-only search are also direct evidence: a generic
+    full-query passage may repeat the same words but a false folder must not suppress
+    the matter the subject search found. Only a unit whose names, folder and headers write
     none of the request's words (`held`, {unit: words}) is given words by its text: the
     names speak first, and a look-alike file named after some of the request's words
     gains the rest from its text no more (X22: "INJ1_targyalasi_jegyzokonyv.md" writing
@@ -1290,11 +1295,14 @@ def _text_words(words, family, content_paths, content_texts, near, known, add,
         found_at.append(found)
         if close[index] and not extra[index]:
             placed |= {family[word] for word in found}
-    hits, said = {}, {}
+    hits, said, subject_said = {}, {}, {}
     for index, path in enumerate(paths):
         found = found_at[index]
         if not found:
             continue
+        if extra[index]:
+            for word in found:
+                subject_said.setdefault((unit(path), family[word]), (path, word))
         if extra[index] and path not in (subject_tables or ()):
             found = {word for word in found if family[word] not in placed}
         hits.setdefault(unit(path), set()).update(found)
@@ -1306,6 +1314,15 @@ def _text_words(words, family, content_paths, content_texts, near, known, add,
             item[0][0][0], item[0][0][1] or "", item[0][1])):
         if rare.get(word, 0) > 0:
             add(path, TEXT_WORD_WEIGHT * rare[word], "word:" + key)
+    subject_units = {}
+    for (unit_name, key), (path, word) in subject_said.items():
+        subject_units.setdefault(unit_name, []).append((key, path, word))
+    for _, matches in subject_units.items():
+        if len(matches) < SUBJECT_PASSAGE_MIN_WORDS:
+            continue
+        for key, path, _ in matches:
+            add(path, SUBJECT_PASSAGE_WEIGHT, "word:" + key)
+        add(matches[0][1], 0.01, "subject-search")
 
 
 def _weights(query, words, roots, files, content_paths, anchors, headers, ided=(),

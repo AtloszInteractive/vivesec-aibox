@@ -1042,6 +1042,17 @@ TEXT = {
         "er med ({window}, til {end}; udeladt: {items})",
         "{table}: alle Elemente der Quellen, deren Gültigkeit im Zeitraum der Anfrage endet, "
         "sind aufgeführt ({window}, bis {end}; ausgelassen: {items})"),
+    "control_window_mended": (
+        "{table}: the source records missing from the period were appended to the result "
+        "({items})",
+        "{table}: a forrás alapján kiegészítettük az időszakból kimaradt sorokat ({items})",
+        "{table}: kildeposterne, der manglede i perioden, blev tilføjet til resultatet ({items})",
+        "{table}: die im Zeitraum fehlenden Quelldatensätze wurden dem Ergebnis hinzugefügt ({items})"),
+    "control_window_beyond_mended": (
+        "{table}: rows after the requested period were removed from the result ({items})",
+        "{table}: a kért időszak utáni sorokat kivettük az eredményből ({items})",
+        "{table}: rækker efter den anmodede periode blev fjernet fra resultatet ({items})",
+        "{table}: Zeilen nach dem angeforderten Zeitraum wurden aus dem Ergebnis entfernt ({items})"),
     "control_window_beyond": (
         "{table}: every row falls within the request's period ({window}, until {end}; rows "
         "after it: {items})",

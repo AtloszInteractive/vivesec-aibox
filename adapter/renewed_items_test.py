@@ -184,7 +184,7 @@ class AgentTest(unittest.TestCase):
                      if (c["wording"] or {}).get("key") == "control_item_renewed_dropped"]
         self.assertEqual(control["status"], office_agent.CHECK_PASSED)
 
-    def test_an_empty_window_list_is_given_to_the_model_but_never_repaired_by_engine(self):
+    def test_an_empty_window_list_is_repaired_from_complete_source_records(self):
         store = TableStore()
         self.addCleanup(store.close)
         common = (
@@ -233,12 +233,19 @@ class AgentTest(unittest.TestCase):
             self.assertIn(holder, fix_prompt)
             self.assertIn(document, fix_prompt)
             self.assertIn(day.replace(". ", "-").rstrip("."), fix_prompt)
-        self.assertEqual(table["rows"], [])
+        self.assertEqual([(row[0], row[5]) for row in table["rows"]], [
+            ("Csonka Imre", "2027-01-14"),
+            ("Farkas Zoltán", "2027-02-03"),
+            ("Illés Norbert", "2027-02-26"),
+            ("Farkas Zoltán", "2027-03-17"),
+            ("Lukács Dénes", "2027-03-28"),
+        ])
+        self.assertNotIn("Gulyás Attila", [row[0] for row in table["rows"]])
         self.assertEqual(result["status"], office_agent.PARTIAL)
         failed = [control for control in result["controls"]
                   if control["status"] == office_agent.CHECK_FAILED]
         self.assertTrue(any((control.get("wording") or {}).get("key") ==
-                            "control_window_missing" for control in failed))
+                            "control_window_mended" for control in failed))
 
 
 if __name__ == "__main__":

@@ -69,7 +69,7 @@ _WITHIN = re.compile(r"\b" + _COUNT + r"\s+" + _UNIT + r"\s+belul\b|"
                      r"(?:\s+de\s+n(?:ae|æ)ste)?)\s+(?:the\s+next\s+)?" + _COUNT + r"\s+"
                      + _UNIT)
 # the end of a window written as a date: "...-ig", "until", "bis", "indtil"
-_UNTIL_BEFORE = re.compile(r"(?:\buntil|\btill|\bthrough|\bup\s+to|\bno\s+later\s+than|"
+_UNTIL_BEFORE = re.compile(r"(?:\buntil|\btill|\bthrough|\bby|\bup\s+to|\bno\s+later\s+than|"
                            r"\bbis(?:\s+(?:zum|spatestens))?|\bspatestens|\bindtil|\bsenest)"
                            r"\s*$")
 _UNTIL_AFTER = re.compile(r"^\s*\.?\s*-?\s*(?:[aeiou]?i[g])\b")

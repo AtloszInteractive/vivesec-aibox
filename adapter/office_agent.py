@@ -1739,6 +1739,7 @@ class Task:
         self.window = window_checks.window(self.request, self.today)
         self._date_sorted = {}
         self._renewed_dropped = []
+        self._window_beyond_dropped = []
         # 44/7: the box's own pre-calculation of the request's figures over the task's
         # files ([(key, result)] of service._task_figures, task_figures.py): a task table,
         # every prompt's data, and the figures the result must state
@@ -4070,6 +4071,11 @@ class Task:
             repaired_due = self._mend_due(steps)
             if repaired_due:
                 findings = self._item_findings(steps)
+        repaired_window = []
+        if any(finding["name"].startswith("item_window_") for finding in findings):
+            repaired_window = self._mend_window_rows(steps)
+            if repaired_window or self._window_beyond_dropped:
+                findings = self._item_findings(steps)
         repaired_tolerance = []
         if any(finding["name"].startswith("item_tolerance_pass_")
                for finding in findings):
@@ -4105,6 +4111,34 @@ class Task:
             if not self.stop:
                 self.stop = {"code": "incomplete",
                              "message": "due dates were corrected from the source: %s" % items}
+        for title, records in repaired_window:
+            items = renewed_items.records_shown(records)
+            self.controls.append({
+                "name": clean_name("item_window_mended_" + title), "rule":
+                "in-window source records missing from the result were appended: %s" % items,
+                "uses": [], "engine": True,
+                "wording": {"key": "control_window_mended", "table": title,
+                            "items": items},
+                "sql": None, "table": None, "rows": len(records), "sample": None,
+                "status": CHECK_FAILED, "error": None, "unchecked": None})
+            if not self.stop:
+                self.stop = {"code": "incomplete",
+                             "message": "missing in-window rows were added from the source: "
+                                        "%s" % items}
+        for title, items in self._window_beyond_dropped:
+            self.controls.append({
+                "name": clean_name("item_window_beyond_mended_" + title), "rule":
+                "rows dated after the requested period were removed: %s" % items,
+                "uses": [], "engine": True,
+                "wording": {"key": "control_window_beyond_mended", "table": title,
+                            "items": items},
+                "sql": None, "table": None, "rows": len(items.split("; ")),
+                "sample": None, "status": CHECK_FAILED, "error": None,
+                "unchecked": None})
+            if not self.stop:
+                self.stop = {"code": "incomplete",
+                             "message": "rows beyond the requested period were removed: %s" %
+                                        items}
         if repaired_tolerance:
             items = ", ".join(point["item"] for point in repaired_tolerance)
             self.controls.append({
@@ -4406,6 +4440,77 @@ class Task:
             except TableError:
                 continue
             self._date_sorted[step["title"] or step["name"]] = str(headers[index])
+
+    @staticmethod
+    def _window_record_row(record, headers):
+        values = record.get("values") or {}
+        row = [None] * len(headers)
+        for index, header in enumerate(headers):
+            key = renewed_items.fold(header)
+            if re.search(r"forras|source|file", key):
+                row[index] = renewed_items._file(record.get("path"))
+            elif re.search(r"torzsszam|employee|staff|personnel", key):
+                row[index] = values.get("employee_id")
+            elif re.search(r"nev|name|holder|munkavallalo|owner|employee", key):
+                row[index] = values.get("holder")
+            elif re.search(r"kiallit|issued", key):
+                row[index] = values.get("issued")
+            elif re.search(r"szam|number|group|csoport|code|id", key):
+                row[index] = values.get("number")
+            elif window_checks._DUE_HEADER.search(key):
+                row[index] = record["day"].isoformat()
+            elif re.search(r"okmany|document|licen[cs]e|certificate|certificat|kort", key):
+                row[index] = values.get("document") or record.get("label")
+        return row
+
+    def _mend_window_rows(self, steps):
+        """Append source records the deterministic window check found missing."""
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            outputs.append({"name": step["title"] or step["name"],
+                            "keys": table["columns"],
+                            "columns": labels if len(labels) == len(table["columns"])
+                            else table["columns"], "rows": table["rows"],
+                            "table": step["table"]})
+        by_title = {output["name"]: output for output in outputs}
+        repaired = []
+        for title, records in renewed_items.missing_records(
+                self.store, self.sources, outputs, self.window, skip=self._own_tables()):
+            output = by_title.get(title)
+            if output is None:
+                continue
+            rows = [self._window_record_row(record, output["columns"])
+                    for record in records]
+            try:
+                self.store.append_rows(output["table"], rows)
+            except TableError:
+                continue
+            output["rows"][:] = self.store.table(output["table"])["rows"]
+            repaired.append((title, records))
+        for output in outputs:
+            index = window_checks.date_column(output["columns"], output["rows"],
+                                              output["keys"])
+            if index is None:
+                continue
+            late = [(row_number, row) for row_number, row in enumerate(output["rows"])
+                    if index < len(row) and window_checks._day(row[index]) is not None
+                    and window_checks._day(row[index]) > self.window[1]]
+            if not late:
+                continue
+            try:
+                self.store.delete_rows(output["table"], [number for number, _ in late])
+            except TableError:
+                continue
+            shown = window_checks.shown([
+                (window_checks._label(row, index), window_checks._day(row[index]))
+                for _, row in late])
+            self._window_beyond_dropped.append((output["name"], shown))
+            output["rows"][:] = self.store.table(output["table"])["rows"]
+        return repaired
 
     def _mend_due(self, steps):
         """Set a due-date table's existing rows to the source's dates in the window.
