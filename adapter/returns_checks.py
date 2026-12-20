@@ -454,9 +454,6 @@ _FRACTIONS = {
            r"(?:(?:et|en)\s+)?flertal(?:let)?"),
 }
 _SHARE_VALUES = (2 / 3, 1 / 4, 1 / 2, 1 / 3, None)
-_GROUP_JOIN = re.compile(r"[\s()?-]*(?:[,/]|\b(?:and|or|es|vagy|valamint|und|oder|sowie|og|eller)\b|&)"
-                         r"[\s,/()?-]*(?:(?:and|or|es|vagy|und|og)\s+)?"
-                         r"(?:(?:the|a|az|die|der|das|den|det)\s+)?")
 _CATEGORY_UNITS = {"en": ("case", "cases"), "hu": ("eset", "eset"),
                    "de": ("Fall", "F\u00e4lle"), "da": ("tilf\u00e6lde", "tilf\u00e6lde")}
 
@@ -468,6 +465,11 @@ def _share_unit(count, lang):
 _SHARE_UNIT = re.compile(r"(?:case|return|claim|issue|item|record|incident|problem|eset|visszakuld|"
                          r"visszaru|tetel|darab|db|fall|falle|rucksend|retour|reklamation|stuck|"
                          r"tilfaelde|retur|returnering|sag|stk)\w*")
+_GROUP_JOIN = re.compile(
+    r"(?:\s*/\s*[^\W\d_]+)?(?:\s*\(?\d+\s+" + _SHARE_UNIT.pattern + r"\)?)?"
+    r"[\s()?-]*(?:[,/]|\b(?:and|or|es|vagy|valamint|und|oder|sowie|og|eller)\b|&)"
+    r"[\s,/()?-]*(?:(?:and|or|es|vagy|und|og)\s+)?"
+    r"(?:(?:the|a|az|die|der|das|den|det)\s+)?")
 _SHARE_TAIL = re.compile(r"^(?:\s+(?:of|the|all|a|az|der|aller|af|de|alle|osszes)\b)*"
                          r"\s+([^\W\d_]+)")
 _SHARE_SCOPE = re.compile(r"\b(?:first|second|third|fourth|last|erste\w*|zweite\w*|dritte\w*|"

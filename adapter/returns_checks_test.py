@@ -130,6 +130,9 @@ class ReturnCategoriesTest(unittest.TestCase):
                 self.assertEqual(claim["fix"], "37,5%-\u00e1t (9 eset)")
         self.assertFalse(returns_checks.prose_claims(prefix + "37,5%-\u00e1t (9 eset) adja.", facts, "hu", 24))
         self.assertFalse(returns_checks.prose_claims(
+            "A hiba/varrsi 5 db \u00e9s sz\u00ednelt\u00e9r\u00e9s 4 db egy\u00fctt a vissz\u00e1ruk t\u00f6bb mint harmad\u00e1t adja.",
+            facts, "hu", 24))
+        self.assertFalse(returns_checks.prose_claims(
             "Slides: (1) overview, (2) colour analysis, (3) defect analysis.", facts, "en", 24))
 
     def test_consistent_return_categories_are_left_untouched(self):
