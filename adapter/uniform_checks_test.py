@@ -180,14 +180,14 @@ class ClearRowsTest(unittest.TestCase):
                          [("Missing receipts", [0], 3)])
 
     def test_limit_table_drops_rows_within_the_displayed_limit(self):
-        output = {"name": "Grenzwert?berschreitungen", "columns": [
+        output = {"name": "Grenzwertüberschreitungen", "columns": [
             "Employee", "Item", "Amount (Ft)", "Quantity", "Limit (Ft)"], "rows": [
-                ["Fodor ?gnes", "Accommodation", 76000, "2 nights", 32000],
+                ["Fodor Ágnes", "Accommodation", 76000, "2 nights", 32000],
                 ["Orban Zsolt", "Meal", 9000, "1 day", 9000],
-                ["P?sztor M?rk", "Taxi", 6800, "1 item", None],
+                ["Pásztor Márk", "Taxi", 6800, "1 item", None],
             ]}
         self.assertEqual(uniform_checks.false_limit_rows([output], []),
-                         [("Grenzwert?berschreitungen", [1, 2], 3)])
+                         [("Grenzwertüberschreitungen", [1], 3)])
 
     def test_o4_english_unrequested_and_wrong_limit_rows_are_disproved(self):
         claims = ("claims", ["Employee", "Expense type", "Date", "Amount", "Quantity",
@@ -211,17 +211,75 @@ class ClearRowsTest(unittest.TestCase):
         self.assertEqual(uniform_checks.unrequested_deadline_rows(request, [deadline]),
                          [("Review checklist", [0], 1)])
 
+    def test_item_level_findings_are_not_compared_with_settlement_totals(self):
+        output = {"name": "Items with missing or unlisted receipts", "columns": [
+            "Employee", "Item type", "Date", "Amount (Ft)", "Receipt ref", "Issue"],
+            "rows": [
+                ["Pásztor Márk", "Own-car mileage", "2026-11-23", 7020,
+                 "not attached", "missing receipt"],
+                ["Pásztor Márk", "Own-car mileage", "2026-11-24", 7020,
+                 "not attached", "missing receipt"],
+                ["Rácz Dániel", "Taxi", "2026-11-17", 6800,
+                 "B-2611-121", "receipt not in register"],
+            ]}
+        texts = [("pasztor.xlsx", "Munkavállaló Pásztor Márk Összesen 60 340 Ft"),
+                 ("racz.docx", "Munkavállaló Rácz Dániel Munkakör szerviztechnikus "
+                               "Összesen igényelt: 63 740 Ft")]
+        self.assertEqual(uniform_checks.wrong_claim_total_rows([output], texts), [])
+        limit = {"name": "Items exceeding policy limits", "columns": [
+            "Employee", "Item type", "Date", "Amount (Ft)", "Limit", "Excess", "Issue"],
+            "rows": [["Fodor Ágnes", "Accommodation", "2026-11-19", 76000,
+                      32000, 12000, "Accommodation exceeds 32,000 Ft/night limit"]]}
+        self.assertEqual(uniform_checks.wrong_claim_total_rows([limit], texts), [])
+
+    def test_aggregate_limit_finding_keeps_positive_excess(self):
+        output = {"name": "Items exceeding policy limits", "columns": [
+            "Employee", "Item", "Amount", "Allowed amount", "Excess", "Issue"], "rows": [[
+                "Fodor Ágnes", "Accommodation", 76000, 64000, 12000,
+                "Accommodation exceeds 32 000 Ft/éj limit"], [
+                "Orbán Zsolt", "Meal", 9000, 9000, 0, "within limit"]]}
+        self.assertEqual(uniform_checks.false_limit_rows([output], []),
+                         [("Items exceeding policy limits", [1], 2)])
+
     def test_o4_limit_excess_uses_all_units_not_only_one_night(self):
         claims = ("claims", ["Employee", "Expense type", "Date", "Amount", "Quantity",
                              "Receipt no."], [
-            ["Fodor ?gnes", "Accommodation", "2026-11-19", 76000, "2 nights", "B-133"],
+            ["Fodor Ágnes", "Accommodation", "2026-11-19", 76000, "2 nights", "B-133"],
         ])
         output = {"name": "Limit exceedances", "columns": [
             "Employee", "Expense type", "Date", "Amount", "Limit", "Excess"], "rows": [
-                ["Fodor ?gnes", "Accommodation", "2026-11-19", 76000, 32000, 6000],
+                ["Fodor Ágnes", "Accommodation", "2026-11-19", 76000, 32000, 6000],
             ]}
         self.assertEqual(uniform_checks.wrong_limit_rows([output], [claims]),
                          [("Limit exceedances", [0], 1)])
+
+    def test_raw_o4_text_mends_pasztor_and_fodor(self):
+        receipt = uniform_checks.required_receipt_gaps([], [
+            ("receipt register", ["Receipt no.", "Type", "Employee"], [
+                ["B-1", "Hotel", "Pásztor Márk"], ["B-2", "Taxi", "Rácz Dániel"]])], [
+            ("pasztor.xlsx", "Munkavállaló Pásztor Márk Munkakör szervizmérnök "
+                              "2026. 11. 23. Eger 156 km 7 020 útnyilvántartás: nincs csatolva "
+                              "2026. 11. 24. Eger 156 km 7 020 útnyilvántartás: nincs csatolva")])
+        self.assertEqual(len(receipt), 2)
+        policy = [("policy.pdf", "Sz\u00e1ll\u00e1s: 32 000 Ft/\u00e9j; "
+                                  "saj\u00e1t g\u00e9pkocsi 45 Ft/km")]
+        claim = [("fodor.docx", "Munkav\u00e1llal\u00f3 Fodor \u00c1gnes Munkak\u00f6r projektvezet\u0151 "
+                               "Sz\u00e1ll\u00e1s 2026. 11. 19. Mosoni Duna Hotel 2 \u00e9j 76 000")]
+        gaps = uniform_checks.required_limit_gaps([], [], policy + claim)
+        self.assertEqual([(g[0], g[3], g[6], g[7], g[8]) for g in gaps], [
+            ("Fodor \u00c1gnes", 76000.0, 2.0, 32000.0, 12000.0)])
+
+    def test_o4_fodor_hotel_limit_is_detected_from_source_quantity_and_policy(self):
+        claims = ("claims", ["Employee", "Item type", "Date", "Amount", "Quantity",
+                             "Receipt no."], [
+            ["Fodor \u00c1gnes", "Accommodation", "2026-11-19", 76000, "2 nights", "B-133"],
+            ["Simon Krisztina", "Accommodation", "2026-11-10", 61000, "2 nights", "B-111"],
+        ])
+        texts = [("policy.pdf", "Sz\u00e1ll\u00e1s: legfeljebb 32 000 Ft/\u00e9j; "
+                                "saj\u00e1t g\u00e9pkocsi 45 Ft/km")]
+        self.assertEqual(uniform_checks.required_limit_gaps([], [claims], texts), [
+            ("Fodor \u00c1gnes", "Accommodation", None, 76000, "2026-11-19", "claims",
+             2.0, 32000.0, 12000.0)])
 
     def test_doubled_o4_employee_total_is_a_false_complete_summary(self):
         output = {"name": "Review checklist", "columns": [
@@ -264,12 +322,23 @@ class ClearRowsTest(unittest.TestCase):
             ["B-2611-119", "ticket", "Racz Daniel"],
             ["B-2611-103", "hotel", "Takacs Levente"],
         ])
-        text = "Munkavállaló Racz Daniel\nTaxi\nB-2611-121\n6 800 Ft"
+        text = ("Munkavállaló Racz Daniel Munkakör szerviztechnikus "
+                "Taxi 2026. 11. 17. 6 800 B-2611-121")
         output = {"name": "Review checklist", "rows": [["Fodor Agnes", "Limit exceeded"]]}
         self.assertEqual(uniform_checks.required_receipt_gaps(
             [output], [register], [("racz.docx", text)]), [
-                ("Racz Daniel", "document receipt", "B-2611-121", None, None,
+                ("Racz Daniel", "Taxi", "B-2611-121", 6800, "2026-11-17",
                  "racz.docx")])
+
+    def test_missing_racz_receipt_is_fit_to_the_review_table(self):
+        output = {"name": "Review checklist", "columns": [
+            "Employee", "Item type", "Date", "Amount (Ft)", "Receipt no.", "Issue"],
+            "rows": []}
+        gaps = [("Rácz Dániel", "Taxi", "B-2611-121", 6800, "2026-11-17", "claims")]
+        self.assertEqual(uniform_checks.receipt_mend_rows([output], gaps, "English"), [
+            ("Review checklist", ["Rácz Dániel", "Taxi", "2026-11-17", 6800,
+                                 "B-2611-121", "receipt is missing from the register"],
+             "claims")])
 
     def test_o4_source_missing_receipt_is_required_in_the_result(self):
         register = ("receipt register", ["Receipt no.", "Type", "Employee"], [
@@ -363,7 +432,7 @@ class EmptyListsTest(unittest.TestCase):
 class AgentTest(unittest.TestCase):
     """AK5: an empty match or one looked-up value for all is not "done"."""
 
-    def run_task(self, tables, query, request, *replies, title="Result", uses=None):
+    def run_task(self, tables, query, request, *replies, title="Result", uses=None, texts=()):
         store = TableStore()
         self.addCleanup(store.close)
         for name, headers, rows in tables:
@@ -372,7 +441,7 @@ class AgentTest(unittest.TestCase):
             plan(step("out", "the result", uses=list(uses) if uses is not None else
                       [t[0] for t in tables], output=True,
                       title=title)), sql(query), *replies)
-        return office_agent.run(request, store, "WORK PACK", (), model=model,
+        return office_agent.run(request, store, "WORK PACK", texts, model=model,
                                 lang="Hungarian", methods=False, rules=False)
 
     def test_no_processor_matched_is_partial(self):
@@ -427,6 +496,63 @@ class AgentTest(unittest.TestCase):
             "Racz Daniel", "Taxi", "B-9", 17, "2026-11-17",
             "nicht im Belegverzeichnis"]])
 
+    def test_an_omitted_racz_receipt_is_added_and_audited(self):
+        claims = ("claims", ["Employee", "Expense type", "Date", "Amount", "Receipt no."], [
+            ["Racz Daniel", "Taxi", "2026-11-17", 6800, "B-2611-121"],
+        ])
+        register = ("receipt register", ["Receipt no.", "Type", "Date", "Amount",
+                                           "Employee"], [
+            ["B-2611-119", "Train ticket", "2026-11-17", 7420, "Racz Daniel"],
+            ["B-2611-103", "Accommodation", "2026-11-04", 29500, "Takacs Levente"],
+        ])
+        result = self.run_task([claims, register],
+            'SELECT employee AS "Employee", expense_type AS "Item type", date AS "Date", '
+            'amount AS "Amount", NULL AS "Receipt no.", "OK" AS "Issue" FROM claims '
+            'WHERE 0',
+            "Review where a receipt is missing or a limit is exceeded.",
+            title="Review checklist")
+        self.assertEqual(result["tables"][0]["rows"], [[
+            "Racz Daniel", "Taxi", "2026-11-17", 6800, "B-2611-121",
+            "a bizonylat nem szerepel a nyilvántartásban"]])
+        self.assertEqual(result["before_trim"][0]["rows"], [])
+        controls = [c for c in result["controls"]
+                    if (c.get("wording") or {}).get("key") == "control_receipt_mended"]
+        self.assertEqual((len(controls), controls[0]["status"]), (1, office_agent.CHECK_PASSED))
+
+    def test_an_omitted_fodor_limit_gets_a_source_proven_table(self):
+        claims = ("claims", ["Employee", "Item type", "Date", "Amount", "Quantity",
+                             "Receipt no."], [
+            ["Fodor Agnes", "Accommodation", "2026-11-19", 76000, "2 nights", "B-133"],
+        ])
+        result = self.run_task([claims], 'SELECT employee AS "Employee" FROM claims WHERE 0',
+                               "Review missing receipts and exceeded limits.",
+                               title="Review", texts=[("policy.pdf",
+                                   "Sz\u00e1ll\u00e1s: legfeljebb 32 000 Ft/\u00e9j; "
+                                   "saj\u00e1t g\u00e9pkocsi 45 Ft/km")])
+        table = next(t for t in result["tables"] if t["name"] == "Limit exceedances")
+        self.assertEqual(table["rows"], [[
+            "Fodor Agnes", "Accommodation", "2026-11-19", 76000, 2.0, 32000.0, 12000.0,
+            "claims"]])
+
+    def test_no_model_output_gets_an_engine_missing_receipt_table(self):
+        claims = ("claims", ["Employee", "Expense type", "Date", "Amount", "Receipt no."], [
+            ["Racz Daniel", "Taxi", "2026-11-17", 6800, "B-2611-121"],
+        ])
+        register = ("receipt register", ["Receipt no.", "Type", "Date", "Amount",
+                                           "Employee"], [
+            ["B-2611-119", "Train ticket", "2026-11-17", 7420, "Racz Daniel"],
+            ["B-2611-103", "Accommodation", "2026-11-04", 29500, "Takacs Levente"],
+        ])
+        result = self.run_task([claims, register],
+            'SELECT employee AS "Employee" FROM claims WHERE 0',
+            "Review where a receipt is missing or a limit is exceeded.",
+            title="Receipt list numbers")
+        mended = next(table for table in result["tables"]
+                      if table["name"] == "Missing receipts")
+        self.assertEqual(mended["rows"], [[
+            "Racz Daniel", "Taxi", "2026-11-17", 6800, "B-2611-121",
+            "a bizonylat nem szerepel a nyilvántartásban"]])
+
     def test_english_complete_output_with_false_rows_and_a_missing_claim_is_partial(self):
         claims = ("claims", ["Employee", "Expense type", "Date", "Amount", "Receipt no."], [
             ["Racz Daniel", "Taxi", "2026-11-17", 6800, "B-2611-121"],
@@ -447,13 +573,19 @@ class AgentTest(unittest.TestCase):
         result = self.run_task([claims, register, review], query,
                                "Review: where is a receipt missing or a limit exceeded?",
                                title="Review checklist")
-        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["status"], office_agent.DONE)
         self.assertEqual(result["tables"][0]["rows"], [[
             "Pasztor Mark", "Missing receipt", "no receipt attached for own-car mileage"]])
+        mended = next(table for table in result["tables"]
+                      if table["name"] == "Missing receipts")
+        self.assertEqual(mended["rows"], [[
+            "Racz Daniel", "Taxi", "2026-11-17", 6800, "B-2611-121",
+            "a bizonylat nem szerepel a nyilvántartásban"]])
         controls = [c for c in result["controls"]
-                    if (c.get("wording") or {}).get("key") == "control_receipt_missing"]
-        self.assertEqual(len(controls), 1)
-        self.assertEqual(controls[0]["status"], office_agent.CHECK_FAILED)
+                    if (c.get("wording") or {}).get("key") == "control_receipt_mended"]
+        self.assertEqual((len(controls), controls[0]["status"]), (1, office_agent.CHECK_PASSED))
+        self.assertFalse([c for c in result["controls"]
+                          if (c.get("wording") or {}).get("key") == "control_receipt_missing"])
 
     def test_an_english_exception_list_is_not_emptied(self):
         receipts = ("receipts", ["Employee", "Status"],

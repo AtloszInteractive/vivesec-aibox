@@ -1748,6 +1748,7 @@ class Task:
         # for in the new one (task_checks.unchanged) and what it keeps (dropped, W5)
         self.before = list(before or [])
         self.restored = []
+        self.before_trim = []
         # R-M16: the output is a presentation or a document the box writes from the
         # documents' text (prose_task): a plan without steps is a valid answer.
         self.prose = bool(prose)
@@ -3952,6 +3953,8 @@ class Task:
         self._restore_checklist(steps)
         self._item_checks(steps)
         self._trim_clear_rows(steps)
+        self._mend_missing_receipts(steps)
+        self._mend_missing_limits(steps)
         self._content_checks(steps)
         self._content_gate()
         return self.result(steps)
@@ -3970,6 +3973,9 @@ class Task:
                 title = step["title"] or step["name"]
                 stored[title] = step
                 outputs.append({"name": title, "keys": table["columns"], "rows": table["rows"]})
+        self.before_trim = [{"name": output["name"], "keys": list(output["keys"]),
+                             "rows": [list(row) for row in output["rows"]]}
+                            for output in outputs]
         trims = {}
         for title, column, indexes, total in uniform_checks.clear_rows(outputs):
             if total > len(set(indexes)):
@@ -3977,16 +3983,19 @@ class Task:
                                         "column": column, "proof": False})
                 trims[title]["indexes"].update(indexes)
         tables = item_checks._source_tables(self.store, self._own_tables())
-        for title, indexes, total in (
-                uniform_checks.false_receipt_rows(outputs, tables, self.sources) +
-                uniform_checks.false_limit_rows(outputs, tables) +
-                uniform_checks.unrequested_deadline_rows(self.request, outputs) +
-                uniform_checks.wrong_claim_total_rows(outputs, self.sources,
-                    item_checks._source_tables(self.store, self._own_tables()))):
-            item = trims.setdefault(title, {"indexes": set(), "total": total,
-                                           "column": "source evidence", "proof": True})
-            item.update(total=total, column="source evidence", proof=True)
-            item["indexes"].update(indexes)
+        proven = (
+            ("receipt register", uniform_checks.false_receipt_rows(outputs, tables, self.sources)),
+            ("policy limit", uniform_checks.false_limit_rows(outputs, tables)),
+            ("request scope", uniform_checks.unrequested_deadline_rows(self.request, outputs)),
+            ("settlement total", uniform_checks.wrong_claim_total_rows(
+                outputs, self.sources, tables)),
+        )
+        for source, checks in proven:
+            for title, indexes, total in checks:
+                item = trims.setdefault(title, {"indexes": set(), "total": total,
+                                               "column": source, "proof": True})
+                item.update(total=total, column=source, proof=True)
+                item["indexes"].update(indexes)
         for title, trim in trims.items():
             indexes = sorted(trim["indexes"])
             total = trim["total"]
@@ -4006,6 +4015,133 @@ class Task:
                 "wording": {"key": "control_clear_trimmed", "table": title,
                             "n": len(indexes)},
                 "sql": None, "table": None, "rows": len(indexes), "sample": None,
+                "status": CHECK_PASSED, "error": None, "unchecked": None})
+
+    def _mend_missing_receipts(self, steps):
+        """Complete source-proven missing receipts that the model or trims left out."""
+        if self.plan is None or self._waiting():
+            return
+        outputs, stored = [], {}
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            title = step["title"] or step["name"]
+            outputs.append({"name": title, "keys": table["columns"],
+                            "columns": labels if len(labels) == len(table["columns"])
+                            else table["columns"], "rows": table["rows"]})
+            stored[title] = step
+        gaps = uniform_checks.required_receipt_gaps(
+            outputs, item_checks._source_tables(self.store, self._own_tables()), self.sources)
+        if not gaps:
+            return
+        added = uniform_checks.receipt_mend_rows(outputs, gaps, self.lang)
+        if not added:
+            headers = ["Employee", "Item type", "Date", "Amount", "Receipt no.", "Issue"]
+            values = [(row, gap[-1]) for row, gap in zip(
+                uniform_checks.default_receipt_rows(gaps, self.lang), gaps)]
+            def quoted(value):
+                if value is None:
+                    return "NULL"
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    return str(value)
+                return "'%s'" % str(value).replace("'", "''")
+            select_parts = []
+            for index, (row, _) in enumerate(values):
+                selected = []
+                for column, value in zip(headers, row):
+                    selected.append("%s%s" % (quoted(value),
+                        " AS %s" % '"%s"' % column if index == 0 else ""))
+                select_parts.append("SELECT %s" % ", ".join(selected))
+            select = " UNION ALL ".join(select_parts)
+            if select:
+                try:
+                    made = self.store.query(select, "receipt_mended")
+                except TableError:
+                    return
+                step = {"name": "receipt_mended", "task": "source-proven missing receipts",
+                        "uses": [], "output": True, "title": "Missing receipts",
+                        "status": STEP_DONE, "table": made["name"], "rows": made["row_count"],
+                        "attempts": 1, "sql": select, "percent": [], "error": None}
+                steps.append(step)
+                for _, source in values:
+                    self.controls.append({
+                        "name": clean_name("receipt_mended_missing_%s" % source),
+                        "rule": "Missing receipts: a source-proven receipt was added from %s" % source,
+                        "uses": [], "engine": True,
+                        "wording": {"key": "control_receipt_mended", "table": "Missing receipts",
+                                    "source": source, "n": 1},
+                        "sql": None, "table": None, "rows": 1, "sample": None,
+                        "status": CHECK_PASSED, "error": None, "unchecked": None})
+                return
+        for title, row, source in added:
+            step = stored.get(title)
+            if not step:
+                continue
+            try:
+                self.store.append_rows(step["table"], [row])
+            except TableError:
+                continue
+            step["rows"] += 1
+            self.controls.append({
+                "name": clean_name("receipt_mended_%s_%s" % (title, row[0] or source)),
+                "rule": "%s: a source-proven missing receipt was added from %s" % (title, source),
+                "uses": [], "engine": True,
+                "wording": {"key": "control_receipt_mended", "table": title,
+                            "source": source, "n": 1},
+                "sql": None, "table": None, "rows": 1, "sample": None,
+                "status": CHECK_PASSED, "error": None, "unchecked": None})
+
+    def _mend_missing_limits(self, steps):
+        """Add policy-proven limit findings that the model omitted or trimmed."""
+        if self.plan is None or self._waiting():
+            return
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            outputs.append({"name": step["title"] or step["name"], "keys": table["columns"],
+                            "columns": labels if len(labels) == len(table["columns"])
+                            else table["columns"], "rows": table["rows"]})
+        gaps = uniform_checks.required_limit_gaps(
+            outputs, item_checks._source_tables(self.store, self._own_tables()), self.sources)
+        if not gaps:
+            return
+        headers = ["Employee", "Item type", "Date", "Amount", "Quantity",
+                   "Unit limit", "Excess", "Source"]
+        rows = [[person, kind, date, amount, quantity, rate, excess, source]
+                for person, kind, _, amount, date, source, quantity, rate, excess in gaps]
+        def quoted(value):
+            if value is None:
+                return "NULL"
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return str(value)
+            return "'%s'" % str(value).replace("'", "''")
+        parts = []
+        for index, row in enumerate(rows):
+            parts.append("SELECT %s" % ", ".join(
+                "%s%s" % (quoted(value), " AS %s" % ('"%s"' % column) if index == 0 else "")
+                for column, value in zip(headers, row)))
+        try:
+            made = self.store.query(" UNION ALL ".join(parts), "limit_mended")
+        except TableError:
+            return
+        steps.append({"name": "limit_mended", "task": "source-proven policy-limit findings",
+                      "uses": [], "output": True, "title": "Limit exceedances",
+                      "status": STEP_DONE, "table": made["name"],
+                      "rows": made["row_count"], "attempts": 1,
+                      "sql": " UNION ALL ".join(parts), "percent": [], "error": None})
+        for row in rows:
+            self.controls.append({
+                "name": clean_name("limit_mended_%s_%s" % (row[0], row[2])),
+                "rule": "Limit exceedances: a source-proven excess row was added from %s" % row[-1],
+                "uses": [], "engine": True,
+                "wording": {"key": "control_limit_mended", "table": "Limit exceedances",
+                            "source": row[-1], "n": 1},
+                "sql": None, "table": None, "rows": 1, "sample": None,
                 "status": CHECK_PASSED, "error": None, "unchecked": None})
 
     def _restore_checklist(self, steps):
@@ -6135,6 +6271,8 @@ class Task:
             "params": dict(self.params), "text": "", "tables": tables,
             "text_only": self.text_only,
             "plan_texts": self.plan_texts_cut,
+            "before_trim": [dict(table, rows=[list(row) for row in table["rows"]])
+                            for table in self.before_trim],
             "plan": {"summary": user_text(plan.get("summary"), self.lang),
                      "assumptions": [user_text(item, self.lang)
                                      for item in plan.get("assumptions") or []],

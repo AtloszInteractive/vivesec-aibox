@@ -1138,21 +1138,31 @@ TEXT = {
         "{table}: de {n} rækker for elementer uden problem er udeladt fra listen",
         "{table}: die {n} Zeilen von Elementen ohne Problem wurden aus der Liste "
         "herausgenommen"),
+    "control_limit_mended": (
+        "{table}: {n} source-proven policy-limit row(s) were added ({source})",
+        "{table}: {n} forrásból bizonyított korlát-túllépési sort pótoltunk ({source})",
+        "{table}: {n} kildebeviste grænseoverskridelser blev tilføjet ({source})",
+        "{table}: {n} quellengestützte Grenzwertzeile(n) wurden ergänzt ({source})"),
     "control_limit_amount": (
         "{table}: every limit row states the full excess over all units",
-        "{table}: minden korl?t-t?ll?p?si sor a teljes mennyis?g t?ll?p?s?t t?nteti fel",
-        "{table}: hver gr?nseoverskridelse angiver hele overskridelsen for alle enheder",
-        "{table}: jede Grenzwertzeile nennt die Gesamt?berschreitung aller Einheiten"),
+        "{table}: minden korlát-túllépési sor a teljes mennyiség túllépését tünteti fel",
+        "{table}: hver grænseoverskridelse angiver hele overskridelsen for alle enheder",
+        "{table}: jede Grenzwertzeile nennt die Gesamtüberschreitung aller Einheiten"),
     "control_claim_total": (
         "{table}: employee totals agree with each settlement's own total",
-        "{table}: a munkav?llal?i ?sszegek megegyeznek az elsz?mol?sok saj?t ?sszes?t?j?vel",
-        "{table}: medarbejdernes totaler stemmer med hver opg?relses egen total",
-        "{table}: die Mitarbeitersummen stimmen mit der Summe der jeweiligen Abrechnung ?berein"),
+        "{table}: a munkavállalói összegek megegyeznek az elszámolások saját összesítőjével",
+        "{table}: medarbejdernes totaler stemmer med hver opgørelses egen total",
+        "{table}: die Mitarbeitersummen stimmen mit der Summe der jeweiligen Abrechnung überein"),
+    "control_receipt_mended": (
+        "{table}: {n} source-proven missing receipt row(s) were added ({source})",
+        "{table}: {n} forrásból bizonyított hiányzó bizonylatsort pótoltunk ({source})",
+        "{table}: {n} manglende bilagsrækker, dokumenteret af kilden, blev tilføjet ({source})",
+        "{table}: {n} durch die Quelle belegte fehlende Belegzeile(n) wurden ergänzt ({source})"),
     "control_receipt_missing": (
         "{table}: the result includes every receipt missing from the register ({items})",
-        "{table}: az eredm?ny minden nyilv?ntart?sb?l hi?nyz? bizonylatot tartalmaz ({items})",
+        "{table}: az eredmény minden nyilvántartásból hiányzó bizonylatot tartalmaz ({items})",
         "{table}: resultatet indeholder hvert bilag, der mangler i registret ({items})",
-        "{table}: das Ergebnis enth?lt jeden im Belegverzeichnis fehlenden Beleg ({items})"),
+        "{table}: das Ergebnis enthält jeden im Belegverzeichnis fehlenden Beleg ({items})"),
     "control_full_list": (
         "{table}: lists only the items with a problem, not all {n} items of {source}",
         "{table}: csak a problémás tételeket listázza, nem a(z) {source} mind a {n} tételét",
