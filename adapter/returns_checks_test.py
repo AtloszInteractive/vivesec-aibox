@@ -2,6 +2,7 @@ import unittest
 
 from tablestore import TableStore
 import returns_checks
+import office_agent
 
 
 class ReturnCategoriesTest(unittest.TestCase):
@@ -46,6 +47,119 @@ class ReturnCategoriesTest(unittest.TestCase):
         })
         self.assertNotIn("Egy\u00e9b", [row[0] for row in table["rows"]])
 
+    def test_mending_a_rollup_withdraws_only_outputs_using_its_stale_classification(self):
+        self.store.query(
+            "SELECT termek, visszateritett_osszeg_ft AS amount, "
+            "CASE WHEN termek IN ('A', 'B', 'G') THEN 'Sizing' ELSE 'Other' END AS category "
+            "FROM returns_source", name="classified")
+        self.store.query("SELECT category, count(*) AS count FROM classified GROUP BY category",
+                         name="ranked")
+        self.store.query("SELECT termek FROM classified WHERE category = 'Sizing'", name="detail")
+        self.store.query(
+            "SELECT (SELECT count(*) FROM detail) AS top_count, sum(amount) FROM classified",
+            name="overview")
+        self.store.query("SELECT sum(amount) FROM classified", name="amount")
+        self.store.query("SELECT max(count) AS highest FROM ranked", name="peak")
+        steps = [{"name": name, "title": name, "status": office_agent.STEP_DONE,
+                  "table": name, "output": name != "classified"}
+                 for name in ("classified", "ranked", "detail", "overview", "amount", "peak")]
+        agent = type("Agent", (), {"store": self.store, "lang": "English",
+                                   "_grouped_outputs": office_agent.Task._grouped_outputs})()
+        office_agent.Task._mend_return_categories(agent, steps)
+        self.assertEqual([step["name"] for step in steps if step["status"] == "failed"],
+                         ["detail", "overview", "peak"])
+        self.assertEqual(steps[1]["settled_categories"]["size_small"], ("Too small / tight", 2))
+        self.assertEqual(self.store.table("amount")["rows"], [[910]])
+
+    def test_count_claims_distinguish_adjacent_categories_and_subtotals(self):
+        facts = {"size_small": ("Too small / tight", 8), "defect": ("Manufacturing defect", 5),
+                 "colour": ("Colour differs", 4)}
+        for text in ("There are two sizing subcategories.",
+                     "Sizing has two subcategories (too small and too large).",
+                     "Of 9 jackets, 7 were returned for size issues.",
+                     "There were 17 returns overall and size was the reason in 8 cases.",
+                     "8 sizing problems and 5 manufacturing defects.",
+                     "Size, colour and quality: 8, 4 and 5 respectively."):
+            with self.subTest(text=text):
+                self.assertEqual(returns_checks.prose_claims(text, facts, "en"), [])
+        self.assertEqual(returns_checks.prose_claims(
+            "A napl\u00f3 17 t\u00e9tele alapj\u00e1n a m\u00e9retprobl\u00e9m\u00e1k domin\u00e1lnak.", facts, "hu"), [])
+        for text in ("The leading reason was size, affecting 11 returns.",
+                     "Size issues: 11 of 17 returns.",
+                     "Size, colour and quality: 11, 4 and 5 respectively."):
+            with self.subTest(text=text):
+                [claim] = returns_checks.prose_claims(text, facts, "en")
+                self.assertEqual((claim["said"], claim["fix"]), ("11", 8))
+        [claim] = returns_checks.prose_claims(
+            "12 m\u00e9retprobl\u00e9ma miatt k\u00fcldt\u00e9k vissza a term\u00e9ket.", facts, "hu")
+        self.assertEqual((claim["said"], claim["fix"]), ("12", 8))
+
+    def test_category_counts_do_not_rewrite_reference_figures(self):
+        facts = {"size_small": ("Kicsi / sz\u0171k m\u00e9ret", 8), "defect": ("Gy\u00e1rt\u00e1si hiba", 5),
+                 "colour": ("Sz\u00ednelt\u00e9r\u00e9s", 4)}
+        for lang, text in (
+                ("en", "Seven of those are sizing-related, with no aggregate breakdown."),
+                ("en", "Sizing is the #1 return cause."),
+                ("en", "Two suppliers each show 1 return attributed to manufacturing defect."),
+                ("hu", "A 17 visszak\u00fcld\u00e9s k\u00f6z\u00fcl a m\u00e9retprobl\u00e9ma a leggyakoribb ok."),
+                ("hu", "A h\u00e1rom ok-kateg\u00f3ria k\u00f6z\u00fcl a m\u00e9ret volt az els\u0151."),
+                ("hu", "Az M m\u00e9ret ott 96\u2013100 cm mellb\u0151s\u00e9gnek felel meg.")):
+            with self.subTest(text=text):
+                self.assertFalse(returns_checks.prose_claims(text, facts, lang, 17))
+
+    def test_wrong_verbal_share_uses_exact_case_share_in_four_languages(self):
+        facts = {"colour": ("Colour differs", 4), "defect": ("Manufacturing defect", 12),
+                 "late": ("Arrived late", 8)}
+        for lang, text, written in (
+                ("en", "Colour accounts for a quarter of returns.", "16.7% (4 cases)"),
+                ("hu", "A sz\u00ednelt\u00e9r\u00e9s a vissz\u00e1ruk negyed\u00e9t teszi ki.", "16,7%-\u00e1t (4 eset)"),
+                ("de", "Die Farbe macht ein Viertel der R\u00fccksendungen aus.", "16,7% (4 F\u00e4lle)"),
+                ("da", "Farven udg\u00f8r en fjerdedel af alle returneringer.", "16,7% (4 tilf\u00e6lde)")):
+            with self.subTest(lang=lang):
+                [claim] = returns_checks.prose_claims(text, facts, lang, 24)
+                self.assertEqual(claim["fix"], written)
+        for text in ("Defects account for half of returns.", "Colour accounts for a quarter of refund value.",
+                     "Colour was recorded in the first quarter.", "Defects are more than a third of returns."):
+            with self.subTest(text=text):
+                self.assertEqual(returns_checks.prose_claims(text, facts, "en", 24), [])
+
+    def test_a_combined_share_counts_each_coordinated_category_once(self):
+        facts = {"defect": ("Manufacturing defect", 5), "colour": ("Colour differs", 4),
+                 "late": ("Arrived late", 15)}
+        for lang, text, expected in (
+                ("en", "Manufacturing defects and colour account for half of returns.", "37.5% (9 cases)"),
+                ("hu", "A gy\u00e1rt\u00e1si hiba \u00e9s a sz\u00ednelt\u00e9r\u00e9s egy\u00fctt fele a vissz\u00e1ruknak.", "37,5%-a (9 eset)")):
+            with self.subTest(lang=lang):
+                [claim] = returns_checks.prose_claims(text, facts, lang, 24)
+                self.assertEqual(claim["fix"], expected)
+
+    def test_symbolically_coordinated_claim_verifies_both_count_and_share(self):
+        facts = {"defect": ("Manufacturing defect", 5), "colour": ("Colour differs", 4),
+                 "late": ("Arrived late", 15)}
+        [count, share] = returns_checks.prose_claims(
+            "Defect + colour combined: 5 cases, accounting for 20.8% (5 cases).", facts, "en", 24)
+        self.assertEqual((count["fix"], share["fix"]), (9, "37.5% (9 cases)"))
+        self.assertFalse(returns_checks.prose_claims(
+            "Defect: 5 cases and colour: 4 cases.", facts, "en", 24))
+
+    def test_aliases_and_approximation_do_not_split_a_combined_claim(self):
+        facts = {"defect": ("Gy\u00e1rt\u00e1si hiba / varr\u00e1si ok", 5),
+                 "colour": ("Sz\u00ednelt\u00e9r\u00e9s", 4), "late": ("K\u00e9s\u00e9s", 15)}
+        prefix = "A hiba / varr\u00e1si \u00e9s sz\u00ednelt\u00e9r\u00e9s egy\u00fctt a vissz\u00e1ruk "
+        for written in ("mintegy fel\u00e9t", "16,7%-\u00e1t (4 eset)"):
+            with self.subTest(written=written):
+                [claim] = returns_checks.prose_claims(prefix + written + " adja.", facts, "hu", 24)
+                self.assertEqual(claim["fix"], "37,5%-\u00e1t (9 eset)")
+        self.assertFalse(returns_checks.prose_claims(prefix + "37,5%-\u00e1t (9 eset) adja.", facts, "hu", 24))
+        self.assertFalse(returns_checks.prose_claims(prefix + "negyede felett van.", facts, "hu", 24))
+        [claim] = returns_checks.prose_claims(prefix + "fele felett van.", facts, "hu", 24)
+        self.assertEqual((claim["said"], claim["fix"]), ("fele felett", "37,5%-a (9 eset)"))
+        self.assertFalse(returns_checks.prose_claims(
+            "A hiba/varrsi 5 db \u00e9s sz\u00ednelt\u00e9r\u00e9s 4 db egy\u00fctt a vissz\u00e1ruk t\u00f6bb mint harmad\u00e1t adja.",
+            facts, "hu", 24))
+        self.assertFalse(returns_checks.prose_claims(
+            "Slides: (1) overview, (2) colour analysis, (3) defect analysis.", facts, "en", 24))
+
     def test_consistent_return_categories_are_left_untouched(self):
         outputs = [{"title": "Visszak\u00fcld\u00e9si okok", "table": "reason_summary"}]
         [wrong] = returns_checks.summaries(self.store, outputs, "Hungarian")
@@ -87,6 +201,13 @@ class ReturnCategoriesTest(unittest.TestCase):
         self.assertNotEqual(rows, before)
         self.assertNotIn("TOTAL", [row[0] for row in rows])
         self.assertEqual(sum(row[1] for row in rows), 7)
+
+    def test_missing_model_label_can_be_replaced_with_a_verified_supplement(self):
+        self.store.append_rows("reason_summary", [[None, 1, 100]])
+        [finding] = returns_checks.summaries(self.store, [{"table": "reason_summary"}])
+        self.assertFalse(finding["repairable"])
+        added = returns_checks.supplemental(self.store, finding, "verified")
+        self.assertEqual(sum(row[1] for row in added["rows"]), 7)
 
     def test_custom_model_categories_are_flagged_but_not_overwritten(self):
         self.store.query(

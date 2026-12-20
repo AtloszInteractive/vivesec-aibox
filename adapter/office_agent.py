@@ -4775,6 +4775,16 @@ class Task:
                 "piped": False, "points": [], "repeated": False, "error": None,
             })
             repaired.append(dict(item, supplemental=added["name"]))
+        settled = {item.get("supplemental") or item["table"]: item for item in repaired}
+        stale = returns_checks.stale_outputs(self.store, repaired)
+        for step in steps:
+            name = step.get("table")
+            if name in settled:
+                item = settled[name]
+                step["settled_categories"] = returns_checks.settled_counts(item)
+                step["settled_amount_at"] = 2 if item.get("supplemental") else item["amount"]
+            elif step["output"] and name in stale:
+                step.update(status=STEP_FAILED, rows=None)
         return found, repaired
 
     def _mend_groups(self, steps, findings):
@@ -6921,7 +6931,8 @@ class Task:
                        ("name", "title", "task", "uses", "output", "status", "sql", "table",
                         "rows", "attempts", "respelt", "percent", "guarded", "regenerated",
                         "restored", "overlooked", "piped", "points", "repeated", "error")}
-                      for step in steps],
+                      | {key: step[key] for key in ("settled_categories", "settled_amount_at")
+                         if key in step} for step in steps],
             "trace": self.store.trace(),
             "sources": self._source_list(),
             "model_calls": [dict(call) for call in self.calls],

@@ -157,6 +157,11 @@ class WrongTest(unittest.TestCase):
         self.assertEqual(count_claims.repair(text, wrong)[0],
                          "Manufacturing defect 5; Colour differs 4.")
 
+    def test_a_nullable_numeric_column_is_not_used_as_a_count_axis(self):
+        tables = [{"name": "Categories", "columns": ["Category", "Return count"],
+                   "rows": [["Defect", 5], ["Unknown", None]]}]
+        self.assertEqual(count_claims.named_claims("Defect: 8 returns.", tables), [])
+
     def test_a_shared_count_claim_for_named_products_is_not_guessed(self):
         tables = [{"name": "Returns by product", "columns": ["Product", "Count"], "rows": [
             ["Gerecse softshell coat", 9], ["M\u00e1tra fleece", 4],
