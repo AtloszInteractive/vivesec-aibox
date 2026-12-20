@@ -86,6 +86,7 @@ from xml.sax.saxutils import escape
 import answer_guard
 import arith_check
 import count_claims
+import returns_checks
 import docgen
 import gpu_gate
 import letter_findings
@@ -1986,9 +1987,28 @@ def remove_sentences(text, spans):
     return cleaned, removed
 
 
+def _settled_amounts(result):
+    amounts = {step["table"]: step["settled_amount_at"] for step in result.get("steps") or []
+               if step.get("settled_amount_at") is not None}
+    for table in result.get("tables") or []:
+        at = amounts.get(table.get("table"))
+        if at is None or at >= len(table.get("columns", [])):
+            continue
+        rows = table.get("rows") or []
+        if rows and all(at < len(row) and _is_number(row[at]) for row in rows):
+            yield table["name"], table["columns"][at], sum(row[at] for row in rows)
+
+
+def settled_amount_lines(report):
+    return ["  Verified total for %s, %s: %s" % (name, column, display(value, "amount", report["lang"]))
+            for name, column, value in report.get("settled_amounts", ())]
+
+
 def grounding_of(result, store=None, texts=()):
     """The numbers of the result, the request and the sources."""
     found = Grounding()
+    for _, _, amount in _settled_amounts(result):
+        found.add(amount)
     found.add_text(result.get("request"))
     found.add_source(result.get("request"))
     for item in texts or ():
@@ -2453,7 +2473,17 @@ def _base(result, lang):
     plan = result.get("plan") or {}
     stop = result.get("error") or None
     tables = _tables(result, lang)
+    categories, ambiguous = {}, set()
+    amounts = list(_settled_amounts(result))
+    for step in result.get("steps") or []:
+        for key, fact in (step.get("settled_categories") or {}).items():
+            if key in categories and categories[key] != fact:
+                ambiguous.add(key)
+            categories[key] = fact
     return {
+        **({"settled_categories": {key: fact for key, fact in categories.items()
+                                   if key not in ambiguous}} if categories else {}),
+        **({"settled_amounts": amounts} if amounts else {}),
         "version": VERSION, "lang": lang, "status": result.get("status"),
         "request": result.get("request"), "title": "", "summary": "", "sections": [],
         "tables": tables, "codes": {},
@@ -2919,7 +2949,7 @@ def editor_prompt(report, result, items):
         if len(titled) < len(report["not_computed"]):
             lines.append("- %d further working steps" % (len(report["not_computed"]) -
                                                          len(titled)))
-    lines += ["", "TABLES (final; the code inserts them):"]
+    lines += ["", "TABLES (final; the code inserts them):"] + settled_amount_lines(report)
     placement = placements(report)
     for table in report["tables"]:
         if table["origin"] == "recipe":
@@ -3105,7 +3135,12 @@ def _counts(found, report):
     otherwise ("hat munkavállaló" over seven, count_claims.wrong)."""
     out = {}
     for where, value in _texts(found):
-        wrong = count_claims.wrong(value, report["tables"], report.get("request"))
+        wrong = returns_checks.prose_claims(value, report.get("settled_categories"),
+                                            report.get("lang"))
+        settled = {(item["start"], item["stop"]) for item in wrong}
+        wrong += [item for item in count_claims.wrong(value, report["tables"],
+                                                     report.get("request"))
+                  if (item["start"], item["stop"]) not in settled]
         if wrong:
             out[where] = wrong
     return out
@@ -3221,15 +3256,21 @@ def _settle_table_period_claims(report, result, found, store):
             "message": "the report prose percentage disagrees with its result table",
         }
     return wrong
-def _settle_count_claims(report, result):
+def _settle_count_claims(report, result, claims=None):
     """A count contradiction makes the result partial even when code repairs/removes it."""
     editor = report["editor"]
-    claims = editor.get("count_claims_found") or []
+    if claims is None:
+        claims = editor.get("count_claims_found") or []
     if not claims and not editor.get("counts_fixed") and not editor.get("count_claims"):
         return
-    for index, claim in enumerate(claims or ["count mismatch"]):
+    seen = {control["wording"].get("claim") for control in report["controls"]
+            if (control.get("wording") or {}).get("key") == "control_prose_count"}
+    offset = sum((control.get("name") or "").startswith("prose_count_")
+                 for control in report["controls"])
+    for index, claim in enumerate((claim for claim in dict.fromkeys(claims or ["count mismatch"])
+                                   if claim not in seen), offset + 1):
         report["controls"].append({
-            "name": "prose_count_%d" % (index + 1),
+            "name": "prose_count_%d" % index,
             "rule": "the prose count %s disagreed with a named result row" % claim,
             "uses": [], "engine": True,
             "wording": {"key": "control_prose_count", "claim": claim},

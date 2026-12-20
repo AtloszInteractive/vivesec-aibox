@@ -6,6 +6,9 @@ source rows, and replaces an inconsistent category summary.  Product and file na
 not special-cased.
 """
 import re
+from collections import Counter
+
+import count_claims
 
 from tablestore import TableError, fold
 
@@ -291,6 +294,103 @@ def summaries(store, outputs, lang="English"):
             "supplement_only": True,
         })
     return found
+
+
+def stale_outputs(store, repaired):
+    """Find uncorrected descendants of a grouping that the source proved wrong.
+
+    A materialized category summary is not the only consumer of a model's labels:
+    detail filters, rankings and scalar subqueries can share the same classification.
+    A sibling that reads only unrelated columns (e.g. to sum refunds) is still valid.
+    """
+    settled = {item.get("supplemental") or item["table"] for item in repaired}
+    sources = {item["source"]: item["expected"] for item in repaired}
+    if not sources:
+        return set()
+    catalog = store.catalog()
+    stale, wrong_columns = set(), set()
+    for entry in catalog:
+        name = entry["name"]
+        if entry["kind"] != "result" or name in settled:
+            continue
+        reads = store.read_columns(name)
+        if any(pair in wrong_columns or pair[0] in stale or pair[0] in settled
+               for pair in reads):
+            stale.add(name)
+            continue
+        origins = store.origins(name)
+        if len(origins) != 1 or origins[0] not in sources:
+            continue
+        expected = sources[origins[0]]
+        if entry["rows"] != sum(expected.values()):
+            continue
+        for index, column in enumerate(entry["columns"]):
+            if not _CATEGORY_LABEL.search(fold(column["original"])):
+                continue
+            labels = [existing_category(row[index]) for row in store.table(name)["rows"]]
+            if None not in labels and Counter(labels) != expected:
+                wrong_columns.add((name, column["name"]))
+    return stale | {name for name, _ in wrong_columns}
+
+
+_COUNT_UNIT = re.compile(r"\s*(?:%|(?:ft|huf|eur|usd|forint\w*|percent|prozent|szazalek\w*)\b)")
+
+
+def prose_claims(text, facts, lang):
+    """Check explicit category counts against the engine-settled numeric cells, not
+    against the number of rows in a detail table or the presence of a bare number.
+    """
+    if not facts:
+        return []
+    found = []
+    for clause in re.finditer(r"[^;!?\n]+?(?:\.(?=\s|$)|,(?=\s)|$|(?=[;!?\n]))", text):
+        line = clause.group()
+        letters = [count_claims.fold(char) for char in line]
+        folded = "".join(letters)
+        offsets = [index for index, letters_at in enumerate(letters) for _ in letters_at]
+        labels = [(offsets[match.start()], offsets[match.end() - 1] + 1, key)
+                  for key, (label, _) in facts.items()
+                  for rule in (_LABEL_RULES[key], re.compile(
+                      r"(?<!\w)" + re.escape(count_claims.fold(label)) + r"(?!\w)"))
+                  for match in rule.finditer(folded)]
+        for number in count_claims._NAMED_CLAIM.finditer(line):
+            said = number.group("n")
+            value = count_claims._number(said, lang)
+            if value is None or 1900 <= value <= 2100:
+                continue
+            start, end = number.span("n")
+            before, after = line[:start], count_claims.fold(line[end:])
+            if (re.search(r"\d[., ]$", before) or re.match(r"[.,]\d| +\d{3}\b", after)
+                    or _COUNT_UNIT.match(after)):
+                continue
+            near = []
+            for left, right, key in labels:
+                if start >= right:
+                    gap = line[right:start]
+                elif end <= left:
+                    gap = line[end:left]
+                else:
+                    continue
+                if len(gap) <= 30 and not re.search(r"\d|%|[/;]", gap):
+                    near.append((len(gap), key))
+            if not near:
+                continue
+            distance = min(gap for gap, _ in near)
+            keys = {key for gap, key in near if gap == distance}
+            if len(keys) != 1:
+                continue
+            key = keys.pop()
+            label, expected = facts[key]
+            if value != expected:
+                found.append({"start": clause.start() + start, "stop": clause.start() + end,
+                              "end": clause.end(), "said": said, "noun": label,
+                              "facts": [], "value": ("", "", label, expected), "fix": expected})
+    return found
+
+
+def settled_counts(item):
+    labels = dict(_LABELS[item["language"]], other=_OTHER_LABELS[item["language"]])
+    return {key: (labels[key], count) for key, count in item["expected"].items()}
 
 
 def corrected_rows(item):

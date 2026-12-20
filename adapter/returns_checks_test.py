@@ -2,6 +2,7 @@ import unittest
 
 from tablestore import TableStore
 import returns_checks
+import office_agent
 
 
 class ReturnCategoriesTest(unittest.TestCase):
@@ -45,6 +46,30 @@ class ReturnCategoriesTest(unittest.TestCase):
             "K\u00e9s\u0151n \u00e9rkezett": 1, "T\u00fal nagy / b\u0151": 1,
         })
         self.assertNotIn("Egy\u00e9b", [row[0] for row in table["rows"]])
+
+    def test_mending_a_rollup_withdraws_only_outputs_using_its_stale_classification(self):
+        self.store.query(
+            "SELECT termek, visszateritett_osszeg_ft AS amount, "
+            "CASE WHEN termek IN ('A', 'B', 'G') THEN 'Sizing' ELSE 'Other' END AS category "
+            "FROM returns_source", name="classified")
+        self.store.query("SELECT category, count(*) AS count FROM classified GROUP BY category",
+                         name="ranked")
+        self.store.query("SELECT termek FROM classified WHERE category = 'Sizing'", name="detail")
+        self.store.query(
+            "SELECT (SELECT count(*) FROM detail) AS top_count, sum(amount) FROM classified",
+            name="overview")
+        self.store.query("SELECT sum(amount) FROM classified", name="amount")
+        self.store.query("SELECT max(count) AS highest FROM ranked", name="peak")
+        steps = [{"name": name, "title": name, "status": office_agent.STEP_DONE,
+                  "table": name, "output": name != "classified"}
+                 for name in ("classified", "ranked", "detail", "overview", "amount", "peak")]
+        agent = type("Agent", (), {"store": self.store, "lang": "English",
+                                   "_grouped_outputs": office_agent.Task._grouped_outputs})()
+        office_agent.Task._mend_return_categories(agent, steps)
+        self.assertEqual([step["name"] for step in steps if step["status"] == "failed"],
+                         ["detail", "overview", "peak"])
+        self.assertEqual(steps[1]["settled_categories"]["size_small"], ("Too small / tight", 2))
+        self.assertEqual(self.store.table("amount")["rows"], [[910]])
 
     def test_consistent_return_categories_are_left_untouched(self):
         outputs = [{"title": "Visszak\u00fcld\u00e9si okok", "table": "reason_summary"}]

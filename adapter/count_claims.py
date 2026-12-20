@@ -73,17 +73,23 @@ _UNIT = re.compile(
     r"|het(?:re|ig|en|es|et)|tag(?:e|en)?|monat\w{0,3}|jahr\w{0,3}|stunden?|minuten?"
     r"|wochen?|days?|months?|years?|hours?|weeks?|minutes?|dage?|maned\w{0,3}|uger?"
     r"|eur|euro|huf|usd|ft|forint\w{0,3}|prozent|percent|szazalek\w{0,3}")
-WORD_NUMBERS = {
+WORD_NUMBERS_BY_LANGUAGE = {
+    "hu": {
     # "egy"/"one"/"ein"/"en" are articles as often as counts: left out
     "ket": 2, "ketto": 2, "harom": 3, "negy": 4, "ot": 5, "hat": 6, "het": 7, "nyolc": 8,
-    "kilenc": 9, "tiz": 10, "tizenegy": 11, "tizenket": 12, "tizenketto": 12, "husz": 20,
+    "kilenc": 9, "tiz": 10, "tizenegy": 11, "tizenket": 12, "tizenketto": 12, "husz": 20},
+    "en": {
     "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
-    "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "twenty": 20,
+    "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "twenty": 20},
+    "de": {
     "zwei": 2, "drei": 3, "vier": 4, "funf": 5, "sechs": 6, "sieben": 7, "acht": 8,
-    "neun": 9, "zehn": 10, "elf": 11, "zwolf": 12, "zwanzig": 20,
+    "neun": 9, "zehn": 10, "elf": 11, "zwolf": 12, "zwanzig": 20},
+    "da": {
     "to": 2, "tre": 3, "fire": 4, "fem": 5, "seks": 6, "syv": 7, "otte": 8, "ni": 9, "ti": 10,
-    "tolv": 12, "tyve": 20,
+    "tolv": 12, "tyve": 20},
 }
+WORD_NUMBERS = {word: value for numbers in WORD_NUMBERS_BY_LANGUAGE.values()
+                for word, value in numbers.items()}
 _CLAIM = re.compile(r"(?<![\w.,/:-])(?P<n>\d{1,4}|[^\W\d_]{2,10})(?![\w.,/:%-])"
                     r"(?=\s+(?P<first>[^\W\d_]{2,40})(?:\s+(?P<second>[^\W\d_]{3,40}))?)",
                     re.UNICODE)
@@ -117,14 +123,14 @@ def fold(text):
     return "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
 
 
-def _number(token):
+def _number(token, lang=None):
     if isinstance(token, bool):
         return None
     if isinstance(token, (int, float)):
         return int(token) if float(token).is_integer() else None
     if token.isdigit():
         return int(token)
-    return WORD_NUMBERS.get(fold(token))
+    return WORD_NUMBERS_BY_LANGUAGE.get(lang, WORD_NUMBERS).get(fold(token))
 
 
 def _stems(label):

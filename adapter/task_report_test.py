@@ -510,6 +510,39 @@ class DescribeTest(unittest.TestCase):
                             and control["status"] == "failed"
                             for control in report["controls"]))
 
+    def test_settled_category_counts_override_stale_numbers_in_summary_and_deck(self):
+        request = "Make a two-slide presentation about allocated claims."
+        result = fake_result(lang="English", request=request, controls=[], recipes=[],
+                             steps=[{"status": "done", "table": "verified", "settled_amount_at": 2,
+                                     "settled_categories": {
+                                 "defect": ("Manufacturing defect", 3),
+                                 "colour": ("Colour differs", 1),
+                             }}])
+        result["tables"] = [{"name": "Verified reasons", "table": "verified",
+                             "columns": ["Category", "Count", "Refund (EUR)"],
+                             "rows": [["Manufacturing defect", 3, 250], ["Colour differs", 1, 150]]},
+                            {"name": "Independent figures", "columns": ["Records"],
+                             "rows": [[7]]}]
+        report = tr.describe(result, agent_test.ScriptedModel(editor(
+            title="Claims report", summary="Seven defects; colour mismatch: 3 claims.",
+            sections=[])))
+        self.assertEqual(report["summary"], "3 defects; colour mismatch: 1 claims.")
+        self.assertEqual((result["status"], report["status"]), (tr.PARTIAL, tr.PARTIAL))
+        report["status"] = result["status"] = tr.DONE
+        reply = json.dumps({"slides": [{"kind": "cover", "title": "Claims"},
+            {"kind": "closing", "title": "Claims by reason", "bullets": [
+                "Defect: 7 claims", "Total refunds: 400 EUR"],
+             "kpis": [{"value": "7", "label": "Defect"}],
+             "notes": "3 issues were due to colour mismatch."}]})
+        with patch.dict(deck_outline.SETTINGS, {"design": True}):
+            deck = deck_outline.plan(report, result, request, (),
+                                     agent_test.ScriptedModel(reply, reply))
+        slide = deck["slides"][1]
+        self.assertEqual(slide["bullets"], ["Defect: 3 claims", "Total refunds: 400 EUR"])
+        self.assertEqual(slide["kpis"][0]["value"], "3")
+        self.assertEqual(slide["notes"], "1 issues were due to colour mismatch.")
+        self.assertEqual((result["status"], report["status"]), (tr.PARTIAL, tr.PARTIAL))
+
     def test_a_prose_total_or_currency_against_the_result_is_failed_not_rewritten(self):
         result = fake_result(controls=[])
         result["tables"] = [{

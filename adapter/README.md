@@ -5570,6 +5570,9 @@ the arithmetic finds wrong still is.
   has none. Numbers are right-aligned in the report language's format; header
   rows repeat on every page. Method, sources and the query trace go to the end
   (the trace is in the workbook only).
+- When the engine corrects a category tally, it leaves out results computed from the
+  stale classification, but keeps independent aggregates. Report and presentation
+  counts are checked against the corrected category cells; corrections stay partial.
 - **Customer text** (R-M4): the main part is business text in the report's
   language. The tables' origin (a method, or computed for the task; never worded
   as tested or untested, decision 2026-12-03),

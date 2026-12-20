@@ -1137,7 +1137,7 @@ class TableStore:
         if action == sqlite3.SQLITE_FUNCTION and (arg2 or "").lower() in _DENIED_FUNCTIONS:
             return sqlite3.SQLITE_DENY
         if action == sqlite3.SQLITE_READ and arg1 and self._reads is not None:
-            self._reads.add(arg1)
+            self._reads.add((arg1, arg2))
         return sqlite3.SQLITE_OK
 
     def _progress(self):
@@ -1203,7 +1203,8 @@ class TableStore:
             reads, self._reads = self._reads, None
             unread, _UNREAD.found = _UNREAD.found, None
             numbers, _UNREAD_NUMBERS.found = _UNREAD_NUMBERS.found, None
-        sources = [table for table in self._order if table in reads]
+        read_tables = {table for table, _ in reads}
+        sources = [table for table in self._order if table in read_tables]
         entry["sources"] = sources
         if not columns:
             raise TableError("the statement returned no columns")
@@ -1231,6 +1232,7 @@ class TableStore:
         rows = [row for row in rows if not _repeats_header(row, columns)]
         self._create(table, names, rows)
         self._register({"name": table, "kind": "result", "sql": sql, "sources": sources,
+                        "reads": frozenset(reads),
                         "columns": [{"name": column, "original": original,
                                      "type": _result_type([row[i] for row in rows])}
                                     for i, (column, original) in enumerate(zip(names, columns))],
@@ -1401,7 +1403,7 @@ class TableStore:
 
     @staticmethod
     def _public(entry):
-        public = dict(entry)
+        public = {key: value for key, value in entry.items() if key != "reads"}
         public["columns"] = [dict(column) for column in entry["columns"]]
         if "source" in entry:
             public["source"] = dict(entry["source"])
@@ -1416,6 +1418,11 @@ class TableStore:
         (name, original, type), rows, and the source metadata or the SQL."""
         with self._lock:
             return [self._public(self._tables[name]) for name in self._order]
+
+    def read_columns(self, name):
+        """The (table, column) pairs read directly by a result query."""
+        with self._lock:
+            return self._tables.get(name, {}).get("reads", frozenset())
 
     def origins(self, name):
         """The source tables a table was derived from, through earlier results."""
