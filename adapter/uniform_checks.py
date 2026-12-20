@@ -250,7 +250,7 @@ def _finding(value, header):
 # 54/4 (AL5): the verdict of an item the other source lacks ("nincs szerződés", "no
 # agreement"), as opposed to one compared and found to differ
 _ABSENT = re.compile(
-    r"\bnincs\b|\bhianyz|\bnem talal|\bnem szerepel|\bnelkul\b|\bmissing\b|\babsent\b|"
+    r"\bnincs\b|\bhianyz|\bhianyik\b|\bkimaradt\b|\bnem talal|\bnem szerepel|\bnelkul\b|\bmissing\b|\babsent\b|"
     r"\bnot found\b|\bno (?:signed |matching |executed |valid )?(?:agreement|contract|dpa|"
     r"record|match)|\bwithout\b|\bkein|\bfehlt|\bfehlend|\bohne\b|\bingen\b|\bmangler|"
     r"\buden\b")

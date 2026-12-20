@@ -91,6 +91,10 @@ class WrittenTest(unittest.TestCase):
                       "rows": [[REGISTER[2][1][0], verdict]]}
             self.assertEqual(field_checks.written([output], [REGISTER], TEXTS), [])
         self.assertTrue(field_checks.counterpart_absent("Nincs aláírt szerződés", "Megjegyzés"))
+        self.assertTrue(field_checks.counterpart_absent("Szerződés: hiányzik", "Description"))
+        self.assertTrue(field_checks.counterpart_absent("missing_agreement", "Discrepancy type"))
+        self.assertTrue(field_checks.counterpart_absent("Hiányik", "Talált dokumentum"))
+        self.assertTrue(field_checks.uniform_checks.absent("nyilvántartásból kimaradt", "Eltérés típusa"))
         self.assertTrue(field_checks.counterpart_absent("No agreement found", "Note"))
         self.assertTrue(field_checks.counterpart_absent("missing", "Agreement"))
         # "no special category in the agreement" is about a field of it (HU fix2)
@@ -143,6 +147,34 @@ class AgentTest(unittest.TestCase):
             key: value for key, value in control["wording"].items() if key != "key"})
         self.assertIn("Bakonyi.pdf", rule)
 
+    def test_false_missing_row_is_removed_without_making_result_partial(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        headers = ["Adatfeldolgozó", "Adószám", "Adatkezelési cél",
+                   "Érintett adatkategóriák", "Szerződés"]
+        rows = [[name, tax, "csomagok kézbesítése", "name, address", "SZ-%d" % (i + 1)]
+                for i, (name, tax) in enumerate(REGISTER[2])]
+        store.load("register", headers, rows, source={"file": "register.xlsx"})
+        query = ("SELECT adatfeldolgozo AS \"Processor\", "
+                 "CASE WHEN adatfeldolgozo LIKE 'Bakonyi%%' OR adatfeldolgozo LIKE 'Hírlevél%%' "
+                 "THEN 'No agreement found' ELSE 'Agreement exists' END AS \"Agreement status\" "
+                 "FROM register")
+        model = ScriptedModel(
+            plan(step("out", "the result", uses=["register"], output=True,
+                      title="Differences")),
+            sql(query), json.dumps({"cause": "-", "fixes": []}))
+        result = office_agent.run(
+            "Compare the processing register and agreements and list discrepancies.",
+            store, "WORK PACK", TEXTS, model=model, lang="English", methods=False,
+            rules=False)
+        self.assertEqual(result["status"], office_agent.DONE, json.dumps(result["controls"], ensure_ascii=False))
+        table = next(table for table in result["tables"] if table["name"] == "Differences")
+        self.assertFalse(any("Bakonyi" in str(row[0]) for row in table["rows"]))
+        self.assertTrue(any("Hírlevél" in str(row[0]) for row in table["rows"]))
+        controls = [control for control in result["controls"]
+                    if (control.get("wording") or {}).get("key") == "control_record_mended"]
+        self.assertEqual(len(controls), 1)
+        self.assertEqual(controls[0]["status"], office_agent.CHECK_PASSED)
 
 if __name__ == "__main__":
     unittest.main()

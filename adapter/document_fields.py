@@ -191,13 +191,15 @@ def _register_fields(tables):
                                      if _REGISTER_CATEGORIES.search(header) or
                                      _DATA_LABEL.search(header)), None),
         }
-        if not all(roles[name] is not None for name in
-                   ("party", "tax_key", "identifier", "data_categories")):
+        if roles["party"] is None or not any(roles[name] is not None for name in
+                                             ("tax_key", "identifier",
+                                              "data_categories")):
             continue
         for values in rows or ():
-            item = {name: values[index] if index < len(values) else None
+            item = {name: values[index] if index is not None and index < len(values) else None
                     for name, index in roles.items()}
             item["table"] = table
+            item["tax"] = item.get("tax_key")
             item["party_key"] = company_names.key(item["party"])
             item["tax_key"] = identifier_key(item["tax_key"])
             item["identifier_key"] = identifier_key(item["identifier"])
@@ -265,12 +267,19 @@ def record_discrepancies(tables, record_headers, record_rows):
         })
     for register, document in pairs:
         fields = []
+        register_id = register.get("identifier_key")
+        document_id = document.get("identifier_key")
+        register_tax = register.get("tax_key")
+        document_tax = document.get("tax_key")
+        register_purpose = _text_key(register.get("purpose"))
+        document_purpose = _text_key(document.get("purpose"))
         for field, same in (
-                ("identifier", register.get("identifier_key") ==
-                 document.get("identifier_key")),
-                ("tax_key", register.get("tax_key") == document.get("tax_key")),
-                ("purpose", _text_key(register.get("purpose")) ==
-                 _text_key(document.get("purpose"))),
+                ("identifier", None if not (register_id and document_id) else
+                 register_id == document_id),
+                ("tax_key", None if not (register_tax and document_tax) else
+                 register_tax == document_tax),
+                ("purpose", None if not (register_purpose and document_purpose) else
+                 register_purpose == document_purpose),
                 ("data_categories", same_list(register.get("data_categories"),
                                               document.get("data_categories")))):
             if same == 0:
@@ -291,17 +300,294 @@ def _compact(value):
     return "".join(ch for ch in _fold(value) if ch.isalnum())
 
 
-def _issue_matches_row(issue, row):
-    text = " | ".join(str(value) for value in row if value not in (None, ""))
-    compact, folded = _compact(text), _fold(text)
+def _counterpart_absent(value, header=""):
+    import field_checks  # noqa: PLC0415 -- field_checks imports this module's readers
+    return field_checks.counterpart_absent(value, header)
+
+
+def _row_entities_match(issue, row):
+    compact = _compact(" | ".join(str(value) for value in row if value not in (None, "")))
     entities = []
     for side in (issue.get("register"), issue.get("document")):
         if side:
             entities.extend((side.get("identifier_key") or side.get("identifier"),
                              side.get("tax_key"), side.get("party_key")))
     keys = {_compact(value) for value in entities if value}
-    return any(key and key in compact for key in keys) and bool(
-        _ISSUE.search(folded) and not _NO_ISSUE.search(folded))
+    return any(key and key in compact for key in keys)
+
+
+def _field_mismatch_words(issue):
+    fields = set(issue.get("fields") or ())
+    if "data_categories" in fields:
+        return re.compile(r"adat.*kategor|adatkategor|personal data|data categor|"
+                          r"egeszsegugyi|health data|personenbezogene daten|"
+                          r"kategor.*personoplys|helbredsoplys|"
+                          r"\bhit data\b")
+    if "purpose" in fields:
+        return re.compile(r"cel|purpose|zweck|formal|formaal")
+    if "identifier" in fields:
+        return re.compile(r"azonosit|szerzod|agreement|contract|reference|referenz")
+    if "tax_key" in fields:
+        return re.compile(r"adoszam|tax (?:number|id|no)|vat|steuernummer|cvr")
+    return _ISSUE
+
+
+_MISSING_REGISTER = re.compile(
+    r"missing (?:from|in) (?:the )?register|no register|register (?:entry )?missing|"
+    r"agreement only|document only|not in (?:the )?register|unregistered|not registered|"
+    r"hianyzo.*nyilvantartas|hianyzik.*nyilvantartas|nincs.*nyilvantartas|"
+    r"nyilvantartasban nem szerepel|nyilvantartasbol kimaradt|kimaradt.*nyilvantartas|fehlt.*verzeichnis|mangler.*register|ikke.*register")
+
+
+def _missing_register(value):
+    return bool(_MISSING_REGISTER.search(re.sub(r"[_/]+", " ", _fold(value))))
+
+
+def _issue_matches_row(issue, row, headers=None):
+    """A row states this proved issue, with the expected kind rather than any complaint."""
+    if not _row_entities_match(issue, row):
+        return False
+    headers = list(headers or [""] * len(row))
+    absent = [(value, headers[index] if index < len(headers) else "")
+              for index, value in enumerate(row)
+              if _counterpart_absent(value, headers[index] if index < len(headers) else "")]
+    if issue["kind"] == "missing_document":
+        return bool(absent)
+    if issue["kind"] == "missing_register":
+        folded = _fold(" | ".join(str(value) for value in row if value not in (None, "")))
+        return bool(absent or _missing_register(folded))
+    if absent:
+        return False
+    text = " | ".join(str(value) for value in row if value not in (None, ""))
+    folded = _fold(text)
+    return bool(_ISSUE.search(folded) and not _NO_ISSUE.search(folded) and
+                _field_mismatch_words(issue).search(folded))
+
+
+def _language_is(lang, aliases):
+    return str(lang or "").lower().startswith(aliases)
+
+
+def _data_category_wording(issue, lang):
+    register = issue.get("register") or {}
+    document = issue.get("document") or {}
+    values = (register.get("data_categories"), document.get("data_categories"))
+    if _language_is(lang, ("hungarian", "hu")):
+        return "Adatkategória-eltérés: nyilvántartás: %s; szerződés: %s" % values
+    if _language_is(lang, ("danish", "da")):
+        return "Datakategorier afviger: register: %s; aftale: %s" % values
+    if _language_is(lang, ("german", "de")):
+        return "Datenkategorien weichen ab: Verzeichnis: %s; Vertrag: %s" % values
+    return "Data categories differ: register: %s; agreement: %s" % values
+
+
+def _data_category_short(lang):
+    if _language_is(lang, ("hungarian", "hu")):
+        return "Adatkategória-eltérés"
+    if _language_is(lang, ("danish", "da")):
+        return "Datakategori-afvigelse"
+    if _language_is(lang, ("german", "de")):
+        return "Datenkategorie-Abweichung"
+    return "Data category mismatch"
+
+
+def _data_category_action(lang):
+    if _language_is(lang, ("hungarian", "hu")):
+        return "Frissítse a nyilvántartás adatkategóriáit a szerződés szerint"
+    if _language_is(lang, ("danish", "da")):
+        return "Opdater registerets datakategorier, så de svarer til aftalen"
+    if _language_is(lang, ("german", "de")):
+        return "Datenkategorien im Verzeichnis an den Vertrag angleichen"
+    return "Update the register's data categories to match the agreement"
+
+
+_FIELD_DETAIL = re.compile(
+    r"leiras|reszlet|megjegyz|indok|description|detail|note|reason|finding|"
+    r"bem[aæ]rk|beskrivelse|beschreibung|begrund")
+_FIELD_ACTION = re.compile(
+    r"javasolt|intezkedes|action|recommend|suggest|anbefal|vorschlag|massnahme")
+
+
+
+def _missing_wording(issue, lang, action=False):
+    if issue["kind"] == "field_mismatch":
+        return _data_category_action(lang) if action else _data_category_short(lang)
+    missing_document = issue["kind"] == "missing_document"
+    if _language_is(lang, ("hungarian", "hu")):
+        if action:
+            return "Pótolja a szerződést vagy törölje a nyilvántartási bejegyzést" if \
+                missing_document else "Vegye fel a feldolgozót az adatkezelési nyilvántartásba"
+        return "Hiányzó szerződés" if missing_document else "Hiányzó nyilvántartás"
+    if _language_is(lang, ("danish", "da")):
+        if action:
+            return "Indgå en aftale eller fjern registerposten" if missing_document else \
+                "Tilføj behandlingen til registret"
+        return "Manglende aftale" if missing_document else "Manglende registerpost"
+    if _language_is(lang, ("german", "de")):
+        if action:
+            return "Vereinbarung nachholen oder Registereintrag entfernen" if \
+                missing_document else "Auftragnehmer im Verzeichnis erfassen"
+        return "Fehlende Vereinbarung" if missing_document else "Fehlender Verzeichniseintrag"
+    if action:
+        return "Execute a data-processing agreement or remove the register entry" if \
+            missing_document else "Add the processor to the processing register"
+    return "Missing agreement" if missing_document else "Missing register entry"
+
+
+def _issue_row(issue, headers, lang):
+    side = issue.get("register") or issue.get("document") or {}
+    if len(headers) == 1:
+        values = [side.get("party"), side.get("identifier"),
+                  side.get("tax") or side.get("tax_key"), _missing_wording(issue, lang)]
+        if issue["kind"] == "field_mismatch":
+            values.append(_data_category_wording(issue, lang))
+        else:
+            values.append(_missing_wording(issue, lang, action=True))
+        return [" | ".join(str(value) for value in values if value)]
+    row = [None] * len(headers)
+    for index, header in enumerate(headers):
+        folded = _fold(header)
+        if re.search(r"adatfeldolgozo|processor|supplier|company|firm|name", folded):
+            row[index] = side.get("party")
+        elif re.search(r"adoszam|tax (?:number|id|no)|vat|cvr", folded):
+            row[index] = side.get("tax_key")
+        elif re.search(r"szerzod.*(?:szam|number|no|ref)|agreement.*(?:number|no|ref)|"
+                       r"contract.*(?:number|no|ref)|reference|azonosito|identifier", folded):
+            row[index] = side.get("identifier")
+        elif _FIELD_ACTION.search(folded):
+            row[index] = _missing_wording(issue, lang, action=True)
+        elif re.search(r"tipus|kind|type|status|elt[eé]res|discrep", folded):
+            row[index] = _missing_wording(issue, lang)
+        elif _FIELD_DETAIL.search(folded):
+            row[index] = (_data_category_wording(issue, lang) if issue["kind"] ==
+                          "field_mismatch" else _missing_wording(issue, lang))
+    missing = [index for index, value in enumerate(row) if value is None]
+    if missing:
+        detail = _data_category_wording(issue, lang) if issue["kind"] == "field_mismatch" \
+            else _missing_wording(issue, lang)
+        row[missing[-1]] = detail
+    text = [str(value) for value in row if value not in (None, "")]
+    if side.get("party") and not any(side.get("party") in value for value in text):
+        summary = [side.get("party"), side.get("identifier"),
+                   side.get("tax") or side.get("tax_key"),
+                   _missing_wording(issue, lang)]
+        if issue["kind"] == "field_mismatch":
+            summary.append(_data_category_wording(issue, lang))
+        row[0] = " | ".join(str(value) for value in summary if value)
+    return row
+
+def record_repairs(tables, record_headers, record_rows, outputs, lang="English"):
+    """Rows to delete or replace where a paired item is falsely called a missing
+    counterpart. A paired data-category mismatch is repaired to that actual kind."""
+    expected, pairs = record_discrepancies(tables, record_headers, record_rows)
+    by_pair = {(id(register), id(document)): issue for issue in expected
+               if issue.get("register") is not None and issue.get("document") is not None
+               for register, document in [(issue["register"], issue["document"])]}
+    repairs = []
+    for output in outputs or ():
+        headers = list(output.get("columns") or output.get("keys") or ())
+        deleted, replaced, items = [], [], []
+        rows = output.get("rows") or ()
+        canonical = bool(output.get("canonical") and headers and expected)
+        if canonical:
+            repairs.append({"name": output["name"],
+                            "deleted": list(range(len(rows))),
+                            "replaced": [],
+                            "added": [_issue_row(issue, headers, lang) for issue in expected],
+                            "items": [issue.get("party") or issue.get("identifier") or "-"
+                                      for issue in expected]})
+            continue
+        valid_pairs = set()
+        for issue in expected:
+            if any(_issue_matches_row(issue, row, headers) for row in rows):
+                register, document = issue.get("register"), issue.get("document")
+                if register is not None and document is not None:
+                    valid_pairs.add((id(register), id(document)))
+        reconciled = set()
+        for row_index, row in enumerate(rows):
+            matched = [(register, document) for register, document in pairs
+                       if _row_names_pair(row, register, document)]
+            if len(matched) != 1:
+                if not any(_issue_matches_row(issue, row, headers) for issue in expected):
+                    text = _fold(" | ".join(str(value) for value in row
+                                            if value not in (None, "")))
+                    if _ISSUE.search(text) and not _NO_ISSUE.search(text):
+                        deleted.append(row_index)
+                        items.append("unidentified result row")
+                continue
+            register, document = matched[0]
+            absent_cells = [index for index, value in enumerate(row)
+                            if _counterpart_absent(
+                                value, headers[index] if index < len(headers) else "")]
+            missing_register = [index for index, value in enumerate(row)
+                                if _missing_register(value)]
+            if missing_register and not absent_cells:
+                absent_cells = missing_register
+            issue = by_pair.get((id(register), id(document)))
+            if not absent_cells:
+                if not any(_issue_matches_row(issue, row, headers) for issue in expected
+                           if issue["kind"] in ("field_mismatch",)):
+                    text = _fold(" | ".join(str(value) for value in row
+                                            if value not in (None, "")))
+                    if _ISSUE.search(text) and not _NO_ISSUE.search(text):
+                        deleted.append(row_index)
+                        items.append(register.get("party") or
+                                     register.get("identifier") or "-")
+                continue
+            item = register.get("party") or register.get("identifier") or "-"
+            pair_key = (id(register), id(document))
+            if issue and issue["kind"] == "field_mismatch" and \
+                    issue.get("fields") == ["data_categories"] and \
+                    pair_key not in valid_pairs and pair_key not in reconciled:
+                wording = _data_category_wording(issue, lang)
+                columns = set(absent_cells)
+                columns.update(index for index, header in enumerate(headers)
+                               if _FIELD_ACTION.search(_fold(header)))
+                for index, header in enumerate(headers):
+                    if re.search(r"adatfeldolgozo|processor|supplier|company|firm|name",
+                                 _fold(header)) or \
+                            re.search(r"adoszam|tax (?:number|id|no)|vat|cvr", _fold(header)) or \
+                            re.search(r"szerzod|agreement|contract|reference|azonosito|identifier",
+                                      _fold(header)):
+                        columns.add(index)
+                for column in columns:
+                    header = _fold(headers[column]) if column < len(headers) else ""
+                    side = register if register else document
+                    if re.search(r"adatfeldolgozo|processor|supplier|company|firm|name", header):
+                        value = side.get("party")
+                    elif re.search(r"adoszam|tax (?:number|id|no)|vat|cvr", header):
+                        value = side.get("tax_key")
+                    elif re.search(r"szerzod|agreement|contract|reference|azonosito|identifier",
+                                   header):
+                        value = side.get("identifier")
+                    elif _FIELD_ACTION.search(header):
+                        value = _data_category_action(lang)
+                    else:
+                        value = _data_category_wording(issue, lang) if \
+                            (len(headers) == 1 or _FIELD_DETAIL.search(header)) else \
+                            _data_category_short(lang)
+                    replaced.append((row_index, column, value))
+                reconciled.add(pair_key)
+                items.append(item)
+            else:
+                deleted.append(row_index)
+                items.append(item)
+        complaint = bool(deleted or replaced or any(
+            _issue_matches_row(issue, row, headers) for issue in expected for row in rows))
+        added = []
+        if complaint and headers:
+            missing = [issue for issue in expected
+                       if not any(_issue_matches_row(issue, row, headers) for row in rows)
+                       and not any(item == (issue.get("party") or
+                                            issue.get("identifier")) for item in items)]
+            for issue in missing:
+                added.append(_issue_row(issue, headers, lang))
+                items.append(issue.get("party") or issue.get("identifier") or "-")
+        if deleted or replaced or added:
+            repairs.append({"name": output["name"], "deleted": deleted,
+                            "replaced": replaced, "added": added,
+                            "items": list(dict.fromkeys(items))})
+    return repairs
 
 
 def _row_names_pair(row, register, document):
@@ -314,17 +600,23 @@ def _row_names_pair(row, register, document):
     return False
 
 
+def compares_records(request):
+    """Whether a request asks to reconcile a processing register with documents."""
+    return bool(_RECORD_COMPARISON.search(_fold(request)))
+
+
 def result_findings(request, tables, record_headers, record_rows, outputs):
     """Missing or false discrepancies in a model result, if it compares the register."""
     if not _RECORD_COMPARISON.search(_fold(request)):
         return []
     expected, pairs = record_discrepancies(tables, record_headers, record_rows)
-    rows = [(output.get("name") or "Result", row)
+    rows = [(output.get("name") or "Result",
+             list(output.get("columns") or output.get("keys") or ()), row)
             for output in outputs or ()
             for row in output.get("rows") or ()]
     findings = []
     for issue in expected:
-        if any(_issue_matches_row(issue, row) for _, row in rows):
+        if any(_issue_matches_row(issue, row, headers) for _, headers, row in rows):
             continue
         findings.append({
             "kind": "missing_discrepancy",
@@ -334,26 +626,30 @@ def result_findings(request, tables, record_headers, record_rows, outputs):
             "detail": issue["kind"] + (
                 ": %s" % ", ".join(issue["fields"]) if issue["fields"] else ""),
         })
-    equal_pairs = [
-        (register, document) for register, document in pairs
-        if not any(issue.get("register") is register and issue.get("document") is document
-                   for issue in expected)
-    ]
-    for _, row in rows:
-        text = _fold(" | ".join(str(value) for value in row if value not in (None, "")))
-        if not _ISSUE.search(text) or _NO_ISSUE.search(text):
+    for _, headers, row in rows:
+        absent = any(_counterpart_absent(
+            value, headers[index] if index < len(headers) else "")
+                     for index, value in enumerate(row)) or _missing_register(
+                         " | ".join(str(value) for value in row if value not in (None, "")))
+        if not absent:
             continue
-        names = [(register, document) for register, document in equal_pairs
+        names = [(register, document) for register, document in pairs
                  if _row_names_pair(row, register, document)]
         if len(names) != 1:
             continue
-        register, _ = names[0]
+        register, document = names[0]
+        mismatch = next((issue for issue in expected
+                         if issue.get("register") is register and
+                         issue.get("document") is document), None)
         findings.append({
             "kind": "false_discrepancy",
             "name": "item_record_false_%s" % identifier_key(
                 register.get("identifier") or register.get("party")),
             "item": register.get("party") or register.get("identifier") or "-",
-            "detail": "paired by identifier, tax or party and fields agree",
+            "detail": ("paired by identifier, tax or party, but called missing; actual "
+                       "difference: %s" % ", ".join(mismatch.get("fields") or ()))
+                      if mismatch else
+                      ("paired by identifier, tax or party and fields agree"),
         })
     return findings
 

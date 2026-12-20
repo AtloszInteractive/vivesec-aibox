@@ -4381,6 +4381,11 @@ class Task:
         findings = self._item_findings(steps)
         if findings and not self.stop:
             findings = self._item_fix(steps, findings)
+        record_mended = False
+        if self.records_table and document_fields.compares_records(self.request):
+            record_mended = self._mend_record_discrepancies(steps)
+            if record_mended:
+                findings = self._item_findings(steps)
         repaired_due = []
         if any(finding["name"].startswith("item_due_") for finding in findings):
             repaired_due = self._mend_due(steps)
@@ -4502,6 +4507,9 @@ class Task:
                 "wording": {"key": "control_window_sorted", "table": title, "column": column},
                 "sql": None, "table": None, "rows": None, "sample": None,
                 "status": CHECK_PASSED, "error": None, "unchecked": None})
+        if record_mended and not findings and self.stop and \
+                self.stop.get("code") in ("check_failed", "incomplete"):
+            self.stop = None
         if findings and not self.stop:
             self.stop = {"code": "incomplete", "message": "the result does not hold what the "
                          "request asks for: %s" % "; ".join(finding["rule"]
@@ -4544,6 +4552,70 @@ class Task:
             if group_checks.mend(self.store, found, lang):
                 found = group_checks.groups(self.store, self._grouped_outputs(steps))
         self._groups = found
+
+    def _mend_record_discrepancies(self, steps):
+        """Remove output rows that falsely call a paired processor-document unpaired,
+        and turn a paired category difference into its proved data-category finding."""
+        if not self.records_table or self._waiting():
+            return False
+        outputs, stored = [], {}
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step.get("table"):
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            title = step["title"] or step["name"]
+            stored[title] = step
+            outputs.append({"name": title, "keys": table["columns"],
+                            "columns": labels if len(labels) == len(table["columns"])
+                            else table["columns"], "rows": table["rows"]})
+        if outputs:
+            outputs[-1]["canonical"] = True
+        records = self.store.table(self.records_table)
+        repairs = document_fields.record_repairs(
+            item_checks._source_tables(self.store, self._own_tables()), records["columns"],
+            records["rows"], outputs, self.lang)
+        changed = False
+        for repair in repairs:
+            step = stored.get(repair["name"])
+            if not step:
+                continue
+            deleted, replacements, additions = (repair["deleted"], repair["replaced"],
+                                                  repair.get("added") or [])
+            for row_index, column, value in replacements:
+                if column >= len(self.store.table(step["table"])["columns"]):
+                    continue
+                try:
+                    key = self.store.table(step["table"])["columns"][column]
+                    self.store.set_cells(step["table"], key, {row_index: value})
+                    changed = True
+                except TableError:
+                    continue
+            try:
+                if deleted:
+                    self.store.delete_rows(step["table"], deleted)
+                    changed = True
+                if additions:
+                    self.store.append_rows(step["table"], additions)
+                    changed = True
+            except TableError:
+                continue
+            step["rows"] = len(self.store.table(step["table"])["rows"])
+            items = ", ".join(repair["items"])
+            self.controls.append({
+                "name": clean_name("item_record_mended_" + repair["name"]),
+                "rule": "%s: false counterpart findings removed or replaced from the "
+                        "paired register/document records: %s" % (repair["name"], items),
+                "uses": [], "engine": True,
+                "wording": {"key": "control_record_mended", "table": repair["name"],
+                            "items": items, "removed": len(deleted),
+                            "changed": len({row for row, _, _ in replacements}),
+                            "added": len(additions)},
+                "sql": None, "table": None,
+                "rows": len(set(deleted) | {row for row, _, _ in replacements}) + len(additions),
+                "sample": None, "status": CHECK_PASSED, "error": None,
+                "unchecked": None})
+        return changed
 
     def _mend_fields(self, steps, findings):
         """54/4 (AL5): a field the reviewer left filled with a sentence of the documents is
