@@ -56,15 +56,17 @@ class UsbKitTest(unittest.TestCase):
         with mock.patch("builtins.print"):
             return pu.main(["--kit", str(self.kit), "--conf", str(self.conf)] + list(extra))
 
-    def test_a_zip_without_models_downloads_them_on_the_box(self):
+    def test_a_zip_without_models_has_them_downloaded_onto_the_stick(self):
         self.pack("--out", str(self.tmp / "usb.zip"))
         with zipfile.ZipFile(self.tmp / "usb.zip") as archive:
             names = set(archive.namelist())
             readme = archive.read("matrix-usb-26.12.1.1/README.txt").decode()
-        self.assertEqual(names, {"matrix-usb-26.12.1.1/" + name for name in (
-            "matrix-usb.sh", "usb_report.py", "autorun.sh", "matrix.conf", "README.txt", "matrix-kit-26.12.1.1.tgz")})
+            scripts = {name: archive.read("matrix-usb-26.12.1.1/" + name) for name in pu.STICK_SCRIPTS}
+        self.assertEqual([name for name, data in scripts.items() if not name.endswith(".docx") and b"\r" in data], [])
+        self.assertEqual(names, {"matrix-usb-26.12.1.1/" + name for name in pu.STICK_SCRIPTS + (
+            "matrix.conf", "README.txt", "matrix-kit-26.12.1.1.tgz")})
         self.assertIn("bge-m3", readme)
-        self.assertIn("downloaded", readme)
+        self.assertIn("python usb_models.py", readme)
         self.assertIn("online", readme)
 
     def test_models_go_on_the_stick_checked(self):

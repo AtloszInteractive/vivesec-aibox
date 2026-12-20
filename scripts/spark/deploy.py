@@ -72,6 +72,16 @@ class DeployError(Exception):
     pass
 
 
+# What an installation leaves on a used stick: never sent to another box (it holds passwords).
+STICK_OUTPUT_DIR = re.compile(r"^(logs|[0-9A-F]{4}|nomac-.+)$")
+STICK_OUTPUT_FILES = {"passwords.txt", "ai_passwords.txt"}
+
+
+def stick_output(relative):
+    parts = relative.parts
+    return parts[0] in STICK_OUTPUT_FILES if len(parts) == 1 else bool(STICK_OUTPUT_DIR.match(parts[0]))
+
+
 # ---------------------------------------------------------------- the kit
 
 class Kit:
@@ -99,8 +109,8 @@ class Kit:
         if len(kits) != 1:
             raise DeployError("%s must hold exactly one matrix-kit-<version>.tgz" % self.folder)
         self.label = kits[0].name[len("matrix-kit-"):-len(".tgz")]
-        self.files = sorted(p for p in self.folder.rglob("*") if p.is_file() and "logs" not in p.relative_to(
-            self.folder).parts[:1] and p.name != ".complete")
+        self.files = sorted(p for p in self.folder.rglob("*") if p.is_file() and not stick_output(
+            p.relative_to(self.folder)) and p.name != ".complete")
         self.offline = (self.folder / "matrix-offline" / "release.json").is_file()
 
     def size(self):

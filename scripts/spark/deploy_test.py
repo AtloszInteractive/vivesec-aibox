@@ -100,6 +100,11 @@ class DeployTest(unittest.TestCase):
         (folder / "matrix-kit-26.12.1.1.tgz").write_bytes(b"kit" * 100)
         (folder / "logs").mkdir()
         (folder / "logs" / "old.log").write_text("not sent")
+        # A stick that installed boxes already: its passwords and box folders stay off other boxes.
+        (folder / "5BD3").mkdir()
+        (folder / "5BD3" / "RESULT.txt").write_text("not sent")
+        for name in ("passwords.txt", "ai_passwords.txt"):
+            (folder / name).write_text("not sent")
         self.folder = folder
         self.kit = deploy.Kit(folder, base / ".kits")
         self.sleep = mock.patch.object(deploy.time, "sleep")

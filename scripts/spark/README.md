@@ -828,7 +828,8 @@ Either kit is installed three ways, all ending with the same log and report:
 
 ### Making the kit (`pack_usb.py`)
 
-The stick is exFAT or ext4 (FAT32 holds no 22 GB file; 64 GB or more with the models).
+The stick is exFAT or ext4 (FAT32 holds no file over 4 GB, and the generation model is one
+file of over 30 GB): 64 GB or more, as the models end up on it (below).
 `pack_usb.py` checks what goes on it: a release kit, a `matrix.conf` that passes the
 installer's checks (from `usb/matrix.conf.bv-pilot` or `matrix.conf.example`; online:
 `MATRIX_UPDATE=on` and the channel URL), every model file against the kit's pins.
@@ -899,7 +900,8 @@ lists every box. **The `deployments` folder holds passwords: keep it safe.**
 ### From the stick
 
 ```bash
-sudo bash /media/<user>/<stick>/matrix-usb.sh install   # tools, settings, models, installation, admin, report
+sudo bash /media/<user>/<stick>/matrix-usb.sh install   # tools, settings, models, installation, admin,
+                                                        # hardening, OS password, data sheet, power-off
 sudo bash /media/<user>/<stick>/matrix-usb.sh admin     # first administrator, if install did not make it
 sudo bash /media/<user>/<stick>/matrix-usb.sh ids       # ViVeSecBox users the tunnel refused
 sudo bash /media/<user>/<stick>/matrix-usb.sh map <VVS-User> <user>
@@ -907,6 +909,30 @@ sudo bash /media/<user>/<stick>/matrix-usb.sh map <VVS-User> <user>
 
 `autorun.sh` runs the first line in a terminal when GNOME offers it (the desktop's
 "run software on media" setting decides whether it does).
+
+What the stick holds after it installed boxes, so the sticks of several installers can be
+merged into one folder:
+
+```text
+<MAC4>/             the last 4 hex digits of the box's MAC address (5BD3; no MAC: nomac-<host>):
+                    RESULT.txt, result.json, install.log, installer.log, hardening.log,
+                    hardening-state.diff, hardening-verify.txt, hardening-STATE.txt,
+                    Installation_data_sheet_<host>_<date>.docx; a rerun on the box overwrites them
+passwords.txt       one tab-separated line per box (CRLF): MAC, host, serial, user, new OS password, time
+ai_passwords.txt    MAC, host, serial, admin, its temporary password, "Office AI + Matrix AI", temporary, time
+matrix-models/      the kit's models (usb_models.py)
+```
+
+The MAC is the box's physical, wired interface (the default route's first, then not the
+ConnectX-7, `usb_report.py mac`). Lines of a rerun that are already there are not written again.
+
+The models come from the stick: with `MATRIX_OLLAMA=own`, `install` first downloads what
+`matrix-models/` lacks onto the stick (`usb_models.py`: from `MATRIX_MODEL_SOURCE`, each blob
+checked by its sha256, the manifest last, an interrupted download continues), then copies them
+to the box; the next box with that stick copies only. A stick that cannot take them
+(read-only, full, FAT32) leaves the box downloading the rest itself. The folder can be filled
+beforehand on any PC with Python 3 and internet, at the root of the stick:
+`python usb_models.py` (`--check` only tells whether it is complete).
 
 ### What `install` does
 
@@ -923,9 +949,10 @@ Each step is logged with its time (`== [10:00:05] models`):
    new `matrix.conf` without `MATRIX_TIMEZONE` makes `install` ask for the box's time zone on
    a terminal (Enter keeps the host's); `install --timezone Europe/Berlin` names it without
    asking (`deploy.py` runs without a terminal: name it there or in the conf).
-4. **models**: `matrix-models/` to `/var/lib/vivesec-matrix-ollama.incoming` (blobs the
-   box holds are skipped), or, without it, the kit's pinned models downloaded there
-   (`spark_install.py models`, `MATRIX_MODEL_SOURCE`), before anything on the box
+4. **models**: own Ollama: what the stick's `matrix-models/` lacks downloaded onto the stick
+   (above), then copied to `/var/lib/vivesec-matrix-ollama.incoming` (blobs the box holds are
+   skipped); what still lacks (the stick took nothing) downloaded there (`spark_install.py
+   models`, `MATRIX_MODEL_SOURCE`), before anything on the box
    changes: a broken download stops here, and the next `install` continues it.
 5. **installation**: `updater.py bootstrap` from a scratch copy of the kit trusts the
    root in the kit and checks that the stick's kit is byte for byte the signed release
@@ -939,20 +966,36 @@ Each step is logged with its time (`== [10:00:05] models`):
    kit unpacked and every installer phase run; the `ollama` phase moves the models into
    place after checking each file against the kit's pins (neither the stick nor a
    download is trusted). The installer's output is in `installer.log` and in `install.log`.
-6. **administrator**: the local `admin` with a temporary password, unless one exists.
-7. **report**: `RESULT.txt` (Hungarian: success or the failed step with the log's last
-   lines, box, version and the one before, online/offline, where the models came from,
-   duration, web addresses, the admin's temporary password, the user's new password)
-   and `result.json`, both 0600, in `/var/log/vivesec-matrix-usb/install-<time>/` (or
-   `--report-dir`) with `install.log` and `installer.log`, copied to
-   `logs/<host>-<time>/` on the stick. The screen and the log show it without passwords.
-8. **new OS password** (from the stick, after success only): the user who ran `sudo`
-   gets a new random password, set only once the report holding it is on the stick
+6. **administrator**: the local `admin` with a temporary password, unless one exists; it
+   joins every further instance of `MATRIX_INSTANCES` as an administrator too (`manage.py
+   grant admin --app office --role admin`: the Office AI; the password is the account's).
+7. **hardening** (after a successful installation; `--no-hardening` skips it):
+   `vivesec-hardening.sh --yes --apply` (the partner's OS hardening; it leaves the product's
+   firewall alone and only checks it; its backup in `/var/backups/vivesec-hardening/<time>/`),
+   then `--verify`. Exit 1 (warnings) still counts as OK; a stop or a missing script does not.
+8. **new OS password** (only when the installation and the hardening went well): the user
+   who ran `sudo` gets a new random password that passes the hardened box's rule
+   (pam_pwquality), set only once the report holding it is on the stick
    (copied without owner and mode, which FAT/exFAT does not keep, and compared); a
    read-only stick leaves the password as it was (`--keep-os-password` too). Later, from
    a writable stick: `sudo bash matrix-usb.sh os-password` (the same rule; its
-   `RESULT.txt` goes to `logs/<host>-<time>/`). Kits up to 26.10.1.23 copied with
+   `RESULT.txt` goes to `<MAC4>/`, the line to `passwords.txt`). Kits up to 26.10.1.23 copied with
    `cp -p`, which fails on exFAT, so they always kept the password.
+9. **report**: `RESULT.txt` (Hungarian: success or the failed step with the log's last
+   lines, box and MAC, version and the one before, online/offline, where the models came from,
+   hardening, duration, the Office AI and Matrix AI addresses, the admin's temporary password,
+   the user's new password) and `result.json`, both 0600, in `/var/log/vivesec-matrix-usb/install-<time>/`
+   (or `--report-dir`) with `install.log` and `installer.log`; after a success also the English
+   installation data sheet (`vivesec-adatlap.py` fills `adatlap-sablon.docx`, fixed texts in
+   `adatlap.conf`; what it cannot read is listed to fill in by hand). All of it goes flat to
+   `<MAC4>/` on the stick, the passwords to `passwords.txt` / `ai_passwords.txt`. The screen
+   and the log show it without passwords.
+10. **power-off**: when everything went well (installation, hardening, OS password) and all of
+   it is on the stick, a box run from a USB stick powers off after 30 s (Ctrl+C keeps it on;
+   `--no-poweroff`); the installer only collects the stick. The audit and module settings of the
+   hardening take effect at the next power-on, at the customer's. Otherwise it stays on with the
+   result on the screen: `MATRIX_INSTALLED`, `MATRIX_INSTALLED, NOT EVERYTHING OK: ...` or
+   `MATRIX_INSTALL_FAILED at: <step>`. `deploy.py` (a copy in `/var/tmp`) never powers off.
 
 Run again after a failure: what is done is not done again. Later versions come
 through the Updates tab: the box downloads a release's models with its images, before
