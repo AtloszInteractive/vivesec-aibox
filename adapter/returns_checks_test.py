@@ -136,6 +136,13 @@ class ReturnCategoriesTest(unittest.TestCase):
         self.assertNotIn("TOTAL", [row[0] for row in rows])
         self.assertEqual(sum(row[1] for row in rows), 7)
 
+    def test_missing_model_label_can_be_replaced_with_a_verified_supplement(self):
+        self.store.append_rows("reason_summary", [[None, 1, 100]])
+        [finding] = returns_checks.summaries(self.store, [{"table": "reason_summary"}])
+        self.assertFalse(finding["repairable"])
+        added = returns_checks.supplemental(self.store, finding, "verified")
+        self.assertEqual(sum(row[1] for row in added["rows"]), 7)
+
     def test_custom_model_categories_are_flagged_but_not_overwritten(self):
         self.store.query(
             "SELECT CASE WHEN termek IN ('A', 'G') THEN 'Fulfilment policy' "

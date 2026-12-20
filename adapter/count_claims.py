@@ -128,6 +128,8 @@ def _number(token, lang=None):
         return None
     if isinstance(token, (int, float)):
         return int(token) if float(token).is_integer() else None
+    if not isinstance(token, str):
+        return None
     if token.isdigit():
         return int(token)
     return WORD_NUMBERS_BY_LANGUAGE.get(lang, WORD_NUMBERS).get(fold(token))

@@ -125,7 +125,7 @@ _LABEL_RULES = {
 
 def existing_category(value):
     """The semantic category of a model label, allowing common label stems and compounds."""
-    text = re.sub(r"[^a-z0-9]+", " ", fold(value)).strip()
+    text = re.sub(r"[^a-z0-9]+", " ", fold(value) or "").strip()
     matches = [key for key in ("defect", "colour", "changed_mind", "late", "size_large",
                                "size_small", "other") if _LABEL_RULES[key].search(text)]
     # A combined label is still usable only when it names one dominant category.
@@ -134,7 +134,7 @@ def existing_category(value):
 
 def category(reason):
     """A stable return-reason category, or None when the vocabulary is not decisive."""
-    text = fold(reason)
+    text = fold(reason) or ""
     # A decisive fit/defect/colour statement wins over incidental context such as a gift.
     for key in ("defect", "colour", "size_small", "changed_mind", "late", "size_large"):
         if _RULES[key].search(text):
@@ -232,7 +232,7 @@ def summaries(store, outputs, lang="English"):
                         amounts[key] += value
         existing, unmapped = {}, []
         for row in rows:
-            if _TOTAL_LABEL.fullmatch(fold(row[category_at])):
+            if _TOTAL_LABEL.fullmatch(fold(row[category_at]) or ""):
                 continue
             key = existing_category(row[category_at])
             if key is None:
