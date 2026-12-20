@@ -177,6 +177,7 @@ import point_matrix
 import reasoning_regen
 import repeated_rows
 import renewed_items
+import returns_checks
 import requirement_register
 import source_instruction
 import secondary_source
@@ -4083,6 +4084,7 @@ class Task:
             findings = self._item_findings(steps)
         self._mend_groups(steps, findings)
         self._mend_fields(steps, findings)
+        repaired_returns = self._mend_return_categories(steps)
         # what remains of the content checks the reviewer got, _content_checks reports
         findings = [finding for finding in findings
                     if not finding["name"].startswith("content_")]
@@ -4092,6 +4094,18 @@ class Task:
                 "wording": finding["wording"], "sql": None, "table": None,
                 "rows": finding["rows"], "sample": None, "status": CHECK_FAILED, "error": None,
                 "unchecked": None})
+        if repaired_returns:
+            titles = ", ".join(item["title"] for item in repaired_returns)
+            self.controls.append({
+                "name": "return_categories_mended", "rule":
+                "return-reason category counts were replaced from the source rows: %s" % titles,
+                "uses": [], "engine": True,
+                "wording": {"key": "control_return_categories_mended", "table": titles},
+                "sql": None, "table": None, "rows": len(repaired_returns),
+                "sample": None, "status": CHECK_FAILED, "error": None, "unchecked": None})
+            if not self.stop:
+                self.stop = {"code": "incomplete",
+                             "message": "return-reason categories were corrected: %s" % titles}
         if repaired_due:
             items = ", ".join("%s: %s" % (item, day.isoformat())
                               for item, day in repaired_due)
@@ -4146,6 +4160,11 @@ class Task:
         return [{"title": step["title"] or step["name"], "table": step["table"]}
                 for step in steps
                 if step["output"] and step["status"] == STEP_DONE and step["table"]]
+
+    def _mend_return_categories(self, steps):
+        """Recompute semantic return-reason summaries from their deterministic source rules."""
+        found = returns_checks.summaries(self.store, self._grouped_outputs(steps), self.lang)
+        return returns_checks.mend(self.store, found)
 
     def _mend_groups(self, steps, findings):
         """52/3 (AJ3): a group of the rows with no key that the reviewer left is set right
