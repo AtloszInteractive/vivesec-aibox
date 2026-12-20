@@ -1109,6 +1109,58 @@ _OFFICE_SEARCH_HELP = (
     "file contains.\n"
 )
 _OFFICE_NO_EVIDENCE = "[NO_RELEVANT_EVIDENCE]"
+_OFFICE_SIGNAL_WORD = re.escape(_OFFICE_NO_EVIDENCE[1:-1])
+_OFFICE_SIGNAL_PATTERN = (r"\[[ \t]*" + _OFFICE_SIGNAL_WORD + r"[ \t]*\]|"
+                          r"(?<![^\W_])" + _OFFICE_SIGNAL_WORD + r"(?![^\W_])")
+_OFFICE_SIGNAL = re.compile(_OFFICE_SIGNAL_PATTERN, re.I)
+_OFFICE_SIGNAL_INLINE = re.compile(
+    r"(?P<left>[`*_~'\"\u2018\u201c\u201e\u00ab(]*)"
+    r"(?P<signal>" + _OFFICE_SIGNAL_PATTERN + r")"
+    r"(?P<right>[`*_~'\"\u2019\u201d\u00bb)]*)", re.I)
+_OFFICE_SIGNAL_FENCE = re.compile(
+    r"(?m)^[ \t]*(?P<fence>`{3,}|~{3,})[^\n]*\n"
+    r"(?P<body>.*?)\n[ \t]*(?P=fence)[ \t]*(?:\n|$)", re.S)
+_OFFICE_SIGNAL_WRAPPERS = dict(zip("`*_~'\"\u2018\u201c\u201e\u00ab(",
+                                   "`*_~'\"\u2019\u201d\u201c\u00bb)"))
+
+
+def _strip_office_signal(text):
+    """Remove the control signal and its wrappers without changing ordinary answers."""
+    if not text or not _OFFICE_SIGNAL.search(text):
+        return text, False
+
+    def punctuation_only(value):
+        return all(c.isspace() or unicodedata.category(c)[0] in "PS" for c in value)
+
+    def wrapped_only(line):
+        rest, count = _OFFICE_SIGNAL.subn("", line)
+        rest = re.sub(r"^\s*(?:>\s*)*\d+[.)]\s+", "", rest)
+        return count and punctuation_only(rest)
+
+    def inside(match):
+        left, right = match["left"], match["right"]
+        while left and right and _OFFICE_SIGNAL_WRAPPERS[left[-1]] == right[0]:
+            left, right = left[:-1], right[1:]
+        return left + right
+
+    text = _OFFICE_SIGNAL_FENCE.sub(
+        lambda m: "" if wrapped_only(m["body"]) else m[0], text)
+    lines = []
+    for line in text.splitlines(keepends=True):
+        if wrapped_only(line):
+            continue
+        end = 0
+        for match in _OFFICE_SIGNAL_INLINE.finditer(line):
+            lines.append(line[end:match.start()])
+            wrappers = inside(match)
+            lines.append(wrappers)
+            end = match.end()
+            if not wrappers and line[match.start() - 1:match.start()] == " " and \
+                    line[end:end + 1] == " ":
+                end += 1
+        lines.append(line[end:])
+    text = "".join(lines).strip()
+    return ("" if punctuation_only(text) else text), True
 
 
 # R-K11: the Office chat on the hybrid profile. The box routes the questions it
@@ -1194,6 +1246,12 @@ def office_not_found(lang, drives=None, folders=None):
     how to point the box at the file."""
     template = _OFFICE_NOT_FOUND.get(lang or "", _OFFICE_NOT_FOUND["English"])
     return template % _searched(lang, drives, folders)
+
+
+def _no_evidence_reply(lang, office):
+    if office is None:
+        return refusal(lang)
+    return office_not_found(lang, office.get("drives"), office.get("folders"))
 
 
 # R-K9: said under an Office chat answer the upload filter changed.
@@ -2108,7 +2166,7 @@ def _smooth_ask(system, user):
 
 
 def _guarded_answer(call, lang, question, contexts=None, history=None, names=False,
-                    prompt=""):
+                    prompt="", office=None):
     """(content, eval_count, eval_duration, labels) of one answer: `call(extra_system)` asks
     the model. The visible reasoning goes (strip_reasoning); a run of a foreign writing
     system the sources do not hold gets one more call with the language rule, and what is
@@ -2119,12 +2177,28 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
     again, word fixes, accents, names, spelling, smoothing) shares check_budget(); the
     first one has answer_timeout(). AK9: an answer that repeats the instructions
     (`prompt`, prompt_echo) is asked once more, and withheld when it still does."""
+    def ask(extra):
+        raw, ec, ed = call(extra)
+        if raw and _OFFICE_SIGNAL.search(raw):
+            text, signal = _strip_office_signal(strip_reasoning(raw))
+            return text, ec, ed, signal
+        return raw, ec, ed, False
+
+    def no_evidence(ec, ed, labels):
+        return _no_evidence_reply(lang, office), ec, ed, labels
+
+    def retry(extra):
+        # A correction cannot replace usable prose with a control signal.
+        return ask(extra)[:3]
+
     _LAST_CALL.done_reason = None
     record_answer = any(c.get("origin") == "record-table" for c in contexts or ())
     first_budget = min(answer_timeout(), RECORD_ANSWER_TIMEOUT) if record_answer \
         else answer_timeout()
     with gpu_gate.within(first_budget):
-        content, ec, ed = call(None)
+        content, ec, ed, signal = ask(None)
+    if signal and not content:
+        return no_evidence(ec, ed, [])
     cut = last_done_reason() == "length"
     budget = min(check_budget(), RECORD_CHECK_BUDGET) if record_answer else check_budget()
     started = time.monotonic()
@@ -2137,7 +2211,9 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
             echo_labels.append(prompt_echo.RETRIED_LABEL)
             _LAST_CALL.done_reason = None
             try:
-                content, ec, ed = call(prompt_echo.RETRY_RULE)
+                content, ec, ed, signal = ask(prompt_echo.RETRY_RULE)
+                if signal and not content:
+                    return no_evidence(ec, ed, echo_labels)
             except GenerationCancelled:
                 raise
             except Exception as e:  # noqa: BLE001 -- the echo is withheld below
@@ -2148,8 +2224,11 @@ def _guarded_answer(call, lang, question, contexts=None, history=None, names=Fal
                                      question) if (content or "").strip() else {"empty": True}
         if echo:
             return _echo_withheld(lang, question, echo, ec, ed, echo_labels)
-        out = _checked_answer(call, lang, question, contexts, history, names,
+        out = _checked_answer(retry, lang, question, contexts, history, names,
                               content, ec, ed, cut)
+    clean, signal = _strip_office_signal(out[0])
+    if signal:
+        out = (clean or content, *out[1:])
     spent = time.monotonic() - started
     if spent >= budget - gpu_gate.MIN_CALL_SECONDS:
         sys.stderr.write("[adapter] answer: checks used their %ss budget (%.1f s); the "
@@ -2840,7 +2919,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
             content, ec, ed, guards = _guarded_answer(hybrid_call, lang, question, contexts,
                                                       history,
                                                       names=office is None and bool(contexts),
-                                                      prompt=echo_reference)
+                                                      prompt=echo_reference, office=office)
         except GenerationCancelled:
             raise
         except Exception as e:
@@ -2852,9 +2931,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
     conversational = bool(chat_only and history)
     if not contexts and not conversational:
         # No retrieved context -> never call the model, refuse deterministically.
-        if office is not None:
-            return office_not_found(lang, office.get("drives"), office.get("folders")), "no-context"
-        return refusal(lang), "no-context"
+        return _no_evidence_reply(lang, office), "no-context"
     if GENERATE == "auto" and not _ollama_up():
         return None, "unavailable"
     chat_kwargs = {"history": history, "num_ctx": num_ctx}
@@ -2873,7 +2950,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
         try:
             content, ec, ed, guards = _guarded_answer(
                 chat_call, lang, question, None, history,
-                prompt=persona_for(agent) + "\n\n" + chat_guard)
+                prompt=persona_for(agent) + "\n\n" + chat_guard, office=office)
         except GenerationCancelled:
             raise
         except Exception as e:  # noqa: BLE001
@@ -2928,15 +3005,13 @@ def generate(question, contexts, lang=None, history=None, task=None,
     try:
         content, ec, ed, guards = _guarded_answer(answer_call, lang, question, contexts, history,
                                                   names=True,
-                                                  prompt=persona_for(agent) + "\n\n" + guard)
+                                                  prompt=persona_for(agent) + "\n\n" + guard, office=office)
     except GenerationCancelled:
         raise
     except Exception as e:  # noqa: BLE001
         return None, "error: %s" % e
     if task_block:
         content = _strip_trailing_refusal(content, lang, office)
-    if office is not None and (content or "").strip() == _OFFICE_NO_EVIDENCE:
-        content = office_not_found(lang, office.get("drives"), office.get("folders"))
     label = "ollama:" + GEN_MODEL
     if ec and ed:
         label += " (%.1f tok/s)" % (ec / (ed / 1e9))
@@ -2949,13 +3024,14 @@ def _strip_trailing_refusal(content, lang, office=None):
     append the refusal sentence after an otherwise grounded document. Strip
     such trailing refusal lines; keep the refusal when it IS the whole answer.
     The Office AI's own not-found sentence (`office`) is stripped the same way."""
-    text = (content or "").strip()
+    text, signal = _strip_office_signal((content or "").strip())
+    if signal and not text:
+        return _no_evidence_reply(lang, office)
     refusals = set(_REFUSALS.values())
     if lang:
         refusals.add(refusal(lang))
     if office is not None:
         refusals.add(office_not_found(lang, office.get("drives"), office.get("folders")))
-        refusals.add(_OFFICE_NO_EVIDENCE)
     changed = True
     while changed:
         changed = False

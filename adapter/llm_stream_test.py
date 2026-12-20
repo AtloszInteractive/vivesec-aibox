@@ -81,6 +81,28 @@ class StreamTest(unittest.TestCase):
         self.assertEqual(progress[-1], (15, 7))
         self.assertTrue(response.closed)
 
+    def test_streamed_signal_is_localized_and_progress_only_exposes_counts(self):
+        first, last = "**`[No_Relevant_", "Evidence]`**."
+        response = Response([
+            self.line({"message": {"content": first}}),
+            self.line({"message": {"content": last}, "done": True,
+                       "eval_count": 7, "done_reason": "length"}),
+        ])
+        progress = mock.Mock()
+        office = {"drives": ["test"]}
+        with mock.patch.object(llm.urllib.request, "urlopen", return_value=response) as ask, \
+                mock.patch.object(llm, "GENERATE", "on"), \
+                mock.patch.dict(os.environ, {"ADAPTER_STREAM": "on"}):
+            answer, backend = llm.generate("Was steht dort?", [{"text": "Test."}],
+                                           lang="German", office=office,
+                                           progress_callback=progress)
+        self.assertEqual(answer, llm.office_not_found("German", office["drives"]))
+        self.assertNotIn(llm.CUT_LABEL, backend)
+        self.assertEqual(progress.call_args_list,
+                         [mock.call(len(first), None), mock.call(len(first + last), 7)])
+        ask.assert_called_once()
+        self.assertTrue(response.closed)
+
     def test_cancel_stops_before_next_chunk(self):
         cancel = threading.Event()
         cancel.set()

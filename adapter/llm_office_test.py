@@ -106,15 +106,68 @@ class OfficeEmptySearchTest(unittest.TestCase):
             self.assertNotEqual(answer, llm.refusal(lang))
             self.assertNotIn("%s", answer)
 
-    def test_office_grounded_no_evidence_signal_renders_the_localized_refusal(self):
-        for lang in ("Hungarian", "English", "Danish", "German"):
-            with self.subTest(lang=lang), mock.patch.object(llm, "_chat", return_value=(
-                    llm._OFFICE_NO_EVIDENCE, None, None)) as chat, \
-                    mock.patch.object(llm, "GENERATE", "on"):
-                answer, backend = llm.generate("q", CTX, lang=lang, office=OFFICE)
-                self.assertEqual(answer, llm.office_not_found(lang, OFFICE["drives"]))
-                self.assertTrue(backend.startswith("ollama:"))
-                self.assertEqual(chat.call_count, 1)
+    def test_office_no_evidence_variants_bypass_all_wording_guards(self):
+        variants = ("[NO_RELEVANT_EVIDENCE]", " \n[no_relevant_evidence] \t",
+                    "([No_Relevant_Evidence]).!", "**`[no_relevant_evidence]`**",
+                    "\u201e[no_relevant_evidence]\u201c", "'NO_RELEVANT_EVIDENCE'",
+                    "> **[no_relevant_evidence]**", "> 1. **[no_relevant_evidence]**",
+                    "```text\n\n[no_relevant_evidence]\n\n```",
+                    "<think>Draft</think> ~~[no_relevant_evidence]~~")
+        paths = ({}, {"profile": "hybrid"}, {"task": "report"},
+                 {"chat_only": True, "contexts": [],
+                  "history": [{"role": "user", "content": "Previous turn."}]})
+        for lang in ("Hungarian", "German"):
+            for reply in variants:
+                for path in paths:
+                    with self.subTest(lang=lang, reply=reply, path=path), \
+                            mock.patch.object(llm, "_chat", return_value=(reply, 9, 10)) as chat, \
+                            mock.patch.object(llm, "GENERATE", "on"), \
+                            mock.patch.object(spelling, "mode", return_value="fix"), \
+                            mock.patch.object(llm.answer_guard, "smooth_on", return_value=True), \
+                            mock.patch.object(llm, "_checked_answer") as checked:
+                        kwargs = {"contexts": CTX, **path}
+                        answer, backend = llm.generate("q", lang=lang, office=OFFICE, **kwargs)
+                        self.assertEqual(answer, llm.office_not_found(lang, OFFICE["drives"]))
+                        self.assertTrue(backend.startswith("ollama:"))
+                        self.assertEqual(chat.call_count, 1)
+                        checked.assert_not_called()
+
+    def test_mixed_signal_is_removed_before_spelling_smoothing_and_language_checks(self):
+        variants = ("\n\n**`[No_Relevant_Evidence]`**.",
+                    "\n\n```text\n[no_relevant_evidence]\n```",
+                    "\n\n\u00ab[no_relevant_evidence]\u00bb!")
+        paths = ({}, {"profile": "hybrid"}, {"task": "report"},
+                 {"chat_only": True, "contexts": [],
+                  "history": [{"role": "user", "content": "Previous turn."}]})
+        for lang, first, rest in (("Hungarian", "A jegyz\u0151k\u00f6nyv", "r\u00f6gz\u00edti ezt."),
+                                  ("German", "Das Protokoll", "enth\u00e4lt diese Angabe.")):
+            prose = first + " " + rest
+            for reply in [prose + variant for variant in variants] + [
+                    first + " **`[no_relevant_evidence]`** " + rest]:
+                for path in paths:
+                    with self.subTest(lang=lang, reply=reply, path=path), \
+                            mock.patch.object(llm, "_chat", return_value=(reply, 9, 10)) as chat, \
+                            mock.patch.object(llm, "GENERATE", "on"), \
+                            mock.patch.object(spelling, "mode", return_value="fix"), \
+                            mock.patch.object(llm.answer_guard, "smooth_on", return_value=True), \
+                            mock.patch.object(spelling, "foreign_words", return_value=[]), \
+                            mock.patch.object(spelling, "check", return_value=(prose, {})) as spell, \
+                            mock.patch.object(llm.answer_guard, "smooth", return_value=(prose, 0)) as smooth:
+                        kwargs = {"contexts": CTX, **path}
+                        answer, _ = llm.generate("q", lang=lang, office=OFFICE, **kwargs)
+                        self.assertEqual(answer, prose)
+                        self.assertEqual(chat.call_count, 1)
+                        self.assertEqual(spell.call_args.args[0], prose)
+                        self.assertEqual(smooth.call_args.args[0], prose)
+
+    def test_task_trailing_refusal_strips_wrapped_signal(self):
+        for lang in ("Hungarian", "German"):
+            for signal in ("**`[no_relevant_evidence]`**.", "```text\n[no_relevant_evidence]\n```"):
+                with self.subTest(lang=lang, signal=signal):
+                    missing = llm.office_not_found(lang, OFFICE["drives"])
+                    self.assertEqual(llm._strip_trailing_refusal(signal, lang, OFFICE), missing)
+                    self.assertEqual(llm._strip_trailing_refusal(
+                        "Body [#1]\n\n" + missing + "\n\n" + signal, lang, OFFICE), "Body [#1]")
 
     def test_the_hungarian_message_names_the_next_steps(self):
         text = llm.office_not_found("Hungarian", ["A", "B"])
@@ -208,6 +261,21 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertIn("in Hungarian only", calls[1])
         self.assertIn(llm.RETRIED_LABEL, backend)
         self.assertNotIn(llm.FOREIGN_LABEL, backend)
+
+    def test_correction_removes_signal_without_replacing_usable_prose(self):
+        first = "Das Protokoll enth\u00e4lt \u4e3a diese Angabe."
+        prose = "Das Protokoll enth\u00e4lt diese Angabe."
+        with mock.patch.object(spelling, "foreign_words", return_value=[]):
+            answer, _, calls = self.generate(
+                [first, "Das Protokoll \u00ab[no_relevant_evidence]\u00bb enth\u00e4lt diese Angabe."],
+                lang="German", office=OFFICE)
+            self.assertEqual(answer, prose)
+            self.assertEqual(len(calls), 2)
+            answer, _, calls = self.generate([first, "``[no_relevant_evidence]``"],
+                                             lang="German", office=OFFICE)
+            self.assertIn("Protokoll", answer)
+            self.assertNotIn("evidence", answer.casefold())
+            self.assertEqual(len(calls), 2)
 
     def test_what_is_still_foreign_is_marked_and_said(self):
         for kwargs in ({"lang": "Hungarian"}, {"lang": "Hungarian", "profile": "hybrid"},
