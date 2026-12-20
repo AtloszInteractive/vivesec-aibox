@@ -211,6 +211,111 @@ class ClearRowsTest(unittest.TestCase):
         self.assertEqual(uniform_checks.unrequested_deadline_rows(request, [deadline]),
                          [("Review checklist", [0], 1)])
 
+    def test_hu_missing_trip_log_row_in_limit_table_survives(self):
+        output = {"name": "Limitet túllépő tételek", "columns": [
+            "Employee", "Item", "Date", "Amount", "Rate", "Excess", "Reason"], "rows": [[
+                "Pásztor Márk", "Saját gépkocsi km-térítés", "2026-11-23", 7020,
+                45, 7020, "Hiányzó útnyilvántartás: nincs csatolva"]]}
+        self.assertEqual(uniform_checks.false_limit_rows([output], []), [])
+
+    def test_hu_false_complete_run_mends_fodor_pasztor_and_racz(self):
+        outputs = [{"name": "Hi\u00e1nyz\u00f3 bizonylatok", "columns": [
+            "Employee", "Item", "Date", "Amount", "Receipt no.", "Issue"], "rows": []},
+                   {"name": "Sz\u00e1ll\u00e1skorl\u00e1t", "columns": [
+            "Employee", "Item", "Date", "Amount", "Quantity", "Limit", "Excess"], "rows": []}]
+        texts = [
+            ("policy.pdf", "Sz\u00e1ll\u00e1s: legfeljebb 32 000 Ft/\u00e9j; saj\u00e1t g\u00e9pkocsi 45 Ft/km"),
+            ("fodor.docx", "Munkav\u00e1llal\u00f3 Fodor \u00c1gnes Munkak\u00f6r projektvezet\u0151 "
+                           "Sz\u00e1ll\u00e1s 2026. 11. 19. Mosoni Duna Hotel 2 \u00e9j 76 000"),
+            ("pasztor.xlsx", "Munkav\u00e1llal\u00f3 P\u00e1sztor M\u00e1rk Munkak\u00f6r szervizm\u00e9rn\u00f6k "
+                              "2026. 11. 23. 7 020 \u00fatnyilv\u00e1ntart\u00e1s: nincs csatolva "
+                              "2026. 11. 24. 7 020 \u00fatnyilv\u00e1ntart\u00e1s: nincs csatolva"),
+            ("racz.docx", "Munkav\u00e1llal\u00f3 R\u00e1cz D\u00e1niel Munkak\u00f6r szerviztechnikus "
+                           "Taxi 2026. 11. 17. 6 800 B-2611-121"),
+        ]
+        register = ("receipt register", ["Receipt no.", "Type", "Employee"], [
+            ["B-2611-133", "Hotel", "Fodor \u00c1gnes"], ["B-2611-143", "Hotel", "P\u00e1sztor M\u00e1rk"]])
+        receipts = uniform_checks.required_receipt_gaps(outputs, [register], texts)
+        limits = uniform_checks.required_limit_gaps(outputs, [register], texts)
+        self.assertTrue(any(item[0] == "P\u00e1sztor M\u00e1rk" for item in receipts))
+        self.assertTrue(any(item[0] == "R\u00e1cz D\u00e1niel" for item in receipts))
+        self.assertTrue(any(item[0] == "Fodor \u00c1gnes" for item in limits))
+
+    def test_required_gaps_survive_replacement_char_source_text(self):
+        register = ("receipt register", ["Receipt no.", "Type", "Employee"], [
+            ["B-1", "Hotel", "Other"], ["B-2", "Taxi", "Another"]])
+        texts = [
+            ("policy.pdf", "Sz\ufffdll\ufffds: legfeljebb 32 000 Ft/\ufffdj"),
+            ("fodor.docx", "Munkav\ufffdllal\ufffd Fodor \u00c1gnes Munkak\ufffdr vezet\ufffd "
+                            "Sz\ufffdll\ufffds 2026. 11. 19. Hotel 2 \ufffdj 76 000"),
+            ("racz.docx", "Munkav\ufffdllal\ufffd R\u00e1cz D\u00e1niel Munkak\ufffdr technikus "
+                          "Taxi 2026. 11. 17. 6 800 B-2611-121"),
+        ]
+        receipts = uniform_checks.required_receipt_gaps([], [register], texts)
+        limits = uniform_checks.required_limit_gaps([], [register], texts)
+        self.assertTrue(any(item[0] == "R\u00e1cz D\u00e1niel" for item in receipts))
+        self.assertTrue(any(item[0] == "Fodor \u00c1gnes" for item in limits))
+
+    def test_required_receipt_gap_infers_employee_from_source_name(self):
+        register = ("receipt register", ["Receipt no.", "Type", "Employee"], [
+            ["B-2611-143", "Hotel", "P\u00e1sztor M\u00e1rk"], ["B-2611-133", "Hotel", "Fodor \u00c1gnes"]])
+        claim = ("kikuldetes_5_pasztor_elszamolas",
+                 ["T\u00e9tel", "D\u00e1tum", "Mennyis\u00e9g", "\u00d6sszeg (Ft)",
+                  "Bizonylatsz\u00e1m / \u00fatnyilv\u00e1ntart\u00e1s"], [[
+                      "Saj\u00e1t g\u00e9pkocsi km-t\u00e9r\u00edt\u00e9s", "2026-11-23", "156 km",
+                      7020, "\u00fatnyilv\u00e1ntart\u00e1s: nincs csatolva"]])
+        gaps = uniform_checks.required_receipt_gaps([], [register, claim], [])
+        self.assertTrue(any(item[0] == "P\u00e1sztor M\u00e1rk" and item[4] == "2026-11-23"
+                            for item in gaps))
+
+    def test_raw_receipt_gap_accepts_english_finding_without_receipt_id(self):
+        register = ("receipt register", ["Receipt no.", "Type", "Employee"], [
+            ["B-1", "Hotel", "Other"], ["B-2", "Taxi", "Another"]])
+        output = {"name": "Review checklist", "columns": [
+            "Employee", "Date", "Amount", "Item", "Issue"], "rows": [[
+                "Racz Daniel", "2026-11-17", 6800, "Taxi", "Missing receipt"]]}
+        texts = [("racz.docx", "Employee Racz Daniel Occupation Technician "
+                               "Taxi 2026. 11. 17. 6 800 B-2611-121")]
+        self.assertEqual(uniform_checks.required_receipt_gaps([output], [register], texts), [])
+
+    def test_required_limit_gap_reads_docx_markdown_employee_and_claim(self):
+        texts = [
+            ("policy.pdf", "Sz\u00e1ll\u00e1s\nlegfeljebb 32 000 Ft / \u00e9j"),
+            ("fodor.docx", "| **Munkav\u00e1llal\u00f3** | Fodor \u00c1gnes |\n"
+                           "| **Munkak\u00f6r** | projektvezet\u0151 |\n"
+                           "| Sz\u00e1ll\u00e1s | 2026. 11. 19. | Hotel | 2 \u00e9j | 76 000 | B-2611-133 |"),
+        ]
+        gaps = uniform_checks.required_limit_gaps([], [], texts)
+        self.assertTrue(any(item[0] == "Fodor \u00c1gnes" and item[-1] == 12000 for item in gaps))
+
+    def test_required_gaps_read_hu_en_de_and_da_source_labels(self):
+        register = ("register", ["Receipt no.", "Type", "Employee"], [["B-1", "Hotel", "Other"], ["B-2", "Taxi", "Another"]])
+        cases = (
+            ("en", "Employee Jane Doe Occupation Analyst Taxi 2026. 11. 17. 6 800 B-2611-777",
+             "Policy: accommodation 32 000 per night", True),
+            ("de", "Mitarbeiterin Jane Doe Beruf Analyst Taxi 2026. 11. 17. 6 800 B-2611-777",
+             "Regel: Unterkunft 32 000 je Nacht", True),
+            ("da", "Medarbejder Jane Doe Stilling Analyst Taxi 2026. 11. 17. 6 800 B-2611-777",
+             "Regel: overnatning 32 000 per nat", True),
+        )
+        for label, claim, policy, expected in cases:
+            with self.subTest(label=label):
+                texts = [("policy", policy), ("claim", claim)]
+                gaps = uniform_checks.required_receipt_gaps([], [register], texts)
+                self.assertEqual(bool(gaps), expected)
+        english_limit = [
+            ("policy", "Accommodation: 32 000 per night"),
+            ("claim", "Employee Fodor \u00c1gnes Occupation Lead "
+                       "Accommodation 2026. 11. 19. 2 nights 76 000"),
+        ]
+        self.assertTrue(uniform_checks.required_limit_gaps([], [], english_limit))
+        german_limit = [
+            ("policy", "Unterkunft: 32.000 je Nacht"),
+            ("claim", "Mitarbeiter Fodor \u00c1gnes Position Lead "
+                       "Unterkunft 2026. 11. 19. 2 Nacht 76.000"),
+        ]
+        self.assertTrue(uniform_checks.required_limit_gaps([], [], german_limit))
+
     def test_item_level_findings_are_not_compared_with_settlement_totals(self):
         output = {"name": "Items with missing or unlisted receipts", "columns": [
             "Employee", "Item type", "Date", "Amount (Ft)", "Receipt ref", "Issue"],

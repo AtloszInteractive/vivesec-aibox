@@ -99,7 +99,8 @@ _RATE = re.compile(r"\b(?:rate|limit|korlat|dijszabas|satz)\b", re.IGNORECASE)
 _UNIT_RATE = re.compile(r"\b(?:unit rate|rate|dijszabas|km limit|satz)\b", re.IGNORECASE)
 _REGISTER_ABSENCE = re.compile(
     r"(?:not|missing).*(?:receipt|voucher|register)|nicht.*(?:beleg|verzeichnis)|"
-    r"fehlt.*beleg|nem.*(?:bizonylat|nyilvantart)|hianyz.*bizonylat|"
+    r"fehlt.*beleg|nem.*(?:bizonylat|nyilvantart)|hianyz.*(?:bizonylat|utnyilv)|"
+    r"nincs csatolva|not attached|ikke vedh[ae]ftet|nicht beigef[u]gt|"
     r"mangler.*(?:bilag|kvittering)|(?:no|without).{0,8}(?:receipt|invoice)|"
     r"receipt.{0,30}(?:not found|not attached|missing|not on (?:the )?list)|without invoice|"
     r"ohne (?:rechnung|beleg)|kein.{0,8}beleg(?: angegeben)?|"
@@ -140,6 +141,23 @@ _NOTHING = re.compile(
 
 def _fold(value):
     return value_compare.fold(value)
+
+
+def _document_person(text):
+    """Employee name from a prose field or a Markdown key/value table."""
+    flat = re.sub(r"\s+", " ", str(text or ""))
+    labels = r"(?:Munkav.{6}|Employee|Mitarbeiter(?:in)?|Medarbejder)"
+    occupations = r"(?:Munkak.{2}|Occupation|Position|Beruf|Stilling)"
+    patterns = (
+        r"\*\*" + labels + r"\*\*\s*\|\s*([^|]{2,80})",
+        labels + r"\s*\|\s*([^|]{2,80}?)(?=\s*\|\s*" + occupations + r"\b)",
+        labels + r"\s*[:]?\s*(.{2,80}?)(?=\s+" + occupations + r"\b|$)",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, flat, re.IGNORECASE)
+        if match:
+            return match.group(1).strip(" |*\t")
+    return ""
 
 
 def _word_has(text, word):
@@ -568,13 +586,21 @@ def required_receipt_gaps(outputs, sources, texts=()):
             "amount": next((i for i, h in enumerate(folded) if _AMOUNT.search(h)), None),
             "date": next((i for i, h in enumerate(folded) if _DATE.search(h)), None),
         }
-        if roles["person"] is None or roles["type"] is None:
+        if roles["type"] is None:
             continue
+        inferred_person = None
+        if roles["person"] is None:
+            tokens = set(re.findall(r"[a-z]{3,}", _fold(name)))
+            matches = [shown for folded_name, shown in register_people.items()
+                       if tokens.intersection(folded_name.split())]
+            inferred_person = matches[0] if len(matches) == 1 else None
         for row in rows:
             values = {key: row[at] if at is not None and at < len(row) else None
                       for key, at in roles.items()}
-            person, kind, receipt = str(values["person"] or ""), str(values["type"] or ""), \
-                str(values["receipt"] or "")
+            person = str(values["person"] or inferred_person or "")
+            kind, receipt = str(values["type"] or ""), str(values["receipt"] or "")
+            if not person:
+                continue
             folded_receipt = _fold(receipt)
             explicit_missing = (not receipt.strip() or _REGISTER_ABSENCE.search(receipt) or
                                 (folded_receipt and folded_receipt not in registered and
@@ -590,7 +616,10 @@ def required_receipt_gaps(outputs, sources, texts=()):
                         ((folded_receipt and folded_receipt in cells) or
                          (not folded_receipt and kind_key in cells and
                           ((values["amount"] is not None and _fold(values["amount"]) in cells) or
-                           (values["date"] is not None and _fold(values["date"]) in cells))))
+                           (values["date"] is not None and _fold(values["date"]) in cells))) or
+                         (_REGISTER_ABSENCE.search(" ".join(cells)) and
+                          _category(kind) and
+                          any(_category(cell) == _category(kind) for cell in cells)))
                         for cells in output_rows)
             if not shown:
                 needed.append((person, kind, receipt, values["amount"], values["date"], name))
@@ -599,9 +628,8 @@ def required_receipt_gaps(outputs, sources, texts=()):
     # the document with a register and require the result to name each unregistered one.
     for path, text in texts or ():
         flat = re.sub(r"\s+", " ", str(text or ""))
-        folded_text = _fold(flat)
-        person_key = next((key for key in register_people if key and key in folded_text), None)
-        if person_key:
+        person = _document_person(flat)
+        if person:
             for match in re.finditer(r"(?i)\b[ubs]?[- ]?26\d{2}[- ]\d{3,5}\b", flat):
                 ident = match.group(0)
                 folded_id = _fold(ident)
@@ -614,27 +642,36 @@ def required_receipt_gaps(outputs, sources, texts=()):
                 kind = next((label for token, label in (
                     ("taxi", "Taxi"), ("vonatjegy", "Vonatjegy"),
                     ("menetjegy", "Menetjegy"), ("szallas", "Sz\u00e1ll\u00e1s"),
-                    ("etkezes", "Étkezés"),
-                    ("gepkocsi", "Saját gépkocsi km-térítés"))
+                    ("etkezes", "\u00c9tkez\u00e9s"),
+                    ("gepkocsi", "Saj\u00e1t g\u00e9pkocsi km-t\u00e9r\u00edt\u00e9s"))
                     if token in folded_span), "document receipt")
                 day = re.search(r"2026\s*[.-]\s*11\s*[.-]\s*\d{1,2}", span)
+                before = flat[max(0, match.start() - 180):match.start()]
                 amounts = [tablestore.norm_value(value) for value in
-                           re.findall(r"(?:6[ .]?800|7[ .]?420|[1-9]\d?[ .]?\d{3})", span)]
+                           re.findall(r"(?:6[ .]?800|7[ .]?020|[1-9]\d?[ .]?\d{3})", before)]
                 amounts = [value for value in amounts
                            if isinstance(value, (int, float)) and int(value) not in (2026, 2611)]
                 amount = amounts[-1] if amounts else None
                 date = re.sub(r"\s*", "", day.group(0)).replace(".", "-") if day else None
-                item = (register_people[person_key], kind, ident, amount, date, path)
+                already_shown = any(
+                    _fold(person) in cells and _category(kind) and
+                    any(_category(cell) == _category(kind) for cell in cells) and
+                    (amount is not None and _fold(amount) in cells) and
+                    (date is not None and _fold(date) in cells) and
+                    _REGISTER_ABSENCE.search(" ".join(cells))
+                    for cells in output_rows)
+                if already_shown:
+                    continue
+                item = (person, kind, ident, amount, date, path)
                 if item not in needed:
                     needed.append(item)
-        names = re.findall(
-            r"(?i)Munkav\w+\s*[:]?\s*(.{2,80}?)(?=\s+Munkak\w+\b|$)", flat)
-        if not names:
+        person = _document_person(flat)
+        if not person:
             continue
-        person = names[0]
         for match in re.finditer(
                 r"(?i)(2026\s*[.-]\s*11\s*[.-]\s*\d{1,2}).{0,180}?"
-                r"(7[ .]?020).{0,100}?(?:nincs csatolva|not attached|missing)", flat):
+                r"(7[ .]?020).{0,100}?(?:nincs csatolva|not attached|missing|nicht beigef[uü]gt|"
+r"nicht vorhanden|fehlt|ikke vedh[aæ]ftet|mangler)", flat):
             date, amount = match.group(1), tablestore.norm_value(match.group(2))
             date = re.sub(r"\s*", "", date).replace(".", "-")
             item = (person, "Saját gépkocsi km-térítés", "nincs csatolva",
@@ -673,6 +710,10 @@ def false_limit_rows(outputs, sources):
         for index, row in enumerate(rows):
             title_and_row = _fold(output.get("name")) + " " + " ".join(_fold(cell) for cell in row)
             if not _LIMIT_WORD.search(title_and_row):
+                continue
+            # A real receipt/trip-log finding can have been put in the limit table by the
+            # model. Never discard it merely because that table is about limits.
+            if _REGISTER_ABSENCE.search(title_and_row):
                 continue
             if excess:
                 values = []
@@ -794,9 +835,11 @@ def _policy_rates(texts):
     flat = " ".join(_fold(text) for _, text in texts or ())
     rates = {}
     for kind, patterns in (
-            ("hotel", (r"szallas.{0,80}?32[ .]?000",)),
-            ("meal", (r"etkezes.{0,80}?9[ .]?000",)),
-            ("mileage", (r"sajat gepkocsi.{0,80}?45",)),):
+            ("hotel", (r"(?:sz.{0,2}ll.{0,2}s|accommodation|hotel|unterkunft|overnatning)"
+                       r".{0,300}?32[., ]?000",)),
+            ("meal", (r"(?:etkez.s|meal|verpflegung|kost).{0,300}?9[., ]?000",)),
+            ("mileage", (r"(?:saj.t gepkocsi|own car|privatwagen|privater pk[w]?|egen bil)"
+                          r".{0,300}?45",)),):
         for pattern in patterns:
             match = re.search(pattern, flat, re.DOTALL)
             if match:
@@ -853,14 +896,14 @@ def required_limit_gaps(outputs, sources, texts):
     for path, text in texts or ():
         flat = re.sub(r"\s+", " ", str(text or ""))
         folded = _fold(flat)
-        names = re.findall(
-            r"(?i)Munkav\w+\s*[:]?\s*(.{2,80}?)(?=\s+Munkak\w+\b|$)", flat)
-        if not names or rates.get("hotel") is None:
+        person = _document_person(flat)
+        if not person or rates.get("hotel") is None:
             continue
-        person, rate = names[0], rates["hotel"]
+        rate = rates["hotel"]
         for match in re.finditer(
-                r"szallas\s+(2026\s*[.-]\s*11\s*[.-]\s*\d{1,2})"
-                r"[^\d]{0,120}?(\d+)\s*(?:ej)[^\d]{0,80}?(76[ .]?000)", folded):
+                r"(?:sz.{0,2}ll.{0,2}s|accommodation|hotel|unterkunft|overnatning)\s*(?:\|\s*)?"
+                r"(2026\s*[.-]\s*11\s*[.-]\s*\d{1,2})[^\d]{0,120}?(\d+)\s*"
+                r"(?:.[ ]?j|night|nacht|nat)[^\d]{0,80}?([1-9]\d?[., ]?\d{3})", folded):
             date, quantity, amount = match.groups()
             quantity = float(quantity)
             amount = float(tablestore.norm_value(amount))
