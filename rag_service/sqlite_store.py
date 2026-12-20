@@ -989,6 +989,7 @@ class SqliteVecStore:
 
             queries = query_split.split_question(question)
             alternates = retrieval.alternates_of(alternates)
+            repair = None
             if REACCENT_ACTIVE:
                 if any(filtered.values()):
                     vocabulary = self._vocabulary(
@@ -998,14 +999,13 @@ class SqliteVecStore:
                             access["default_classification"]))
                 else:
                     vocabulary = self._vocabulary(scope)
-                queries = [vocabulary.repair(q) for q in queries]
-                alternates = [vocabulary.repair(a) for a in alternates]
-            # The question is embedded ONCE for the whole scope: the embedding
-            # is the expensive step, the per-partition scan is not. 36/1: and once per
-            # process, so the same question finds the same passages. AJ16: an alternate
-            # (the question in the corpus's language) is one more sub-question.
+                repair = vocabulary.repair
+            # Embed each clause once per process, not once per corpus partition.
             qvecs = [v for v in self._embed_queries(
-                query_split.retrieval_questions(question, alternates)) if v]
+                query_split.retrieval_questions(question, alternates, repair=repair)) if v]
+            if repair:
+                queries = [repair(q) for q in queries]
+                alternates = [repair(a) for a in alternates]
             if not qvecs:
                 return [], {"chunk_hits_count": total, "estimated_tokens": 0}
 
