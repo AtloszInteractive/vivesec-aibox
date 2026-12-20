@@ -360,5 +360,34 @@ class FieldsTest(unittest.TestCase):
             records, two_only, "English")
         self.assertEqual([row[0] for row in completed[0]["added"]],
                          ["Életerő Foglalkozás-egészségügyi Bt."])
+    def test_final_result_is_canonically_rebuilt_to_the_three_o7_issues(self):
+        headers = ["Adatfeldolgozó", "Adószám", "Adatkezelési cél",
+                   "Érintett adatkategóriák", "Szerződés"]
+        register = [
+            ["Életerő Foglalkozás-egészségügyi Bt.", "22468024-1-14", "health",
+             "name, telephone, email", "SZ-2024-019"],
+            ["Sebespostás Futárszolgálat Kft.", "27531864-2-14", "delivery",
+             "address", "SZ-2024-031"],
+        ]
+        records = [
+            ["eletero.docx", "Életerő Foglalkozás-egészségügyi Bt.",
+             "eleterofoglalkozasegeszsegugyi", "SZ-2024-019", "22468024114", "health",
+             "name, date of birth, health data", 1],
+            ["felhober.pdf", "FelhőBér Számfejtő Kft.", "felhoberszamfejto",
+             "SZ-2025-014", "29753186241", "payroll", "name, TAJ", 1],
+        ]
+        output = {"name": "Memo", "columns": ["Processor", "Reference", "Finding"],
+                  "rows": [["unidentified", "SZ-2024-019*", "missing register"]],
+                  "canonical": True}
+        repair = document_fields.record_repairs(
+            [("register.xlsx", headers, register)], document_fields.RECORD_FIXED_COLUMNS,
+            records, [output], "English")[0]
+        self.assertEqual(len(repair["added"]), 3)
+        self.assertEqual(repair["deleted"], [0])
+        self.assertEqual({row[0] for row in repair["added"]},
+                         {"Életerő Foglalkozás-egészségügyi Bt.",
+                          "Sebespostás Futárszolgálat Kft.",
+                          "FelhőBér Számfejtő Kft."})
+
 if __name__ == "__main__":
     unittest.main()

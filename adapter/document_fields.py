@@ -199,6 +199,7 @@ def _register_fields(tables):
             item = {name: values[index] if index is not None and index < len(values) else None
                     for name, index in roles.items()}
             item["table"] = table
+            item["tax"] = item.get("tax_key")
             item["party_key"] = company_names.key(item["party"])
             item["tax_key"] = identifier_key(item["tax_key"])
             item["identifier_key"] = identifier_key(item["identifier"])
@@ -434,15 +435,24 @@ def _missing_wording(issue, lang, action=False):
 
 
 def _issue_row(issue, headers, lang):
-    row = [None] * len(headers)
     side = issue.get("register") or issue.get("document") or {}
+    if len(headers) == 1:
+        values = [side.get("party"), side.get("identifier"),
+                  side.get("tax") or side.get("tax_key"), _missing_wording(issue, lang)]
+        if issue["kind"] == "field_mismatch":
+            values.append(_data_category_wording(issue, lang))
+        else:
+            values.append(_missing_wording(issue, lang, action=True))
+        return [" | ".join(str(value) for value in values if value)]
+    row = [None] * len(headers)
     for index, header in enumerate(headers):
         folded = _fold(header)
         if re.search(r"adatfeldolgozo|processor|supplier|company|firm|name", folded):
             row[index] = side.get("party")
         elif re.search(r"adoszam|tax (?:number|id|no)|vat|cvr", folded):
             row[index] = side.get("tax_key")
-        elif re.search(r"szerzod|agreement|contract|reference|azonosito|identifier", folded):
+        elif re.search(r"szerzod.*(?:szam|number|no|ref)|agreement.*(?:number|no|ref)|"
+                       r"contract.*(?:number|no|ref)|reference|azonosito|identifier", folded):
             row[index] = side.get("identifier")
         elif _FIELD_ACTION.search(folded):
             row[index] = _missing_wording(issue, lang, action=True)
@@ -470,6 +480,15 @@ def record_repairs(tables, record_headers, record_rows, outputs, lang="English")
         headers = list(output.get("columns") or output.get("keys") or ())
         deleted, replaced, items = [], [], []
         rows = output.get("rows") or ()
+        canonical = bool(output.get("canonical") and headers and expected)
+        if canonical:
+            repairs.append({"name": output["name"],
+                            "deleted": list(range(len(rows))),
+                            "replaced": [],
+                            "added": [_issue_row(issue, headers, lang) for issue in expected],
+                            "items": [issue.get("party") or issue.get("identifier") or "-"
+                                      for issue in expected]})
+            continue
         valid_pairs = set()
         for issue in expected:
             if any(_issue_matches_row(issue, row, headers) for row in rows):
