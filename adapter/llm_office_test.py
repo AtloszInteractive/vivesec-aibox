@@ -158,6 +158,7 @@ class AnswerGuardTest(unittest.TestCase):
         contexts = [{**CTX[0], "text": "Delivery record: dispatched; received on Monday."}]
         missing = llm.office_not_found("English", OFFICE["drives"])
         supported = "The delivery record gives the receipt day but does not specify a carrier [#1]."
+        related = "The invoice records receipt [#1], but the delivery record is not shown."
         calls = []
 
         def fake(system, user, **kw):
@@ -165,21 +166,25 @@ class AnswerGuardTest(unittest.TestCase):
             # Replay the fallback when the prompt does not distinguish omission from irrelevance.
             if ("relevant passages describe the requested record" in system and
                     "Limit that statement to the passages" in system and
-                    "no relevant evidence for any part" in system and
-                    "Delivery record: dispatched" in user):
-                return supported, None, None
+                    "no relevant evidence for any part" in system):
+                if "Delivery record: dispatched" in user:
+                    return supported, None, None
+                if "Invoice: received" in user and "keep related records distinct" in system:
+                    return related, None, None
             return missing, None, None
 
         with mock.patch.object(llm, "_chat", fake), mock.patch.object(llm, "GENERATE", "on"):
             for text, expected in ((contexts[0]["text"], supported),
+                                   ("Invoice: received on Monday.", related),
                                    ("Office directory: open on Monday.", missing)):
                 with self.subTest(text=text):
                     answer, backend = llm.generate(
-                        "Which carrier delivered it?", [{**contexts[0], "text": text}],
+                        "Which carrier does the delivery record list?",
+                        [{**contexts[0], "text": text}],
                         lang="English", office=OFFICE)
                     self.assertEqual(answer, expected)
                     self.assertNotIn(llm.RETRIED_LABEL, backend)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
 
     def test_a_chinese_word_is_asked_again_with_the_language_rule(self):
         answer, backend, calls = self.generate(

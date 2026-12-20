@@ -1417,6 +1417,8 @@ def _build_guard(lang, has_history=False, office=None, chat=False):
             "state a requested detail, say what they establish and what they do not state, "
             "with citations to those passages. Limit that statement to the passages or records "
             "they actually show; the omission does not prove the detail does not exist elsewhere. "
+            "If the requested record is not shown, say so and keep related records distinct; "
+            "do not relabel a related record as the one requested. "
             "Answer the parts that have evidence even if other details are not stated.\n")
         evidence = "in CONTEXT or in your earlier answers" if has_history else "in CONTEXT"
         rules += ("- Only if there is no relevant evidence for any part of the question %s, "
