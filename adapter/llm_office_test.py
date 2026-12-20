@@ -90,7 +90,8 @@ class OfficePromptTest(unittest.TestCase):
         system = _capture(office=OFFICE, lang="English")
         self.assertIn("Use ONLY facts that appear in CONTEXT", system)
         self.assertIn("Every figure you write MUST appear verbatim in CONTEXT", system)
-        self.assertIn(llm.office_not_found("English", OFFICE["drives"]), system)
+        self.assertIn(llm._OFFICE_NO_EVIDENCE, system)
+        self.assertNotIn(llm.no_detail("English"), system)
         self.assertNotIn(llm.refusal("English"), system)
 
 
@@ -104,6 +105,16 @@ class OfficeEmptySearchTest(unittest.TestCase):
             self.assertIn("AI Use Case Teszt", answer)
             self.assertNotEqual(answer, llm.refusal(lang))
             self.assertNotIn("%s", answer)
+
+    def test_office_grounded_no_evidence_signal_renders_the_localized_refusal(self):
+        for lang in ("Hungarian", "English", "Danish", "German"):
+            with self.subTest(lang=lang), mock.patch.object(llm, "_chat", return_value=(
+                    llm._OFFICE_NO_EVIDENCE, None, None)) as chat, \
+                    mock.patch.object(llm, "GENERATE", "on"):
+                answer, backend = llm.generate("q", CTX, lang=lang, office=OFFICE)
+                self.assertEqual(answer, llm.office_not_found(lang, OFFICE["drives"]))
+                self.assertTrue(backend.startswith("ollama:"))
+                self.assertEqual(chat.call_count, 1)
 
     def test_the_hungarian_message_names_the_next_steps(self):
         text = llm.office_not_found("Hungarian", ["A", "B"])
@@ -171,7 +182,7 @@ class AnswerGuardTest(unittest.TestCase):
                     return supported, None, None
                 if "Invoice: received" in user and "keep related records distinct" in system:
                     return related, None, None
-            return missing, None, None
+            return llm._OFFICE_NO_EVIDENCE, None, None
 
         with mock.patch.object(llm, "_chat", fake), mock.patch.object(llm, "GENERATE", "on"):
             for text, expected in ((contexts[0]["text"], supported),
@@ -1193,12 +1204,10 @@ class NotFoundWordingTest(unittest.TestCase):
         # test 6 (V10): "The searched documents contain the following releváns details"
         # echoed the prompt's "the retrieved passages contain no relevant detail, say where
         # you searched"
-        for kwargs in ({"lang": "Hungarian"}, {"lang": "Hungarian", "profile": "hybrid"}):
-            system = _capture(office=OFFICE, **kwargs)
-            self.assertNotIn("contain no relevant detail", system)
-            self.assertNotIn("where you searched", system)
-            self.assertIn('"A keresés nem hozott a kérdéshez releváns részletet, ezért nem '
-                          'állítok róla semmit."', system)
+        system = _capture(office=OFFICE, lang="Hungarian", profile="hybrid")
+        self.assertNotIn("contain no relevant detail", system)
+        self.assertNotIn("where you searched", system)
+        self.assertIn('"' + llm.no_detail("Hungarian") + '"', system)
         self.assertIn('"Die Suche hat zu dieser Frage keine relevante Stelle gefunden, daher '
                       'stelle ich keine Behauptung auf."', llm.office_block(["D"], lang="German"))
         self.assertIn('"The search found no relevant passage for this question, so I make no '

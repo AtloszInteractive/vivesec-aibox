@@ -1094,17 +1094,22 @@ OFFICE_CAPABILITIES = (
     "- The user can select files in the file panel, or name them in the question, so "
     "the answer is based on exactly those; the '%(search_in)s' drive selector narrows the "
     "search to chosen drives.\n"
-    "- You search only the retrieved passages (CONTEXT). When none of the passages "
-    "are relevant to the question, do NOT say that the data, file or document does not exist or "
-    "that it is missing from the drive: say so in the language of the answer, in words "
-    "like \"%(no_detail)s\", name the drives and folders you searched, and suggest naming "
-    "the file in the "
-    "question, selecting it in the file panel, or running it as a task. Make no claim "
-    "about what the file contains.\n"
+    "- You search only the retrieved passages (CONTEXT).\n"
+    "%(search_help)s"
     "- Give one answer. Do not argue with yourself or list alternative readings "
     "('However, in a stricter reading', 'If the question means'); choose the most "
     "likely reading, state that assumption in one sentence, and answer.\n"
 )
+
+_OFFICE_SEARCH_HELP = (
+    "- When none of the passages are relevant to the question, do NOT say that the data, "
+    "file or document does not exist or is missing from the drive: use words like \"%s\", "
+    "name the drives and folders you searched, and suggest naming the file in the question, "
+    "selecting it in the file panel, or running it as a task. Make no claim about what the "
+    "file contains.\n"
+)
+_OFFICE_NO_EVIDENCE = "[NO_RELEVANT_EVIDENCE]"
+
 
 # R-K11: the Office chat on the hybrid profile. The box routes the questions it
 # recognises to the documents before the model is called (office_grounding);
@@ -1309,15 +1314,17 @@ def strip_upload_requests(text):
     return out, removed
 
 
-def office_block(drives=None, folders=None, lang=None):
+def office_block(drives=None, folders=None, lang=None, *, grounded=False):
     """The capabilities section of an Office AI system prompt; `folders` the
     folders a narrowed search ran in (R-K9); `lang` the answer language the
-    buttons are named in."""
+    buttons are named in. Grounded answers use the guard's no-evidence signal instead
+    of a prose instruction here."""
     scope = ("SEARCH SCOPE: %s\n" % ", ".join(drives)) if drives else ""
     if drives and folders:
         scope += "SEARCHED FOLDERS: %s\n" % ", ".join(folders[:_MAX_NAMED_FOLDERS])
     return "\n\n" + OFFICE_CAPABILITIES % dict(
-        {name: ui_label(name, lang) for name in _UI_LABELS}, no_detail=no_detail(lang)) \
+        {name: ui_label(name, lang) for name in _UI_LABELS},
+        search_help="" if grounded else _OFFICE_SEARCH_HELP % no_detail(lang)) \
         + scope
 
 
@@ -1422,8 +1429,8 @@ def _build_guard(lang, has_history=False, office=None, chat=False):
             "Answer the parts that have evidence even if other details are not stated.\n")
         evidence = "in CONTEXT or in your earlier answers" if has_history else "in CONTEXT"
         rules += ("- Only if there is no relevant evidence for any part of the question %s, "
-                  "reply EXACTLY: '%s' and nothing else.\n"
-                  % (evidence, office_not_found(lang, office.get("drives"), office.get("folders"))))
+                  "return only %s. The application will explain the search result.\n"
+                  % (evidence, _OFFICE_NO_EVIDENCE))
         if lang:
             rules += _language_line(lang)
     elif lang:
@@ -2883,7 +2890,7 @@ def generate(question, contexts, lang=None, history=None, task=None,
     guard = _build_guard(lang, has_history=bool(history), office=office, chat=not task_block)
     system = persona_for(agent) + organisation_block() + "\n\n" + guard
     if office is not None:
-        system += office_block(office.get("drives"), office.get("folders"), lang)
+        system += office_block(office.get("drives"), office.get("folders"), lang, grounded=True)
     if task_block and task in TASK_HEADINGS and lang in TASK_HEADINGS[task]:
         # The structure is written in English; an English heading pulls the whole answer
         # into English (E62), so the headings are given in the answer's language.
@@ -2928,6 +2935,8 @@ def generate(question, contexts, lang=None, history=None, task=None,
         return None, "error: %s" % e
     if task_block:
         content = _strip_trailing_refusal(content, lang, office)
+    if office is not None and (content or "").strip() == _OFFICE_NO_EVIDENCE:
+        content = office_not_found(lang, office.get("drives"), office.get("folders"))
     label = "ollama:" + GEN_MODEL
     if ec and ed:
         label += " (%.1f tok/s)" % (ec / (ed / 1e9))
@@ -2946,6 +2955,7 @@ def _strip_trailing_refusal(content, lang, office=None):
         refusals.add(refusal(lang))
     if office is not None:
         refusals.add(office_not_found(lang, office.get("drives"), office.get("folders")))
+        refusals.add(_OFFICE_NO_EVIDENCE)
     changed = True
     while changed:
         changed = False

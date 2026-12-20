@@ -96,7 +96,8 @@ there; `scripts/release/release_test.py` fails otherwise.
 In grounded Office AI chat, relevant passages that omit a requested detail still support a
 cited answer. The answer says what the passages establish and what they do not state, without
 assuming unseen material is missing. The no-relevant-passage reply is reserved for searches
-that have no relevant evidence for any part of the question.
+that have no relevant evidence for any part of the question. The adapter renders the
+localized refusal instead of offering its canned wording to the model as an answer.
 
 Every answer of `llm.generate` (grounded, hybrid and conversation turns, Office and
 Matrix) passes `answer_guard.py` after the model wrote it, on every model:
