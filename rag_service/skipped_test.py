@@ -74,6 +74,27 @@ class ScannedPdfTest(unittest.TestCase):
         self.assertEqual([], self.store.skipped_documents())
 
 
+class IngestTimingTest(unittest.TestCase):
+    def test_ingest_reports_phase_times_chunks_and_embedding_calls(self):
+        stores = [store.RagStore()]
+        import sqlite_store
+        lite = sqlite_store.SqliteVecStore()
+        self.addCleanup(lite._conn.close)
+        stores.append(lite)
+        raw = b"one document with enough words to create a chunk"
+        for target in stores:
+            with self.subTest(store=type(target).__name__):
+                target._use_ollama = True
+                target._embed = lambda texts: [[1.0, 0.0] for _ in texts]
+                result = target.ingest_content(
+                    "drive", "default", "/drive/a.txt", "a", raw, {})
+                self.assertGreaterEqual(result["timings"]["total_seconds"], 0.0)
+                self.assertGreaterEqual(result["timings"]["extraction_seconds"], 0.0)
+                self.assertGreaterEqual(result["timings"]["embedding_seconds"], 0.0)
+                self.assertEqual(result["chunks"], 1)
+                self.assertEqual(result["embed_calls"], 1)
+
+
 class CheckSkipReasonTest(unittest.TestCase):
     """The pre-upload checks record why they skipped, not just that they did."""
 

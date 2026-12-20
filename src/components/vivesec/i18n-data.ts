@@ -8799,6 +8799,31 @@ const M: Record<string, Tri> = {
     "{indexed} indekseret, {skipped} sprunget over, {removed} fjernet, {failed} mislykkedes",
     "{indexed} indiziert, {skipped} übersprungen, {removed} entfernt, {failed} fehlgeschlagen",
   ],
+  "Total reindex time: {seconds} s": [
+    "?jraindexel?s teljes ideje: {seconds} s",
+    "Samlet genindekseringstid: {seconds} s",
+    "Gesamte Neuindizierungszeit: {seconds} s",
+  ],
+  "ViVeSecBox fetch: {total} s total, {max} s max": [
+    "ViVeSecBox lek?r?s: ?sszesen {total} s, maximum {max} s",
+    "ViVeSecBox-hentning: {total} s i alt, {max} s maks.",
+    "ViVeSecBox-Abruf: insgesamt {total} s, maximal {max} s",
+  ],
+  "RAG ingest: {total} s total, {max} s max; extraction {extract} s, embedding {embed} s": [
+    "RAG indexel?s: ?sszesen {total} s, maximum {max} s; kivonatol?s {extract} s, be?gyaz?s {embed} s",
+    "RAG-indl?sning: {total} s i alt, {max} s maks.; udtr?kning {extract} s, indlejring {embed} s",
+    "RAG-Aufnahme: insgesamt {total} s, maximal {max} s; Extraktion {extract} s, Einbettung {embed} s",
+  ],
+  "{chunks} chunks, {calls} embedding calls": [
+    "{chunks} chunk, {calls} be?gyaz?si h?v?s",
+    "{chunks} chunks, {calls} indlejringskald",
+    "{chunks} Chunks, {calls} Einbettungsaufrufe",
+  ],
+  "Slowest ViVeSecBox fetches: {files}": [
+    "Leglassabb ViVeSecBox-lek?r?sek: {files}",
+    "Langsomste ViVeSecBox-hentninger: {files}",
+    "Langsamste ViVeSecBox-Abrufe: {files}",
+  ],
   "This drive is already being reindexed.": [
     "Ezt a meghajtót már újraindexelik.",
     "Dette drev genindekseres allerede.",

@@ -605,7 +605,10 @@ class SqliteVecStore:
         """Index an upload. Pages without a text layer (and image files) are
         queued for OCR: the text pages are searchable at once, the rest follows
         when the background reader is done (documents.ocr_state 'pending')."""
+        ingest_started = time.perf_counter()
+        extraction_started = time.perf_counter()
         pages = extract.extract_pages(raw, source_path)
+        extraction_seconds = time.perf_counter() - extraction_started
         doc_id = _doc_id(tenant_id, corpus_id, source_path)
         need = (ocr.pages_to_read(raw, source_path, pages, extract.pdf_page_breaks())
                 if ocr.available() else [])
@@ -614,7 +617,9 @@ class SqliteVecStore:
                 self._ocr_tokens.pop(doc_id, None)
             return self._index_document(corpus_id=corpus_id, tenant_id=tenant_id,
                                         source_path=source_path, title=title, pages=pages,
-                                        mtime=mtime, size=size, acl=acl)
+                                        mtime=mtime, size=size, acl=acl,
+                                       ingest_started=ingest_started,
+                                       extraction_seconds=extraction_seconds)
         token = uuid.uuid4().hex
         with self._lock:
             queued = self._ocr_bytes + len(raw) <= OCR_QUEUE_BYTES
@@ -626,7 +631,9 @@ class SqliteVecStore:
         state = "pending" if queued else "deferred"
         result = self._index_document(corpus_id=corpus_id, tenant_id=tenant_id,
                                       source_path=source_path, title=title, pages=pages,
-                                      mtime=mtime, size=size, acl=acl, ocr_state=state)
+                                      mtime=mtime, size=size, acl=acl, ocr_state=state,
+                                      ingest_started=ingest_started,
+                                      extraction_seconds=extraction_seconds)
         if queued:
             self._ocr_queue.put({"doc_id": doc_id, "token": token, "corpus_id": corpus_id,
                                  "tenant_id": tenant_id, "source_path": source_path,
@@ -742,7 +749,9 @@ class SqliteVecStore:
         self._conn.execute("DELETE FROM pages WHERE doc_id=?", (doc_id,))
 
     def _index_document(self, corpus_id, tenant_id, source_path, title, pages, mtime, size,
-                        acl=None, ocr_state=None, page_meta=None, still_current=None, tag=None):
+                        acl=None, ocr_state=None, page_meta=None, still_current=None, tag=None,
+                        ingest_started=None, extraction_seconds=0.0):
+        ingest_started = ingest_started or time.perf_counter()
         """(Re)index one document. `page_meta` {page: {status, quality, lang,
         rotation}} marks recognised pages ('ocr') and unreadable ones ('skipped',
         recorded without text); `still_current()` is checked under the write lock
@@ -774,7 +783,9 @@ class SqliteVecStore:
 
         # Embedding a large document takes minutes, so it runs outside the lock:
         # holding it here made every search wait for the whole ingest.
+        embedding_started = time.perf_counter()
         vectors = self._embed(chunk_texts) if chunk_texts else []
+        embedding_seconds = time.perf_counter() - embedding_started
 
         with self._lock:
             if still_current is not None and not still_current():
@@ -836,7 +847,14 @@ class SqliteVecStore:
             # chunks without the ACL that guards them.
             self._write_acl(doc_id, acl, previous)
             self._conn.commit()
-        return index_result(doc_id, page_records, chunk_records, source_path, size)
+        timings = {
+            "total_seconds": time.perf_counter() - ingest_started,
+            "extraction_seconds": extraction_seconds,
+            "embedding_seconds": embedding_seconds,
+        }
+        embed_calls = (len(chunk_texts) + 31) // 32 if self._use_ollama else 0
+        return index_result(doc_id, page_records, chunk_records, source_path, size,
+                            timings, embed_calls)
 
     # ----- delete ------------------------------------------------------------
     def drop_tree(self, corpus_id, path, keep_exact):

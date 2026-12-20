@@ -391,19 +391,7 @@ def _pdf_table_blocks(pages):
     return found
 
 
-def _pdf_tables(doc, raw):
-    if len(raw) < 1024:
-        return
-    try:
-        from pdfminer.high_level import extract_pages
-    except ImportError:
-        return
-    try:
-        pages = [(number, _pdf_lines(page)) for number, page in
-                 enumerate(extract_pages(io.BytesIO(raw)), start=1)]
-    except Exception as exc:  # noqa: BLE001 -- keep ordinary PDF text readable
-        doc.warn("pdf_table_parse_failed", error=str(exc))
-        return
+def _pdf_tables(doc, pages):
     for table_index, (page, block) in enumerate(_pdf_table_blocks(pages), start=1):
         rows = [(number, list(values)) for number, (_, values) in enumerate(block, start=1)]
         _text_table(doc, "%s page %d table %d" % (doc.stem, page, table_index),
@@ -1110,8 +1098,13 @@ def _extract_container(doc, raw):
 
 def _text_only(doc, raw, reason=None):
     if doc.ext == ".pdf":
-        text = extract._extract_pdf(raw, doc.file)
-        _pdf_tables(doc, raw)
+        pages = []
+
+        def capture(page, lines):
+            pages.append((len(pages) + 1, lines))
+
+        text = extract._extract_pdf(raw, doc.file, on_page=capture)
+        _pdf_tables(doc, pages)
     elif doc.ext in extract.TEXT_EXTS:
         text = _decode(raw)
     elif doc.ext == ".rtf":

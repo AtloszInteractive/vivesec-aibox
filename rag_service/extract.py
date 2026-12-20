@@ -131,19 +131,66 @@ def _pdfminer_extract_text():
     return _PDFMINER
 
 
-def _extract_pdf(raw, path):
-    """PDF text with page separators intact.
+def _extract_pdf(raw, path, on_page=None):
+    """PDF text with page separators intact and optional layout capture.
 
     MarkItDown renders PDFs to markdown and normalises whitespace, which strips
     pdfminer's form feeds -- so every PDF used to collapse into a single logical
     page and every citation said "page 1". Reading pdfminer directly keeps the
-    page boundaries the citations need. Falls back to MarkItDown if pdfminer is
-    unavailable or chokes on the file.
+    page boundaries the citations need. When ``on_page`` is supplied, a small
+    TextConverter subclass visits the same layout used for text, so callers can
+    inspect columns without parsing the PDF a second time. Falls back to
+    MarkItDown if pdfminer is unavailable or chokes on the file.
     """
     extract_text = _pdfminer_extract_text()
     if extract_text is not None:
         try:
-            text = extract_text(io.BytesIO(raw))
+            if on_page is None:
+                text = extract_text(io.BytesIO(raw))
+            else:
+                from io import StringIO
+                from pdfminer.converter import TextConverter
+                from pdfminer.layout import LAParams
+                from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
+                from pdfminer.pdfpage import PDFPage
+
+                class CapturingTextConverter(TextConverter):
+                    def receive_layout(self, page):
+                        from pdfminer.layout import (LTContainer, LTImage, LTText,
+                                                     LTTextBox, LTTextLine)
+                        lines = []
+
+                        def render(item):
+                            if isinstance(item, LTContainer):
+                                if isinstance(item, LTTextLine):
+                                    text = (item.get_text() or "").strip()
+                                    if text:
+                                        lines.append((float(item.x0), float(item.y0),
+                                                      float(item.x1), float(item.y1), text))
+                                for child in item:
+                                    render(child)
+                            elif isinstance(item, LTText):
+                                self.write_text(item.get_text())
+                            if isinstance(item, LTTextBox):
+                                self.write_text("\n")
+                            elif isinstance(item, LTImage) and self.imagewriter is not None:
+                                self.imagewriter.export_image(item)
+
+                        render(page)
+                        try:
+                            on_page(page, lines)
+                        except Exception:  # noqa: BLE001 -- table capture cannot lose PDF text
+                            pass
+                        self.write_text("\f")
+
+                with StringIO() as output:
+                    resources = PDFResourceManager()
+                    device = CapturingTextConverter(resources, output, laparams=LAParams())
+                    interpreter = PDFPageInterpreter(resources, device)
+                    for page in PDFPage.get_pages(io.BytesIO(raw)):
+                        interpreter.process_page(page)
+                    text = output.getvalue()
+                    device.close()
         except Exception:  # noqa: BLE001 -- malformed PDF, try the other reader
             text = ""
         if text.strip():
