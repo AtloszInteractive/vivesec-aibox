@@ -43,8 +43,10 @@ Stdlib only.
 import re
 
 import company_names
+import period_text
 import tablestore
 import value_compare
+import window_checks
 
 MIN_ROWS = 4            # fewer rows alike are no sign of a fault
 MIN_LOOKUP_ROWS = 3     # rows of one value against the keys' different source values
@@ -744,6 +746,161 @@ def collapse_receipt_gaps(gaps, output_rows=()):
         result = [gap for gap in result if gap not in parts]
         result.append(group["gap"])
     return result
+
+
+_TRIP_LOG = re.compile(r"utnyilvantartas|trip log|mileage log|fahrtenbuch|korebog")
+_DOCUMENTATION = re.compile(r"bizonylat|receipt|beleg|bilag|kvittering")
+_EXPENSE_AUDIT = re.compile(r"kikuldetes|business.travel|travel expenses?|dienstreis|rejseafregning|tjenesterejs|rejseudgift")
+_MISSING = re.compile(r"hianyz|missing|fehlt|fehlend|mangl|without|ohne|uden")
+_MORE_AUDIT_CHECKS = re.compile(
+    r"hatarido|deadline|frist|submission|benyujtas|approval|jovahagy|genehmigung|godkendelse")
+_UNIT_ALIASES = {
+    "km": r"km|kilomet(?:er|re)",
+    "night": r"ej(?:szaka)?|nights?|nacht|nachte|nat|naetter",
+    "day": r"nap|days?|tag(?:e)?|dag(?:e)?",
+}
+_RATE_CATEGORIES = {"km": "mileage", "night": "hotel", "day": "meal"}
+_CURRENCY = r"ft|huf|eur|usd|gbp|dkk|€|£|\$"
+_MEASURE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(" + "|".join(_UNIT_ALIASES.values()) + r")")
+_POLICY_RATE = re.compile(
+    r"(?<![\d.,])(\d{1,3}(?:[ .]\d{3})+|\d+(?:[.,]\d+)?)\s*(" + _CURRENCY +
+    r")\s*(?:/|per |pro |pr\. |je )\s*(" + "|".join(_UNIT_ALIASES.values()) + r")\b")
+_POLICY = re.compile(r"szabalyzat|policy|richtlinie|politik|reglement")
+
+
+def _measure_unit(value):
+    return next((key for key, pattern in _UNIT_ALIASES.items()
+                 if re.fullmatch(pattern, value)), None)
+
+
+def _audit_rates(texts):
+    policies = []
+    for _, text in texts or ():
+        folded = _fold(text)
+        if not (_POLICY.search(folded) and _LIMIT_WORD.search(folded) and
+                _DOCUMENTATION.search(folded) and _TRIP_LOG.search(folded)):
+            continue
+        found = {}
+        for number, currency, unit in _POLICY_RATE.findall(folded):
+            found.setdefault(_measure_unit(unit), set()).add(
+                (tablestore.norm_value(number), "huf" if currency == "ft" else currency))
+        if found:
+            policies.append(found)
+    if len(policies) != 1 or any(len(values) != 1 for values in policies[0].values()):
+        return {}
+    return {unit: next(iter(values)) for unit, values in policies[0].items()}
+
+
+def expense_audit(request, sources, catalog, texts):
+    """Recompute a receipt/limit-only travel audit from complete structured evidence.
+
+    Returns None when the source roles, period or rate units cannot be resolved. A
+    register's unused sequence numbers are not claims, and trip-log IDs are not receipts.
+    """
+    asked = _fold(request)
+    if not (_EXPENSE_AUDIT.search(asked) and _DOCUMENTATION.search(asked) and
+            _MISSING.search(asked) and _LIMIT_WORD.search(asked)) or _MORE_AUDIT_CHECKS.search(asked):
+        return None
+    rates = _audit_rates(texts)
+    if set(rates) != set(_RATE_CATEGORIES):
+        return None
+    meta = {e["name"]: e.get("source") or {} for e in catalog if e.get("kind") == "source"}
+    if any(m.get("truncated") for m in meta.values()):
+        return None
+    paths = {name: m.get("path") or m.get("file") or name for name, m in meta.items()}
+    people = {}
+    for name, _, rows in sources:
+        path = paths.get(name, name)
+        fields = [row[:2] for row in rows if len(row) == 2 and _EMPLOYEE.fullmatch(_fold(row[0]))]
+        for note in meta.get(name, {}).get("notes") or ():
+            key, sep, value = str(note).partition("|")
+            if sep and _EMPLOYEE.fullmatch(_fold(key)):
+                fields.append((key, value.strip()))
+        for _, person in fields:
+            if person:
+                people.setdefault(path, set()).add(str(person))
+
+    register, claims = [], []
+    for name, headers, rows in sources:
+        if meta.get(name, {}).get("summary_of"):
+            continue
+        heads = [_fold(h) for h in headers]
+        roles = [next((i for i, h in enumerate(heads) if pattern.search(h)), None)
+                 for pattern in (_EMPLOYEE, _RECEIPT_TYPE, _DATE, _AMOUNT, _RECEIPT_ID, _QUANTITY)]
+        person_at, kind_at, date_at, amount_at, proof_at, quantity_at = roles
+        if None in (kind_at, date_at, amount_at, proof_at):
+            continue
+        if quantity_at is None:
+            if person_at is not None and not _TRIP_LOG.search(heads[proof_at]):
+                register.append({(_fold(row[proof_at]), _fold(row[person_at])) for row in rows
+                                 if row[proof_at] and row[person_at]})
+            continue
+        path = paths.get(name, name)
+        owners = people.get(path, set())
+        if person_at is None and len(owners) != 1:
+            return None
+        currency = re.search(r"\b(?:ft|huf|eur|usd|gbp|dkk)\b|[€£$]", heads[amount_at])
+        if not currency:
+            return None
+        currency = "huf" if currency[0] == "ft" else currency[0]
+        for row in rows:
+            kind = row[kind_at]
+            if not kind or _NOTHING.fullmatch(_fold(kind)):
+                continue
+            day = window_checks._day(row[date_at])
+            amount = tablestore.norm_value(row[amount_at])
+            person = row[person_at] if person_at is not None else next(iter(owners))
+            if not day or not person or not isinstance(amount, (int, float)) or amount < 0:
+                return None
+            claims.append((person, kind, day, amount, currency, row[proof_at], row[quantity_at], path))
+    if len(register) != 1 or not register[0] or not claims:
+        return None
+    days = {claim[2] for claim in claims}
+    months = {(day.year, day.month) for day in days}
+    if any(item.kind in ("date", "range", "week", "quarter") for item in period_text.find(request)):
+        return None
+    period = period_text.Period.of(request, days)
+    if len(months) != 1 or period.month not in months:
+        return None
+    if any(int(match) != claims[0][2].year
+           for match in re.findall(r"\b(?:19|20)\d{2}\b", asked)):
+        return None
+    registered = register[0]
+    findings, mileage = [], {}
+    for person, kind, day, amount, currency, proof, quantity, path in claims:
+        category = _category(kind)
+        if not category:
+            return None
+        document = _fold(proof)
+        measure = _MEASURE.fullmatch(_fold(quantity))
+        if category == "mileage":
+            if not measure or _measure_unit(measure[2]) != "km":
+                return None
+            if not document or _REGISTER_ABSENCE.search(document) or _MISSING.search(document):
+                entry = mileage.setdefault((person, kind, path, currency), [[], 0, 0])
+                entry[0].append(day.isoformat())
+                entry[1] += float(measure[1].replace(",", "."))
+                entry[2] += amount
+        elif not document or _REGISTER_ABSENCE.search(document) or (document, _fold(person)) not in registered:
+            findings.append(("receipt", person, kind, day.isoformat(), quantity, amount,
+                             currency, proof, None, None, None, path))
+        unit = next((u for u, k in _RATE_CATEGORIES.items() if k == category), None)
+        if unit:
+            rate, policy_currency = rates[unit]
+            if not measure or _measure_unit(measure[2]) != unit or currency != policy_currency:
+                return None
+            count = float(measure[1].replace(",", "."))
+            if count <= 0:
+                return None
+            excess = round(amount - count * rate, 2)
+            if excess > 0:
+                findings.append(("limit", person, kind, day.isoformat(), quantity, amount,
+                                 currency, proof, round(amount / count, 2), rate, excess, path))
+    for (person, kind, path, currency), (dates, count, amount) in mileage.items():
+        span = " – ".join(dict.fromkeys((min(dates), max(dates))))
+        findings.append(("trip_log", person, kind, span, "%g km" % count, amount,
+                         currency, None, None, None, None, path))
+    return findings
 
 
 def required_receipt_gaps(outputs, sources, texts=(), collapse=True):

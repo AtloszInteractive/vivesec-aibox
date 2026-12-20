@@ -583,6 +583,67 @@ class AgentTest(unittest.TestCase):
         return office_agent.run(request, store, "WORK PACK", texts, model=model,
                                 lang="Hungarian", methods=False, rules=False)
 
+    def test_expense_audit_replaces_wrong_details_and_dependent_summary(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("receipts", ["Employee", "Date", "Receipt number", "Type", "Amount (EUR)"], [
+            ["Avery", "2028-04-04", "EXP-81", "invoice", 190],
+            ["Blake", "2028-04-04", "EXP-85", "ticket", 24],
+        ])
+        store.load("fields", [None, None], [["Employee", "Avery"]],
+                   source={"path": "trip.docx"})
+        columns = ["Date", "Expense type", "Receipt / trip log", "Quantity", "Amount (EUR)"]
+        store.load("lines", columns, [
+            ["2028-04-04", "Hotel", "EXP-81", "2 nights", 190],
+            ["2028-04-04", "Taxi", "EXP-83", "1 pc", 34],
+        ], source={"path": "trip.docx"})
+        store.load("sheet", columns, [
+            ["2028-04-04", "Train", "EXP-85", "1 pc", 24],
+            ["2028-04-04", "Mileage", "LOG-16", "10 km", 5],
+            ["2028-04-05", "Mileage", "Not attached", "14 km", 7],
+            ["2028-04-06", "Mileage", "Not attached", "16 km", 8],
+        ], source={"path": "trip.xlsx", "notes": ["Employee | Blake"]})
+        texts = [("policy.pdf", "Travel policy: expense limits. Hotel 90 EUR per night; "
+                  "meal 45 EUR per day; mileage 0.5 EUR/km with a trip log. Receipts are required.")]
+        request = "Review April 2028 business travel expense claims for a missing receipt or exceeded limit."
+        model = ScriptedModel(plan(
+            step("details", "exception list", uses=["receipts"], output=True, title="Missing receipts"),
+            step("summary", "summarize the findings", uses=["details"], output=True, title="Audit summary")),
+            sql("SELECT employee, receipt_number, 'missing' AS verdict FROM receipts"),
+            sql("SELECT employee, COUNT(*) AS violations FROM details GROUP BY employee"))
+        result = office_agent.run(request, store, "WORK PACK", texts, model=model,
+                                  lang="English", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        [table] = result["tables"]
+        rows = {row[0]: row[1:] for row in table["rows"]}
+        self.assertEqual(len(table["rows"]), 3)
+        self.assertEqual(rows["Missing receipt"][:6], ["Avery", "Taxi", "2028-04-04",
+                         "1 pc", "34 EUR", "EXP-83"])
+        self.assertEqual(rows["Limit exceeded"][5], "95 EUR per unit; limit 90 EUR; excess 10 EUR")
+        self.assertEqual(rows["Missing trip log"][3:5], ["30 km", "15 EUR"])
+        report = task_report.describe(result, model=ScriptedModel(), store=store, texts=texts)
+        self.assertEqual(len(report["tables"]), 1)
+        self.assertEqual(report["editor"]["status"], "none")
+        self.assertIn("verified against the source", report["controls"][0]["rule"])
+        self.assertEqual(task_report.word_columns(report["tables"][0])[0], list(range(8)))
+        self.assertTrue(task_report.render_pdf(report).startswith(b"%PDF-"))
+
+    def test_expense_audit_does_not_replace_results_with_unresolved_units_or_period(self):
+        register = ("register", ["Employee", "Date", "Receipt", "Item", "Amount (EUR)"],
+                    [["Avery", "2028-04-01", "EXP-81", "invoice", 90]])
+        claims = ("claims", ["Employee", "Date", "Receipt", "Item", "Amount (EUR)", "Quantity"],
+                  [["Avery", "2028-04-01", "EXP-81", "Hotel", 90, "1 day"]])
+        texts = [("p", "Travel policy: hotel limit 90 EUR/night, meals 45 EUR/day, "
+                  "mileage 0.5 EUR/km with a trip log and receipt.")]
+        request = "Review business travel for missing receipts or limits exceeded."
+        self.assertIsNone(uniform_checks.expense_audit(request, [register, claims], [], texts))
+        claims[2][0][-1] = "1 night"
+        self.assertEqual(uniform_checks.expense_audit(request, [register, claims], [], texts), [])
+        self.assertIsNone(uniform_checks.expense_audit(
+            request + " In April 2027.", [register, claims], [], texts))
+        self.assertIsNone(uniform_checks.expense_audit(
+            request + " In March.", [register, claims], [], texts))
+
     def test_no_processor_matched_is_partial(self):
         contracts = ("contracts", ["Szám", "Partner"],
                      [["AFSZ-01", "a(z) Példa Bérszámfejtő Kft. (adatfeldolgozó)"],

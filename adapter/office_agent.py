@@ -1751,6 +1751,7 @@ class Task:
         self.before = list(before or [])
         self.restored = []
         self.before_trim = []
+        self._expense_audit_rebuilt = False
         # R-M16: the output is a presentation or a document the box writes from the
         # documents' text (prose_task): a plan without steps is a valid answer.
         self.prose = bool(prose)
@@ -3976,13 +3977,57 @@ class Task:
                          "request needs, computed without them: %s" % "; ".join(self.missing)}
         self._file_totals()
         self._restore_checklist(steps)
-        self._item_checks(steps)
-        self._trim_clear_rows(steps)
-        self._mend_missing_receipts(steps)
-        self._mend_missing_limits(steps)
-        self._content_checks(steps)
-        self._content_gate()
+        if not self._reconcile_expense_audit(steps):
+            self._item_checks(steps)
+            self._trim_clear_rows(steps)
+            self._mend_missing_receipts(steps)
+            self._mend_missing_limits(steps)
+            self._content_checks(steps)
+            self._content_gate()
         return self.result(steps)
+
+    def _reconcile_expense_audit(self, steps):
+        """Keep the checklist and its derived summaries on the same verified evidence."""
+        if self.plan is None or self._waiting() or self.sample or self.before or \
+                (self.stop or {}).get("code") == "cancelled":
+            return False
+        findings = uniform_checks.expense_audit(
+            self.request, item_checks._source_tables(self.store, self._own_tables()),
+            self.store.catalog(), self.sources)
+        if findings is None:
+            return False
+        lang = spelling.lang_code(self.lang) or "en"
+        title = task_report.phrase("expense_audit_title", lang)
+        headers = task_report.phrase("expense_audit_headers", lang).split("|")
+        rows = []
+        for reason, person, kind, day, quantity, amount, currency, proof, per_unit, rate, excess, path in findings:
+            currency = "Ft" if currency == "huf" and lang == "hu" else currency.upper()
+            evidence = proof
+            if reason == "limit":
+                evidence = task_report.phrase("expense_audit_limit_detail", lang,
+                                              actual=f"{per_unit:g} {currency}", limit=f"{rate:g} {currency}",
+                                              excess=f"{excess:g} {currency}")
+            rows.append([task_report.phrase("expense_audit_" + reason, lang), person, kind, day,
+                         quantity, f"{amount:g} {currency}", evidence, path.rsplit("/", 1)[-1]])
+        sql = "SELECT " + ", ".join('NULL AS "%s"' % h for h in headers) + " WHERE 0"
+        try:
+            made = self.store.query(sql, "expense_audit_findings")
+            if rows:
+                self.store.append_rows(made["name"], rows)
+        except TableError:
+            return False
+        for step in steps:
+            step["output"] = False
+        steps.append({"name": "expense_audit_findings", "title": title, "task": title,
+                      "uses": [], "output": True, "status": STEP_DONE, "table": made["name"],
+                      "rows": len(rows), "attempts": 1, "sql": None, "percent": [], "error": None})
+        self.plan.update(summary="", assumptions=[], not_covered=[])
+        self.controls.append({"name": "expense_audit_reconciled", "rule": title, "engine": True,
+                              "wording": {"key": "control_expense_audit_reconciled"},
+                              "rows": len(rows), "status": CHECK_FAILED})
+        self.stop = {"code": "incomplete", "message": "expense audit rebuilt from source records"}
+        self._expense_audit_rebuilt = True
+        return True
 
     def _trim_clear_rows(self, steps):
         """54/10 (AL13, O4 DE: a list titled "Fehlende Belege" held all 38 items, the fine ones
@@ -6395,7 +6440,7 @@ class Task:
             title, labels = office_recipes.localized(output, lang)
             return title, {column["name"]: label
                            for column, label in zip(output["columns"], labels)}
-        for record, output in self._recipe_outputs():
+        for record, output in (() if self._expense_audit_rebuilt else self._recipe_outputs()):
             try:
                 table = self.store.table(output["table"])
             except TableError:
@@ -6813,7 +6858,8 @@ class Task:
     def result(self, steps):
         waiting = self._waiting() and not self.stop
         tables = [] if waiting else self._output_tables(steps)
-        if tables and not any(table.get("working") for table in tables):
+        if tables and not self._expense_audit_rebuilt and not any(
+                table.get("working") for table in tables):
             tables += self._restored_tables()
         complete = (steps or self._recipe_outputs()) and \
             all(step["status"] == STEP_DONE for step in steps) and not self.stop and \
@@ -6829,6 +6875,7 @@ class Task:
             "refines_request": self.origin if self.before else "",
             "params": dict(self.params), "text": "", "tables": tables,
             "text_only": self.text_only,
+            "expense_audit_rebuilt": self._expense_audit_rebuilt,
             "plan_texts": self.plan_texts_cut,
             "before_trim": [dict(table, rows=[list(row) for row in table["rows"]])
                             for table in self.before_trim],
