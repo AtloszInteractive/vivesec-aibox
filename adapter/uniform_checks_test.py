@@ -278,6 +278,26 @@ class ClearRowsTest(unittest.TestCase):
                                "Taxi 2026. 11. 17. 6 800 B-2611-121")]
         self.assertEqual(uniform_checks.required_receipt_gaps([output], [register], texts), [])
 
+    def test_german_position_table_consolidates_pasztor_legs(self):
+        gaps = [
+            ("P\u00e1sztor M\u00e1rk", "Saj\u00e1t g\u00e9pkocsi km-t\u00e9r\u00edt\u00e9s",
+             "not attached", 7020, "2026-11-23", "claims"),
+            ("P\u00e1sztor M\u00e1rk", "Saj\u00e1t g\u00e9pkocsi km-t\u00e9r\u00edt\u00e9s",
+             "not attached", 7020, "2026-11-24", "claims")]
+        output = {"name": "Pr\u00fcfliste", "columns": [
+            "Mitarbeiter", "Position", "Datum", "Betrag", "Belegnummer", "Gesamtbefund"],
+            "rows": [["P\u00e1sztor M\u00e1rk", "Saj\u00e1t g\u00e9pkocsi km-t\u00e9r\u00edt\u00e9s",
+                       "2026-11-23", 7020, "not attached", "Beleg fehlt"], [
+                       "P\u00e1sztor M\u00e1rk", "Saj\u00e1t g\u00e9pkocsi km-t\u00e9r\u00edt\u00e9s",
+                       "2026-11-24", 7020, "not attached", "Beleg fehlt"]]}
+        second = dict(output, name="Beleg-Ausnahmen")
+        repairs = uniform_checks.receipt_claim_repairs(
+            [output, second], uniform_checks.receipt_claim_groups(gaps), "German")
+        self.assertEqual(len(repairs), 2)
+        self.assertTrue(all(repair["complete"] for repair in repairs))
+        self.assertEqual((repairs[0]["row"][2], repairs[0]["row"][3]),
+                         ("2026-11-23 - 2026-11-24", 14040))
+
     def test_required_limit_gap_reads_docx_markdown_employee_and_claim(self):
         texts = [
             ("policy.pdf", "Sz\u00e1ll\u00e1s\nlegfeljebb 32 000 Ft / \u00e9j"),
@@ -346,6 +366,19 @@ class ClearRowsTest(unittest.TestCase):
         self.assertEqual(uniform_checks.false_limit_rows([output], []),
                          [("Items exceeding policy limits", [1], 2)])
 
+    def test_o4_existing_limit_finding_uses_numeric_equality(self):
+        output = {"name": "Limits", "rows": [[
+            "Fodor \u00c1gnes", "Sz\u00e1ll\u00e1s", "2026-11-19", 76000, "2 \u00e9j", 32000, 12000]]}
+        sources = [("claims", ["Employee", "Item type", "Date", "Amount", "Quantity"], [[
+            "Fodor \u00c1gnes", "Sz\u00e1ll\u00e1s", "2026-11-19", 76000, "2 \u00e9j"]])]
+        texts = [("policy", "Sz\u00e1ll\u00e1s: legfeljebb 32 000 Ft/\u00e9j")]
+        self.assertEqual(uniform_checks.required_limit_gaps([output], sources, texts), [])
+        raw = [("policy", "Szállás: legfeljebb 32 000 Ft/éj"),
+               ("fodor.docx", "| **Munkavállaló** | Fodor Ágnes | "
+                              "| **Munkakör** | vezető | "
+                              "| Szállás | 2026. 11. 19. | Hotel | 2 éj | 76 000 |")]
+        self.assertEqual(uniform_checks.required_limit_gaps([output], [], raw), [])
+
     def test_o4_limit_excess_uses_all_units_not_only_one_night(self):
         claims = ("claims", ["Employee", "Expense type", "Date", "Amount", "Quantity",
                              "Receipt no."], [
@@ -365,7 +398,8 @@ class ClearRowsTest(unittest.TestCase):
             ("pasztor.xlsx", "Munkavállaló Pásztor Márk Munkakör szervizmérnök "
                               "2026. 11. 23. Eger 156 km 7 020 útnyilvántartás: nincs csatolva "
                               "2026. 11. 24. Eger 156 km 7 020 útnyilvántartás: nincs csatolva")])
-        self.assertEqual(len(receipt), 2)
+        self.assertEqual([(row[0], row[3], row[4]) for row in receipt], [
+            ("Pásztor Márk", 14040, "2026-11-23 - 2026-11-24")])
         policy = [("policy.pdf", "Sz\u00e1ll\u00e1s: 32 000 Ft/\u00e9j; "
                                   "saj\u00e1t g\u00e9pkocsi 45 Ft/km")]
         claim = [("fodor.docx", "Munkav\u00e1llal\u00f3 Fodor \u00c1gnes Munkak\u00f6r projektvezet\u0151 "
@@ -622,7 +656,72 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(result["before_trim"][0]["rows"], [])
         controls = [c for c in result["controls"]
                     if (c.get("wording") or {}).get("key") == "control_receipt_mended"]
-        self.assertEqual((len(controls), controls[0]["status"]), (1, office_agent.CHECK_PASSED))
+        self.assertEqual((len(controls), controls[0]["status"]), (1, office_agent.CHECK_FAILED))
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+
+    def test_duplicate_racz_findings_are_one_claim(self):
+        claims = ("claims", ["Employee", "Expense type", "Date", "Amount", "Receipt no."], [
+            ["R\u00e1cz D\u00e1niel", "Taxi", "2026-11-17", 6800, "B-2611-121"]])
+        register = ("receipt register", ["Receipt no.", "Type", "Employee"], [
+            ["B-1", "Accommodation", "P\u00e1sztor M\u00e1rk"],
+            ["B-2", "Taxi", "Fodor \u00c1gnes"]])
+        review = ("review", ["Employee", "Item type", "Date", "Amount", "Receipt no.", "Issue"], [
+            ["R\u00e1cz D\u00e1niel", "Taxi", "2026-11-17", 6800,
+             "B-2611-121", "Missing receipt"],
+            ["R\u00e1cz D\u00e1niel", "Taxi", "2026-11-17", 6800,
+             "B-2611-121", "Taxi policy requires invoice"]])
+        query = ('SELECT employee AS "Employee", item_type AS "Item type", date AS "Date", '
+                 'amount AS "Amount", receipt_no AS "Receipt no.", issue AS "Issue" FROM review')
+        result = self.run_task([claims, register, review], query,
+                               "Review missing receipts and exceeded limits.", title="Review")
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(len(result["tables"][0]["rows"]), 1)
+        self.assertEqual(result["tables"][0]["rows"][0][0], "R\u00e1cz D\u00e1niel")
+
+    def test_two_modeled_pasztor_legs_are_reformatted_as_one_claim(self):
+        claims = ("claims", ["Employee", "Expense type", "Date", "Amount", "Receipt no."], [
+            ["P\u00e1sztor M\u00e1rk", "Own-car mileage", "2026-11-23", 7020, "not attached"],
+            ["P\u00e1sztor M\u00e1rk", "Own-car mileage", "2026-11-24", 7020, "not attached"]])
+        register = ("receipt register", ["Receipt no.", "Type", "Employee"], [
+            ["B-1", "Accommodation", "P\u00e1sztor M\u00e1rk"],
+            ["B-2", "Taxi", "R\u00e1cz D\u00e1niel"]])
+        review = ("review", ["Employee", "Item type", "Date", "Amount", "Receipt no.", "Issue"], [
+            ["P\u00e1sztor M\u00e1rk", "Own-car mileage", "2026-11-23", 7020,
+             "not attached", "Missing trip log"],
+            ["P\u00e1sztor M\u00e1rk", "Own-car mileage", "2026-11-24", 7020,
+             "not attached", "Missing trip log"]])
+        query = ('SELECT employee AS "Employee", item_type AS "Item type", date AS "Date", '
+                 'amount AS "Amount", receipt_no AS "Receipt no.", issue AS "Issue" FROM review')
+        result = self.run_task([claims, register, review], query,
+                               "Review missing receipts and exceeded limits.", title="Review")
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["tables"][0]["rows"], [[
+            "P\u00e1sztor M\u00e1rk", "Own-car mileage", "2026-11-23 - 2026-11-24",
+            14040, "not attached", "a bizonylat nem szerepel a nyilv\u00e1ntart\u00e1sban"]])
+        control = next(c for c in result["controls"]
+                       if (c.get("wording") or {}).get("key") == "control_receipt_mended")
+        self.assertEqual(control["status"], office_agent.CHECK_PASSED)
+
+    def test_wrong_fodor_limit_is_corrected_in_place_and_stays_partial(self):
+        claims = ("claims", ["Employee", "Item type", "Date", "Amount", "Quantity"], [[
+            "Fodor Agnes", "Accommodation", "2026-11-19", 76000, "2 nights"]])
+        review = ("review", ["Employee", "Item type", "Date", "Amount", "Quantity",
+                              "Unit limit", "Excess", "Issue"], [[
+            "Fodor Agnes", "Accommodation", "2026-11-19", 76000, "2 nights", 32000,
+            44000, "Limit exceeded by 44000"]])
+        query = ('SELECT employee AS "Employee", item_type AS "Item type", date AS "Date", '
+                 'amount AS "Amount", quantity AS "Quantity", unit_limit AS "Unit limit", '
+                 'excess AS "Excess", issue AS "Issue" FROM review')
+        result = self.run_task([claims, review], query,
+                               "Review missing receipts and exceeded limits.", title="Review",
+                               texts=[("policy.pdf", "Accommodation: 32 000 per night")])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(len([t for t in result["tables"] if t["name"] == "Limit exceedances"]), 0)
+        self.assertEqual(result["tables"][0]["rows"][0][5:8],
+                         [32000.0, 12000.0, "Limit exceeded by 12000.0"])
+        control = next(c for c in result["controls"]
+                       if (c.get("wording") or {}).get("key") == "control_limit_mended")
+        self.assertEqual(control["status"], office_agent.CHECK_FAILED)
 
     def test_an_omitted_fodor_limit_gets_a_source_proven_table(self):
         claims = ("claims", ["Employee", "Item type", "Date", "Amount", "Quantity",
@@ -638,6 +737,10 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(table["rows"], [[
             "Fodor Agnes", "Accommodation", "2026-11-19", 76000, 2.0, 32000.0, 12000.0,
             "claims"]])
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        control = next(c for c in result["controls"]
+                       if (c.get("wording") or {}).get("key") == "control_limit_mended")
+        self.assertEqual(control["status"], office_agent.CHECK_FAILED)
 
     def test_no_model_output_gets_an_engine_missing_receipt_table(self):
         claims = ("claims", ["Employee", "Expense type", "Date", "Amount", "Receipt no."], [
@@ -678,7 +781,7 @@ class AgentTest(unittest.TestCase):
         result = self.run_task([claims, register, review], query,
                                "Review: where is a receipt missing or a limit exceeded?",
                                title="Review checklist")
-        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
         self.assertEqual(result["tables"][0]["rows"], [[
             "Pasztor Mark", "Missing receipt", "no receipt attached for own-car mileage"]])
         mended = next(table for table in result["tables"]
@@ -688,7 +791,7 @@ class AgentTest(unittest.TestCase):
             "a bizonylat nem szerepel a nyilvántartásban"]])
         controls = [c for c in result["controls"]
                     if (c.get("wording") or {}).get("key") == "control_receipt_mended"]
-        self.assertEqual((len(controls), controls[0]["status"]), (1, office_agent.CHECK_PASSED))
+        self.assertEqual((len(controls), controls[0]["status"]), (1, office_agent.CHECK_FAILED))
         self.assertFalse([c for c in result["controls"]
                           if (c.get("wording") or {}).get("key") == "control_receipt_missing"])
 

@@ -88,7 +88,7 @@ _RECEIPT_ID = re.compile(
 _EMPLOYEE = re.compile(
     r"\b(?:munkavallalo|employee|mitarbeiter|medarbejder)\b", re.IGNORECASE)
 _RECEIPT_TYPE = re.compile(
-    r"\b(?:tipus|tetel|typ|type|expense type|kategorie|art|category|kind|item)\b",
+    r"\b(?:tipus|tetel|typ|type|expense type|kategorie|position|art|category|kind|item)\b",
     re.IGNORECASE)
 _AMOUNT = re.compile(
     r"\b(?:osszeg(?: \(.*?\))?|amount|claimed amount|total amount|betrag|belob)\b",
@@ -158,6 +158,20 @@ def _document_person(text):
         if match:
             return match.group(1).strip(" |*\t")
     return ""
+
+
+def _row_has(row, value):
+    """A numeric cell matches source numerics despite int/float spelling."""
+    wanted = tablestore.norm_value(value)
+    if isinstance(wanted, (int, float)) and not isinstance(wanted, bool):
+        for cell in row:
+            current = tablestore.norm_value(cell)
+            if isinstance(current, (int, float)) and not isinstance(current, bool) and \
+                    float(current) == float(wanted):
+                return True
+        return False
+    folded = _fold(value)
+    return folded and folded in [_fold(cell) for cell in row]
 
 
 def _word_has(text, word):
@@ -550,6 +564,124 @@ def receipt_mend_rows(outputs, gaps, lang):
     return rows
 
 
+def receipt_claim_repairs(outputs, groups, lang):
+    """Existing component rows to replace with one canonical multi-leg finding."""
+    repairs = []
+    for group in groups or ():
+        person, kind, _, _, _, _ = group["gap"]
+        candidates = []
+        for output in outputs or ():
+            headers = [_fold(value) for value in (output.get("columns") or output.get("keys") or ())]
+            person_at = next((i for i, h in enumerate(headers) if _EMPLOYEE.search(h)), None)
+            type_at = next((i for i, h in enumerate(headers) if _RECEIPT_TYPE.search(h)), None)
+            if person_at is None or type_at is None:
+                continue
+            matches = []
+            for index, row in enumerate(output.get("rows") or ()):
+                cells = [_fold(cell) for cell in row]
+                if person_at >= len(row) or type_at >= len(row):
+                    continue
+                if _fold(row[person_at]) != _fold(person):
+                    continue
+                if _category(row[type_at]) != _category(kind):
+                    continue
+                if (_REGISTER_ABSENCE.search(" ".join(cells)) or
+                        any(_fold(part[3]) in cells and _fold(part[4]) in cells
+                            for part in group["parts"] for _ in (0,))):
+                    matches.append(index)
+            if matches:
+                candidates.append((len(matches), output, matches))
+        for _, output, indexes in candidates:
+            rows = output.get("rows") or ()
+            if len(indexes) == 1 and _receipt_group_shown(
+                    group, [_fold(cell) for cell in rows[indexes[0]]]):
+                continue
+            fitted = receipt_mend_rows([output], [group["gap"]], lang)
+            if not fitted:
+                continue
+            represented = []
+            for part in group["parts"]:
+                represented.append(any(_fold(part[3]) in [_fold(cell) for cell in rows[index]] and
+                                       _fold(part[4]) in [_fold(cell) for cell in rows[index]]
+                                       for index in indexes))
+            repairs.append({"title": str(output.get("name") or ""), "indexes": indexes,
+                            "row": fitted[0][1], "source": group["gap"][-1],
+                            "complete": all(represented)})
+    return repairs
+
+
+def receipt_duplicate_rows(outputs, gaps):
+    """Repeated rows of the same source-proven receipt claim, keeping the first one."""
+    found = []
+    for gap in gaps or ():
+        person, kind, receipt, amount, date, _ = gap
+        candidates = []
+        for output in outputs or ():
+            headers = [_fold(value) for value in (output.get("columns") or output.get("keys") or ())]
+            person_at = next((i for i, h in enumerate(headers) if _EMPLOYEE.search(h)), None)
+            type_at = next((i for i, h in enumerate(headers) if _RECEIPT_TYPE.search(h)), None)
+            if person_at is None or type_at is None:
+                continue
+            matches = []
+            for index, row in enumerate(output.get("rows") or ()):
+                cells = [_fold(cell) for cell in row]
+                if person_at >= len(row) or type_at >= len(row):
+                    continue
+                if _fold(row[person_at]) != _fold(person) or \
+                        _category(row[type_at]) != _category(kind):
+                    continue
+                if (amount is None or _fold(amount) in cells) and \
+                        (date is None or _fold(date) in " ".join(cells)) and                         (_REGISTER_ABSENCE.search(" ".join(cells)) or
+                         (_fold(receipt) and _fold(receipt) in cells)):
+                    matches.append(index)
+            if len(matches) > 1:
+                candidates.append((len(matches), output, matches))
+        for _, output, matches in candidates:
+            found.append({"title": str(output.get("name") or ""),
+                          "indexes": sorted(matches[1:], reverse=True), "n": len(matches) - 1})
+    return found
+
+
+def limit_mend_rows(outputs, gaps):
+    """Correct an existing limit row instead of adding a duplicate finding."""
+    repairs = []
+    for gap in gaps or ():
+        person, kind, _, amount, date, source, _, rate, excess = gap
+        for output in outputs or ():
+            headers = [_fold(value) for value in (output.get("columns") or output.get("keys") or ())]
+            roles = {
+                "person": next((i for i, h in enumerate(headers) if _EMPLOYEE.search(h)), None),
+                "type": next((i for i, h in enumerate(headers) if _RECEIPT_TYPE.search(h)), None),
+                "amount": next((i for i, h in enumerate(headers) if _AMOUNT.search(h)), None),
+                "date": next((i for i, h in enumerate(headers) if _DATE.search(h)), None),
+            }
+            excess_at = next((i for i, h in enumerate(headers) if re.search(
+                r"excess|difference|abweich|uber.*betrag|tullep|tullpes", h)), None)
+            rate_at = next((i for i, h in enumerate(headers) if _UNIT_RATE.search(h)), None)
+            if any(value is None for value in roles.values()) or excess_at is None:
+                continue
+            for index, original in enumerate(output.get("rows") or ()):
+                if roles["person"] >= len(original) or roles["type"] >= len(original):
+                    continue
+                if _fold(original[roles["person"]]) != _fold(person) or \
+                        _category(original[roles["type"]]) != _category(kind):
+                    continue
+                if not _row_has(original, amount) or not _row_has(original, date):
+                    continue
+                row = list(original)
+                old = row[excess_at] if excess_at < len(row) else None
+                row[excess_at] = excess
+                if rate_at is not None and rate_at < len(row):
+                    row[rate_at] = rate
+                if old not in (None, ""):
+                    for at, cell in enumerate(row):
+                        if isinstance(cell, str) and at != excess_at:
+                            row[at] = cell.replace(str(old), str(excess))
+                repairs.append({"title": str(output.get("name") or ""), "index": index,
+                                "row": row, "source": source})
+    return repairs
+
+
 def default_receipt_rows(gaps, lang):
     """Standalone six-column rows when no model output table can hold a finding."""
     reasons = {
@@ -562,7 +694,59 @@ def default_receipt_rows(gaps, lang):
             for person, kind, receipt, amount, date, _ in gaps]
 
 
-def required_receipt_gaps(outputs, sources, texts=()):
+def receipt_claim_groups(gaps):
+    """One source finding for a multi-leg claim, currently own-car mileage."""
+    grouped = {}
+    for gap in gaps or ():
+        person, kind, receipt, amount, date, source = gap
+        if _category(kind) != "mileage" or not _REGISTER_ABSENCE.search(str(receipt or "")):
+            continue
+        key = (_fold(person), _fold(source))
+        grouped.setdefault(key, []).append(gap)
+    groups = []
+    for parts in grouped.values():
+        if len(parts) < 2:
+            continue
+        person, kind, receipt, _, _, source = parts[0]
+        amounts = [tablestore.norm_value(part[3]) for part in parts]
+        amount = sum(value for value in amounts if isinstance(value, (int, float))) or None
+        dates = sorted(str(part[4]) for part in parts if part[4] is not None)
+        date = dates[0] if len(dates) == 1 else "%s - %s" % (dates[0], dates[-1])
+        groups.append({"gap": (person, kind, receipt, amount, date, source), "parts": parts})
+    return groups
+
+
+def _receipt_group_shown(group, cells):
+    person, kind, _, amount, date, _ = group["gap"]
+    if _fold(person) not in cells or not any(_category(cell) == _category(kind) for cell in cells):
+        return False
+    if not _REGISTER_ABSENCE.search(" ".join(cells)):
+        return False
+    if amount is not None and _fold(amount) not in cells:
+        return False
+    dates = [str(part[4]) for part in group["parts"] if part[4] is not None]
+    return any(_fold(day) in cells for day in dates) or _fold(date) in cells
+
+
+def collapse_receipt_gaps(gaps, output_rows=()):
+    """Collapse multi-leg receipt gaps, unless the combined finding is already shown."""
+    groups = receipt_claim_groups(gaps)
+    if not groups:
+        return list(gaps or ())
+    result = list(gaps or ())
+    for group in groups:
+        parts = set(group["parts"])
+        if not parts.intersection(result):
+            continue
+        if any(_receipt_group_shown(group, cells) for cells in output_rows or ()):
+            result = [gap for gap in result if gap not in parts]
+            continue
+        result = [gap for gap in result if gap not in parts]
+        result.append(group["gap"])
+    return result
+
+
+def required_receipt_gaps(outputs, sources, texts=(), collapse=True):
     """Missing source receipts that no result row names as a finding."""
     chosen = _receipt_register(sources)
     if chosen is None:
@@ -678,7 +862,7 @@ r"nicht vorhanden|fehlt|ikke vedh[aæ]ftet|mangler)", flat):
                     amount, date, path)
             if item not in needed:
                 needed.append(item)
-    return needed[:16]
+    return (collapse_receipt_gaps(needed, output_rows) if collapse else needed)[:16]
 
 
 _LIMIT_WORD = re.compile(
@@ -887,9 +1071,11 @@ def required_limit_gaps(outputs, sources, texts):
             if excess <= 0:
                 continue
             date = row[roles["date"]]
-            shown = any(_fold(person) in cells and _fold(kind) in cells and
-                        _fold(amount) in cells and _fold(date) in cells and
-                        _fold(excess) in cells for cells in output_rows)
+            shown = any(_fold(person) in [_fold(cell) for cell in row] and
+                        _fold(kind) in [_fold(cell) for cell in row] and
+                        _row_has(row, amount) and _row_has(row, date) and
+                        _row_has(row, excess)
+                        for output in outputs or () for row in output.get("rows") or ())
             if not shown:
                 needed.append((person, kind, None, amount, date, name,
                                quantity, rate, excess))
@@ -911,8 +1097,9 @@ def required_limit_gaps(outputs, sources, texts):
             date = re.sub(r"\s*", "", date).replace(".", "-")
             item = (person, "Sz\u00e1ll\u00e1s", None, amount, date, path, quantity, rate, excess)
             if excess > 0 and item not in needed and not any(
-                    _fold(person) in cells and _fold(amount) in cells and _fold(excess) in cells
-                    for cells in output_rows):
+                    _fold(person) in [_fold(cell) for cell in row] and
+                    _row_has(row, amount) and _row_has(row, date) and _row_has(row, excess)
+                    for output in outputs or () for row in output.get("rows") or ()):
                 needed.append(item)
     return needed[:16]
 
