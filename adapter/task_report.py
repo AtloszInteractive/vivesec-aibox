@@ -128,7 +128,7 @@ FULL, EXTRACT, WORKBOOK, EMPTY = "full", "extract", "workbook", "empty"
 ROLE_DETAIL = "detail"
 
 DONE, PARTIAL, FAILED, QUESTION = "done", "partial", "failed", "question"
-STOP_CODES = ("model_error", "model_timeout", "model_context", "cancelled", "model_call_limit",
+STOP_CODES = ("prose_total", "model_error", "model_timeout", "model_context", "cancelled", "model_call_limit",
               "time_limit",
               "data_missing", "plan_invalid", "check_failed", "incomplete", "unverified",
               "refine_unverified", "refine_dropped", "no_text", "assumed", "letter_template")
@@ -313,6 +313,11 @@ TEXT = {
         "bad om at ændre eller udelade (se kontrollerne).",
         "Dem verfeinerten Ergebnis fehlt ein Teil des vorherigen Ergebnisses, dessen Änderung "
         "oder Weglassen die Verfeinerung nicht verlangt hat (siehe die Kontrollen)."),
+    "stop_prose_total": (
+        "The calculation finished, but a sentence of the report disagreed with a result table's total and was left out. The tables show the final values.",
+        "A számítás elkészült, de a jelentés egy mondata nem egyezett az eredménytábla végösszegével, ezért kihagytuk. A táblák a végleges értékeket mutatják.",
+        "Beregningen er færdig, men en sætning i rapporten stemte ikke overens med resultattabellens total og blev udeladt. Tabellerne viser de endelige værdier.",
+        "Die Berechnung ist abgeschlossen; ein Satz des Berichts stimmte jedoch nicht mit der Summe der Ergebnistabelle überein und wurde ausgelassen. Die Tabellen zeigen die endgültigen Werte."),
     "stop_other": ("The task stopped before it finished.",
                    "A feladat leállt, mielőtt elkészült.",
                    "Opgaven stoppede, før den blev færdig.",
@@ -3197,22 +3202,30 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
                          if len(missing) > MAX_MISSING_SHOWN else ""))
         if english:
             editor["english"] = list(english)
-            asks.append("Your %s text carries English words (%s): write them in %s."
-                        % ((LANG_NAMES[report["lang"]], ", ".join(english[:8]),
-                            LANG_NAMES[report["lang"]])))
+            if report["lang"] == "hu":
+                asks.append("Your Hungarian text carries English words (%s): write them "
+                            "in Hungarian." % ", ".join(english[:8]))
+            else:
+                asks.append("Your %s text carries words of another language or an orphaned "
+                            "fragment (%s): rewrite those sentences and table cells in %s."
+                            % (LANG_NAMES[report["lang"]], ", ".join(english[:8]),
+                               LANG_NAMES[report["lang"]]))
         prompt = " ".join(asks) + " Reply with the whole JSON object again."
     return found, translations
 
 
 def _english_words(report, found, prompt):
-    """Test 6 (V3): the English words of a Hungarian report's own text (title, summary,
-    sections, translations) that the request and the tables do not write
-    (answer_guard.english_words)."""
-    if report["lang"] != "hu":
+    """Words of another supported language in an editor's prose or table cells."""
+    lang = {"hu": "Hungarian", "en": "English", "da": "Danish", "de": "German"}.get(
+        report.get("lang"))
+    if lang not in answer_guard.LATIN_LANGS:
         return []
     texts = [value for _, value in _texts(found)] + [
         str(value) for value in (found.get("translations") or {}).values()]
-    return answer_guard.english_words("\n".join(text for text in texts if text), prompt)
+    text = "\n".join(value for value in texts if value)
+    base = answer_guard.english_words(text, prompt) if lang == "Hungarian" else []
+    return base + [word for word in answer_guard.mixed_words(text, lang, prompt)
+                   if word not in base]
 
 
 def _missing_translations(report, items, translations):

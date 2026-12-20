@@ -963,6 +963,16 @@ class CustomerTextTest(unittest.TestCase):
             self.assertIn("Üres 9", package.read("xl/worksheets/sheet1.xml").decode("utf-8"))
 
 
+class ReportedRecoveryTest(unittest.TestCase):
+    def test_report_total_failure_does_not_claim_the_task_was_stopped(self):
+        for lang, forbidden in (("hu", "A feladat le\u00e1llt"), ("en", "stopped before"),
+                                ("da", "stoppede, f\u00f8r"), ("de", "vor dem Abschluss")):
+            report = {"stop_code": "prose_total", "lang": lang}
+            text = tr._stop_reason(report)
+            self.assertNotIn(forbidden, text, lang)
+            self.assertTrue(text, lang)
+
+
 class PhaseLimitTest(unittest.TestCase):
     """AK16 follow-up: a phase after the calculation that ran out of its time leaves the
     result partial, naming the missing output in the report's language."""

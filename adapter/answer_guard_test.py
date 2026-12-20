@@ -50,6 +50,47 @@ class ForeignScriptTest(unittest.TestCase):
         self.assertFalse(guard.is_foreign_note("Megjegyzés: a műszak 480 perc."))
 
 
+class MixedLanguageTest(unittest.TestCase):
+    def test_function_word_markers_do_not_overlap_languages(self):
+        seen = {}
+        for lang, markers in guard._MIX_MARKERS.items():
+            for marker in markers:
+                self.assertNotIn(marker, seen, (marker, seen.get(marker), lang))
+                seen[marker] = lang
+
+    def test_customer_language_slips_in_prose_and_table_cells(self):
+        cases = (
+            ("285-h\u00f6z sikeresen amount was read", "Hungarian", ("was",)),
+            ("Ez az eredm\u00e9ny therefore now \u00e9rv\u00e9nyes.", "Hungarian",
+             ("therefore", "now")),
+            ("Das ist gut, but therefore falsch", "German", ("therefore",)),
+            ("| Another partner has an active lead protection for that customer |",
+             "German", ("has", "for", "that")),
+            ("Ez most nicht jetzt az eredm\u00e9ny.", "Hungarian", ("nicht", "jetzt")),
+            ("Telep\u00edt\u00e9s now", "English", ("Telep\u00edt\u00e9s",)),
+            ("Telep\u00edt\u00e9s jetzt", "German", ("Telep\u00edt\u00e9s",)),
+        )
+        for text, lang, expected in cases:
+            with self.subTest(text=text):
+                found = [item.lower() for item in guard.mixed_words(text, lang)]
+                self.assertTrue(all(word.lower() in found for word in expected), (text, found))
+
+    def test_german_was_is_not_an_english_switch(self):
+        self.assertEqual(guard.mixed_words("Was wird aktualisiert, und was wird geprüft?",
+                                           "German"), [])
+
+    def test_orphaned_bracketed_fragment_is_a_fault(self):
+        text = "K17: [, de ez csak a k\u00e9sz\u00fcl\u00e9kre vonatkozik, az adatt\u00e1rol\u00f3ra nem]"
+        self.assertIn("[orphaned fragment]", guard.mixed_words(text, "Hungarian"))
+
+    def test_source_quotes_product_names_and_technical_terms_are_not_faults(self):
+        allowed = 'A forr\u00e1s says "organization-wide lead protection", and the product is "Now AI".'
+        for text in ('Az id\u00e9zet: "organization-wide lead protection" [#1].',
+                     'A Now AI term\u00e9k neve Now AI.',
+                     '| organization-wide lead protection |'):
+            self.assertEqual(guard.mixed_words(text, "Hungarian", allowed), [], text)
+
+
 class InternalLabelTest(unittest.TestCase):
     def test_the_hungarian_label_takes_the_case_ending(self):
         for text, expected in (

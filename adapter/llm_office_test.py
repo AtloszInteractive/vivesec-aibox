@@ -665,6 +665,18 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertEqual(answer, "A szabály azonban egyértelmű [#1].")
         self.assertIn(llm.ENGLISH_FIXED_LABEL, backend)
 
+    def test_a_mixed_language_table_cell_is_written_again(self):
+        bad = ("| Status | Hinweis |\n|---|---|\n| Partner | Another partner already has an "
+               "active lead protection for that customer |")
+        good = ("| Status | Hinweis |\n|---|---|\n| Partner | Ein anderer Partner hat bereits "
+                "einen aktiven Leadschutz f\u00fcr diesen Kunden. |")
+        answer, backend, calls = self.generate([bad, good], lang="German", office=OFFICE,
+                                               question="Welche Partner sind gesch\u00fctzt?")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("table cell", calls[1])
+        self.assertEqual(answer, good)
+        self.assertIn(llm.ENGLISH_LABEL, backend)
+
     def test_an_answer_without_accents_is_asked_again_then_noted(self):
         # test 9 (X38, UC37 Q2): the whole answer came without its accents
         good = "Az ingatlan a záráskor egyik szerződési feltételnek sem felel meg, mert a " \

@@ -1951,24 +1951,23 @@ def _name_check(call, content, ec, ed, script_lang, question, allowed):
 
 
 def _english_words(content, lang, question, allowed):
-    """The English words of a Hungarian answer's sentences (answer_guard.english_words,
-    test 6 V3), with the runs of English words and the German words the dictionaries tell
-    (spelling.foreign_words, test 8 X6); none when the question names a language or asks
-    for a translation."""
-    if not content or lang != "Hungarian" or answer_guard.names_language(question):
+    """Words/fragments of another supported language in the answer's prose and table cells."""
+    if not content or lang not in answer_guard.LATIN_LANGS or \
+            answer_guard.names_language(question):
         return []
-    found = answer_guard.english_words(content, allowed)
+    found = answer_guard.english_words(content, allowed) if lang == "Hungarian" else []
+    mixed = answer_guard.mixed_words(content, lang, allowed)
+    found += [word for word in mixed if word not in found]
     return found + [word for word in spelling.foreign_words(content, lang, allowed)
                     if word not in found]
 
 
 def _wording_faults(content, lang, question, allowed):
-    """The weight of the wording faults of a Hungarian answer the guard asks again for:
-    each English word 1, no accents 5, a conclusion against its own table 3."""
+    """Weight of a mixed-language or (for Hungarian) malformed wording answer to retry."""
+    faults = len(_english_words(content, lang, question, allowed))
     if lang != "Hungarian" or answer_guard.names_language(question):
-        return len(_english_words(content, lang, question, allowed))
-    return len(_english_words(content, lang, question, allowed)) + \
-        5 * answer_guard.unaccented(content, allowed) + \
+        return faults
+    return faults + 5 * answer_guard.unaccented(content, allowed) + \
         3 * bool(answer_guard.contradiction(content))
 
 
@@ -2261,7 +2260,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                                       % [t[:2] for t in totals], totals))
             if found))
         rules = ([answer_guard.retry_rule(script_lang)] if foreign else []) + \
-            ([answer_guard.english_rule(script_lang, english)] if english else []) + \
+            ([(answer_guard.english_rule(script_lang, english) if script_lang == "Hungarian"
+               else answer_guard.mixed_rule(script_lang, english))] if english else []) + \
             ([answer_guard.accent_rule()] if bare else []) + \
             ([answer_guard.consistency_rule(clash)] if clash else []) + \
             ([arith_rule(wrong)] if wrong else []) + \
