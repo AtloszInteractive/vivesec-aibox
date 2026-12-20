@@ -177,6 +177,7 @@ import point_matrix
 import reasoning_regen
 import repeated_rows
 import renewed_items
+import returns_checks
 import requirement_register
 import source_instruction
 import secondary_source
@@ -4511,6 +4512,7 @@ class Task:
                             if finding["name"].startswith(("item_tolerance_",
                                                               "item_tolerance_detail_"))
                             and finding["name"] not in names)
+        return_findings, repaired_returns = self._mend_return_categories(steps)
         # what remains of the content checks the reviewer got, _content_checks reports
         findings = [finding for finding in findings
                     if not finding["name"].startswith("content_")]
@@ -4535,6 +4537,34 @@ class Task:
             if not self.stop:
                 self.stop = {"code": "incomplete", "message":
                              "sheet-period figures were corrected from the file's total row"}
+        if return_findings:
+            titles = ", ".join(dict.fromkeys(item["title"] for item in return_findings))
+            changed = len(repaired_returns)
+            flagged = [item for item in return_findings if not item.get("repairable")]
+            if changed:
+                self.controls.append({
+                    "name": "return_categories_mended", "rule":
+                    "return-reason category counts were replaced from the source rows: %s" % titles,
+                    "uses": [], "engine": True,
+                    "wording": {"key": "control_return_categories_mended", "table": titles},
+                    "sql": None, "table": None, "rows": changed,
+                    "sample": None, "status": CHECK_FAILED, "error": None, "unchecked": None})
+            if flagged:
+                unknown = ", ".join(dict.fromkeys(str(label) for item in flagged
+                                                 for label in item.get("unmapped") or []))
+                self.controls.append({
+                    "name": "return_categories_unmapped", "rule":
+                    "return-reason categories are not covered by the built-in vocabulary: %s" %
+                    (unknown or titles),
+                    "uses": [], "engine": True,
+                    "wording": {"key": "control_return_categories_unmapped",
+                                "table": titles, "items": unknown or titles},
+                    "sql": None, "table": None, "rows": len(flagged),
+                    "sample": None, "status": CHECK_FAILED, "error": None,
+                    "unchecked": None})
+            if not self.stop:
+                self.stop = {"code": "incomplete",
+                             "message": "return-reason categories need review: %s" % titles}
         if repaired_due:
             items = ", ".join("%s: %s" % (item, day.isoformat())
                               for item, day in repaired_due)
@@ -4641,6 +4671,35 @@ class Task:
         return [{"title": step["title"] or step["name"], "table": step["table"]}
                 for step in steps
                 if step["output"] and step["status"] == STEP_DONE and step["table"]]
+
+    def _mend_return_categories(self, steps):
+        """Correct mapped summaries; add an engine table for genuinely custom groupings."""
+        found = returns_checks.summaries(self.store, self._grouped_outputs(steps), self.lang)
+        repaired = returns_checks.mend(self.store, found)
+        for number, item in enumerate(found, 1):
+            if item.get("repairable"):
+                continue
+            name = "return_category_check_%d" % number
+            try:
+                added = returns_checks.supplemental(self.store, item, name)
+            except TableError:
+                continue
+            lang = spelling.lang_code(self.lang) or "en"
+            titles = {"hu": "Ellenőrzött visszaküldési kategóriák",
+                      "da": "Kontrollerede returkategorier",
+                      "de": "Geprüfte Rücksendekategorien",
+                      "en": "Verified return categories"}
+            steps.append({
+                "name": added["name"], "title": titles[lang],
+                "task": "Show the engine-computed return categories.", "uses": [item["source"]],
+                "output": True, "status": STEP_DONE, "table": added["name"],
+                "rows": added["row_count"], "sql": self.store.trace()[-1]["sql"],
+                "attempts": 1, "respelt": [], "percent": [], "guarded": False,
+                "regenerated": False, "restored": False, "overlooked": False,
+                "piped": False, "points": [], "repeated": False, "error": None,
+            })
+            repaired.append(dict(item, supplemental=added["name"]))
+        return found, repaired
 
     def _mend_groups(self, steps, findings):
         """52/3 (AJ3): a group of the rows with no key that the reviewer left is set right

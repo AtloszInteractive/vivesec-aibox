@@ -146,6 +146,42 @@ class WrongTest(unittest.TestCase):
         self.assertEqual([item["fix"] for item in found], [None])
         self.assertEqual(count_claims.repair(text, found), (text, 0))
 
+    def test_named_category_counts_are_repaired_from_the_table(self):
+        tables = [{"name": "Return reasons", "columns": ["Category", "Count"], "rows": [
+            ["Size / fit", 10], ["Manufacturing defect", 5], ["Colour differs", 4],
+        ]}]
+        text = "Manufacturing defect 4; Colour differs 3."
+        wrong = count_claims.wrong(text, tables)
+        self.assertEqual({item["noun"]: item["fix"] for item in wrong},
+                         {"Manufacturing defect": 5, "Colour differs": 4})
+        self.assertEqual(count_claims.repair(text, wrong)[0],
+                         "Manufacturing defect 5; Colour differs 4.")
+
+    def test_a_shared_count_claim_for_named_products_is_not_guessed(self):
+        tables = [{"name": "Returns by product", "columns": ["Product", "Count"], "rows": [
+            ["Gerecse softshell coat", 9], ["M\u00e1tra fleece", 4],
+            ["Pilis hiking boot", 5],
+        ]}]
+        text = ("The Gerecse softshell coat, M\u00e1tra fleece and Pilis hiking boot each account "
+                "for 4-4 items.")
+        wrong = count_claims.wrong(text, tables)
+        self.assertTrue(any(item["fix"] is None for item in wrong))
+        self.assertTrue(any(item["noun"] == "Gerecse softshell coat" for item in wrong))
+
+    def test_a_category_by_product_table_does_not_contradict_a_global_count(self):
+        tables = [
+            {"name": "Global reasons", "columns": ["Category", "Count"],
+             "rows": [["Quality defect", 5], ["Sizing", 8]]},
+            {"name": "Reasons by product", "columns": ["Product", "Category", "Count"],
+             "rows": [["Coat", "Quality defect", 1], ["Boot", "Quality defect", 2]]},
+        ]
+        self.assertEqual(count_claims.wrong("Quality defect 5 returns.", tables), [])
+
+    def test_a_calendar_year_is_not_a_named_count(self):
+        tables = [{"name": "Returns", "columns": ["Category", "Return count"],
+                   "rows": [["Size", 8], ["Defect", 5]]}]
+        self.assertEqual(count_claims.wrong("Returns in November 2026.", tables), [])
+
     def test_generic_return_records_are_held_to_the_output_rows(self):
         tables = [{"name": "Returns", "columns": ["Product", "Reason", "Refund"],
                    "rows": [[str(i), "Small", 1] for i in range(10)]}]

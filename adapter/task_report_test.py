@@ -483,6 +483,33 @@ class DescribeTest(unittest.TestCase):
         self.assertFalse(any("counts the tables do not" in call["user"]
                              for call in model.calls))
 
+    def test_named_prose_count_mismatches_are_mended_and_make_the_result_partial(self):
+        result = fake_result(controls=[])
+        result["tables"] = [{
+            "name": "Return reasons", "table": "return_reasons", "origin": "plan",
+            "step": "return_reasons", "columns": ["Category", "Count"],
+            "keys": ["category", "count"], "formats": None,
+            "rows": [["Manufacturing defect", 5], ["Colour differs", 4]],
+        }, {
+            "name": "Returns by product", "table": "return_products", "origin": "plan",
+            "step": "return_products", "columns": ["Product", "Count"],
+            "keys": ["product", "count"], "formats": None,
+            "rows": [["Gerecse coat", 9], ["M\u00e1tra fleece", 4], ["Pilis boot", 5]],
+        }]
+        wrong = editor(summary="Manufacturing defect 4; Colour differs 3.", sections=[{
+            "heading": "Products", "text": "Gerecse coat, M\u00e1tra fleece and Pilis boot "
+            "each account for 4-4 items.", "tables": ["t4"],
+        }])
+        model = agent_test.ScriptedModel(wrong, wrong)
+        report = tr.describe(result, model)
+        self.assertEqual(report["summary"], "Manufacturing defect 5; Colour differs 4.")
+        self.assertEqual(report["sections"][0]["text"], "")
+        self.assertEqual(report["status"], tr.PARTIAL)
+        self.assertEqual(result["status"], tr.PARTIAL)
+        self.assertTrue(any(control.get("wording", {}).get("key") == "control_prose_count"
+                            and control["status"] == "failed"
+                            for control in report["controls"]))
+
     def test_a_prose_total_or_currency_against_the_result_is_failed_not_rewritten(self):
         result = fake_result(controls=[])
         result["tables"] = [{

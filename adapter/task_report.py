@@ -998,6 +998,21 @@ TEXT = {
         "{table}: a hibás esedékességeket a forrás alapján javítottuk ({items})",
         "{table}: forkerte forfaldsdatoer blev rettet ud fra kilden ({items})",
         "{table}: falsche Fälligkeitstermine wurden anhand der Quelle korrigiert ({items})"),
+    "control_prose_count": (
+        "the prose count {claim} disagrees with a result table",
+        "a sz\u00f6veges {claim} darabsz\u00e1m elt\u00e9r az eredm\u00e9nyt\u00e1bl\u00e1t\u00f3l",
+        "det tekstlige antal {claim} afviger fra en resultattabel",
+        "die Textangabe {claim} weicht von einer Ergebnistabelle ab"),
+    "control_return_categories_unmapped": (
+        "{table}: custom return-reason categories were not overwritten; the built-in vocabulary does not cover {items}",
+        "{table}: az egyedi visszaküldési kategóriákat nem írtuk felül; a beépített szótár nem fedi le ezeket: {items}",
+        "{table}: tilpassede returarsager blev ikke overskrevet; det indbyggede ordforråd dækker ikke {items}",
+        "{table}: benutzerdefinierte Rücksendegründe wurden nicht überschrieben; der Wortschatz deckt {items} nicht ab"),
+    "control_return_categories_mended": (
+        "{table}: return-reason categories were recomputed from the source rows",
+        "{table}: a visszak\u00fcld\u00e9si okok kateg\u00f3ri\u00e1t a forr\u00e1ssorokb\u00f3l \u00fajrasz\u00e1moltuk",
+        "{table}: returarsagskategorier blev genberegnet ud fra kilder\u00e6kkerne",
+        "{table}: die Kategorien der R\u00fccksendegr\u00fcnde wurden aus den Quelldaten neu berechnet"),
     "control_due_stale": (
         "{table}: an item superseded by a newer record is not marked due ({items})",
         "{table}: az újabb irat által felülírt tétel nem szerepel esedékesként ({items})",
@@ -3201,6 +3216,31 @@ def _settle_table_period_claims(report, result, found, store):
             "message": "the report prose percentage disagrees with its result table",
         }
     return wrong
+def _settle_count_claims(report, result):
+    """A count contradiction makes the result partial even when code repairs/removes it."""
+    editor = report["editor"]
+    claims = editor.get("count_claims_found") or []
+    if not claims and not editor.get("counts_fixed") and not editor.get("count_claims"):
+        return
+    for index, claim in enumerate(claims or ["count mismatch"]):
+        report["controls"].append({
+            "name": "prose_count_%d" % (index + 1),
+            "rule": "the prose count %s disagreed with a named result row" % claim,
+            "uses": [], "engine": True,
+            "wording": {"key": "control_prose_count", "claim": claim},
+            "sql": None, "table": None, "rows": 1, "sample": None,
+            "status": "failed", "error": None, "unchecked": None,
+        })
+    report.update(status=PARTIAL, status_line=phrase("status_partial", report["lang"]))
+    if not report.get("stop_code"):
+        report["stop_code"] = "prose_count"
+        report["stopped"] = "the report prose disagreed with a result table's counts"
+    result["status"] = PARTIAL
+    if not isinstance(result.get("error"), dict) or report.get("stop_code") == "prose_count":
+        result["error"] = {
+            "code": "prose_count",
+            "message": "the report prose disagreed with a result table's counts",
+        }
 
 
 def _rewrite(found, where, change):
@@ -3273,7 +3313,14 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
         editor["error"] = None
         translations.update(candidate["translations"])
         found = candidate
-        _fix_counts(found, report, _counts(found, report), editor)
+        first_counts = _counts(found, report)
+        for wrong_items in first_counts.values():
+            for item in wrong_items:
+                claim = "%s %s" % (item["said"], item["noun"])
+                editor.setdefault("count_claims_found", [])
+                if claim not in editor["count_claims_found"]:
+                    editor["count_claims_found"].append(claim)
+        _fix_counts(found, report, first_counts, editor)
         total, bad = _check(found, grounding)
         if report["number_check"]["first"] is None:
             report["number_check"]["first"] = {
@@ -3662,6 +3709,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
         _settle_total_claims(report, result, found)
         _settle_table_period_claims(report, result, found, store)
         _settle_identifier_claims(report, result, found)
+        _settle_count_claims(report, result)
         report["title"] = replace_names(found["title"], names)
         report["summary"] = replace_table_refs(replace_names(found["summary"], names), report)
         for section in found["sections"]:

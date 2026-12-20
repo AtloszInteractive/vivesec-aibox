@@ -47,6 +47,9 @@ VALUE_ENDING = 3        # letters an inflected value may add ("rote", "roten" fo
 POINT_STEMS = ("pont", "point", "punkt", "ziffer", "klausel", "klausul", "clause", "abschnitt",
                "paragra")
 _POINT_NO = re.compile(r"^\s*(?:§\s*)?\d{1,3}(?:\.\d{1,2}){1,3}\.?\s*$")
+_NAMED_CLAIM = re.compile(r"(?<![\w.])(?P<n>\d{1,4}|[^\W\d_]{2,10})(?!\w|\.\d)", re.UNICODE)
+_COUNT_COLUMN = re.compile(r"count|number|qty|quantity|darab|\bdb\b|menny|antal|menge|tally|returns?|visszakuld|complaint")
+_ENTITY_COLUMN = re.compile(r"product|termek|customer|vevo|partner|item|tetel|order|rendeles|worker|employee|person")
 _POINT_ID = re.compile(
     r"(?<![\d.])(?:§\s*)?(?P<point>\d{1,3}(?:\.\d{1,2}){1,3})\.?(?!\d|\.\d)")
 _IDENTIFIER = re.compile(
@@ -115,6 +118,10 @@ def fold(text):
 
 
 def _number(token):
+    if isinstance(token, bool):
+        return None
+    if isinstance(token, (int, float)):
+        return int(token) if float(token).is_integer() else None
     if token.isdigit():
         return int(token)
     return WORD_NUMBERS.get(fold(token))
@@ -360,6 +367,104 @@ def identifier_claims(text, tables):
                     "end": match.end(), "said": bad.group("id") if bad else missing[0],
                     "missing": missing, "available": sorted(available)})
     return out
+def named_claims(text, tables, request=""):
+    """Counts stated beside a named result row (a category, product or item).
+
+    The ordinary column-count check covers claims such as "seven employees".  It cannot
+    hold "A, B and C have 4 items each" to the three named rows.  This check associates a
+    number with the text of the row; an immediately adjacent number can be repaired, while
+    an ambiguous shared count is reported for deterministic sentence removal.
+    """
+    text = str(text or "")
+    asked = {int(token) for token in re.findall(r"\d+", str(request or ""))}
+    sentence_spans = []
+    begin = 0
+    for mark in _SENTENCE.finditer(text):
+        sentence_spans.append((begin, mark.end(), text[begin:mark.end()]))
+        begin = mark.end()
+    if begin < len(text):
+        sentence_spans.append((begin, len(text), text[begin:]))
+    found = []
+    for table in tables or ():
+        columns, rows = table.get("columns") or [], table.get("rows") or []
+        if len(rows) < 2:
+            continue
+        count_columns = [index for index, label in enumerate(columns)
+                         if _COUNT_COLUMN.search(fold(label)) and all(
+                             _number(row[index]) is not None for row in rows
+                             if index < len(row))]
+        if not count_columns:
+            continue
+        count_at = count_columns[0]
+        # Counts in a category-by-product matrix are a part of that entity.  A prose count
+        # beside only a category is checked against the global category summary, not
+        # against each product row.
+        entity_columns = [index for index, label in enumerate(columns)
+                          if index != count_at and _ENTITY_COLUMN.search(fold(label))]
+        category_columns = [index for index, label in enumerate(columns)
+                            if index != count_at and re.search(
+                                r"category|reason|kategoria|okcsoport", fold(label))]
+        if entity_columns and category_columns:
+            continue
+        for row in rows:
+            if count_at >= len(row):
+                continue
+            expected = _number(row[count_at])
+            if expected is None or expected < 2:
+                continue
+            names = [str(row[index]).strip() for index, value in enumerate(row)
+                     if index != count_at and isinstance(row[index], str)
+                     and len(re.findall(r"[^\W\d_]", row[index])) >= 3
+                     and not re.fullmatch(r"[\d\s.,%+()\-]+", row[index])]
+            for start, stop, sentence in sentence_spans:
+                folded_sentence = fold(sentence)
+                present = []
+                for name in names:
+                    key = fold(name)
+                    at = folded_sentence.find(key)
+                    if at >= 0:
+                        present.append((at, at + len(key), name))
+                if not present:
+                    continue
+                claims = []
+                for match in _NAMED_CLAIM.finditer(sentence):
+                    value = _number(match.group("n"))
+                    if value is None or value < 2 or 1900 <= value <= 2100 or value in asked:
+                        continue
+                    after = sentence[match.end("n"):]
+                    if re.match(r"\s*(?:Ft|HUF|EUR|USD|%|nap|hour|day|month|year)\b", after,
+                                re.IGNORECASE) or re.match(
+                                    r"\s+\d{1,3}(?:\s+\d{3})*\s*(?:Ft|HUF|EUR|USD)\b",
+                                    after, re.IGNORECASE):
+                        continue
+                    claims.append((match.start("n"), match.end("n"), match))
+                if not claims:
+                    continue
+                at, end, shown = min(present, key=lambda value: len(folded_sentence) - value[1])
+                claim_at, claim_end, claim = min(
+                    claims, key=lambda value: min(abs(value[0] - end), abs(value[1] - at)))
+                distance = min(abs(claim_at - end), abs(claim_end - at))
+                sentence_shared = bool(re.search(r"\d\s*-\s*\d", sentence))
+                if distance > 20 and not sentence_shared:
+                    continue
+                if _number(claim.group("n")) == expected:
+                    continue
+                shared = bool(re.search(r"\d\s*-\s*\d", sentence[max(0, claim_at - 4):
+                                                                 claim_end + 4]))
+                direct = not shared and ((claim_at >= end and claim_at - end <= 16) or
+                                         (claim_end <= at and at - claim_end <= 8))
+                found.append({
+                    "start": start + claim_at, "stop": start + claim_end,
+                    "end": start + len(sentence), "said": claim.group("n"),
+                    "noun": shown, "facts": [(table.get("name") or "", columns[count_at],
+                                              expected, len(rows))],
+                    "value": (table.get("name") or "", columns[count_at], shown, expected),
+                    "named": True, "fix": expected if direct else None,
+                })
+    unique = {}
+    for item in found:
+        unique.setdefault((item["start"], item["stop"], item["noun"]), item)
+    return list(unique.values())
 
 
 def _following(text, match, limit=6):
@@ -395,7 +500,7 @@ def wrong(text, tables, request=""):
     out = []
     for match in _CLAIM.finditer(text):
         said = _number(match.group("n"))
-        if said is None or said < 2 or said in asked:
+        if said is None or said < 2 or 1900 <= said <= 2100 or said in asked:
             continue
         if _UNIT.fullmatch(fold(match.group("first"))):
             continue
@@ -411,6 +516,10 @@ def wrong(text, tables, request=""):
             continue
         out.append(checked[0])
     out += point_claims(text, tables)
+    for item in named_claims(text, tables, request):
+        if not any(item["start"] == other["start"] and item["stop"] == other["stop"]
+                   and not other.get("named") for other in out):
+            out.append(item)
     return out
 
 
@@ -516,6 +625,10 @@ def ask(found):
                              item["said"], ", ".join(item["points"]),
                              ", ".join(item["missing"]), ", ".join(item["available"])))
             continue
+        elif item.get("named"):
+            table, column, value, rows = item["value"]
+            facts = "the table \"%s\" gives %d for \"%s\" in \"%s\"" % (
+                table, rows, value, column)
         elif item.get("value"):
             table, column, value, rows = item["value"]
             facts = "the table \"%s\" has %d rows with \"%s\" in \"%s\"" % (
