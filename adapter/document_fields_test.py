@@ -395,6 +395,16 @@ class FieldsTest(unittest.TestCase):
                          {"Életerő Foglalkozás-egészségügyi Bt.",
                           "Sebespostás Futárszolgálat Kft.",
                           "FelhőBér Számfejtő Kft."})
+        output = {"name": "Odd memo", "columns": ["A%d" % i for i in range(24)],
+                  "rows": [[None] * 24], "canonical": True}
+        odd = document_fields.record_repairs(
+            [("register.xlsx", headers, register)], document_fields.RECORD_FIXED_COLUMNS,
+            records, [output], "Hungarian")[0]["added"]
+        self.assertTrue(all(row[0] for row in odd))
+        self.assertTrue(all(any(company in row[0] for row in odd)
+                            for company in ("Életerő Foglalkozás-egészségügyi Bt.",
+                                            "Sebespostás Futárszolgálat Kft.",
+                                            "FelhőBér Számfejtő Kft.")))
 
 if __name__ == "__main__":
     unittest.main()

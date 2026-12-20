@@ -466,6 +466,14 @@ def _issue_row(issue, headers, lang):
         detail = _data_category_wording(issue, lang) if issue["kind"] == "field_mismatch" \
             else _missing_wording(issue, lang)
         row[missing[-1]] = detail
+    text = [str(value) for value in row if value not in (None, "")]
+    if side.get("party") and not any(side.get("party") in value for value in text):
+        summary = [side.get("party"), side.get("identifier"),
+                   side.get("tax") or side.get("tax_key"),
+                   _missing_wording(issue, lang)]
+        if issue["kind"] == "field_mismatch":
+            summary.append(_data_category_wording(issue, lang))
+        row[0] = " | ".join(str(value) for value in summary if value)
     return row
 
 def record_repairs(tables, record_headers, record_rows, outputs, lang="English"):
