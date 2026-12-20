@@ -71,6 +71,24 @@ class ReturnCategoriesTest(unittest.TestCase):
         self.assertEqual(steps[1]["settled_categories"]["size_small"], ("Too small / tight", 2))
         self.assertEqual(self.store.table("amount")["rows"], [[910]])
 
+    def test_count_claims_distinguish_adjacent_categories_and_subtotals(self):
+        facts = {"size_small": ("Too small / tight", 8), "defect": ("Manufacturing defect", 5),
+                 "colour": ("Colour differs", 4)}
+        for text in ("Of 9 jackets, 7 were returned for size issues.",
+                     "There were 17 returns overall and size was the reason in 8 cases.",
+                     "8 sizing problems and 5 manufacturing defects.",
+                     "Size, colour and quality: 8, 4 and 5 respectively."):
+            with self.subTest(text=text):
+                self.assertEqual(returns_checks.prose_claims(text, facts, "en"), [])
+        self.assertEqual(returns_checks.prose_claims(
+            "A napl\u00f3 17 t\u00e9tele alapj\u00e1n a m\u00e9retprobl\u00e9m\u00e1k domin\u00e1lnak.", facts, "hu"), [])
+        for text in ("The leading reason was size, affecting 11 returns.",
+                     "Size issues: 11 of 17 returns.",
+                     "Size, colour and quality: 11, 4 and 5 respectively."):
+            with self.subTest(text=text):
+                [claim] = returns_checks.prose_claims(text, facts, "en")
+                self.assertEqual((claim["said"], claim["fix"]), ("11", 8))
+
     def test_consistent_return_categories_are_left_untouched(self):
         outputs = [{"title": "Visszak\u00fcld\u00e9si okok", "table": "reason_summary"}]
         [wrong] = returns_checks.summaries(self.store, outputs, "Hungarian")

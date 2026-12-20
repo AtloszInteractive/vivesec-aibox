@@ -334,57 +334,101 @@ def stale_outputs(store, repaired):
 
 
 _COUNT_UNIT = re.compile(r"\s*(?:%|(?:ft|huf|eur|usd|forint\w*|percent|prozent|szazalek\w*)\b)")
+_CLAUSE_BREAK = re.compile(r"[;!?\n]|\.(?=\s|$)")
+_COORDINATOR = re.compile(r"\s+\b(?:and|or|es|vagy|valamint|und|oder|sowie|og|eller)\b\s+")
+_DENOMINATOR = re.compile(r"\b(?:out\s+of|of|among|in|von|unter|af|blandt)\s+(?:the\s+)?(\d+)\b"
+                          r"|\b(\d+)[ -]?(?:bol|bel|kozul)\b")
+_SCOPE = re.compile(r"\b(?:overall|in\s+total|based\s+on|osszesen|alapjan|insgesamt|"
+                    r"auf\s+grundlage|i\s+alt|pa\s+grundlag)\b")
+_RESPECTIVELY = re.compile(r"\b(?:respectively|beziehungsweise|henholdsvis|sorrendben)\b")
+
+
+def _category_labels(line, facts):
+    letters = [count_claims.fold(char) for char in line]
+    folded = "".join(letters)
+    offsets = [index for index, letters_at in enumerate(letters) for _ in letters_at]
+    labels = [(offsets[match.start()], offsets[match.end() - 1] + 1, key)
+              for key, (label, _) in facts.items()
+              for rule in (_LABEL_RULES[key], re.compile(
+                  r"(?<!\w)" + re.escape(count_claims.fold(label)) + r"(?!\w)"))
+              for match in rule.finditer(folded)]
+    breaks = [(offsets[match.start()], offsets[match.end() - 1] + 1)
+              for match in _COORDINATOR.finditer(folded)]
+    return sorted(labels), breaks
+
+
+def _category_numbers(line, lang):
+    for match in count_claims._NAMED_CLAIM.finditer(line):
+        said = match.group("n")
+        value = count_claims._number(said, lang)
+        if value is None or 1900 <= value <= 2100:
+            continue
+        start, end = match.span("n")
+        before, after = line[:start], count_claims.fold(line[end:])
+        if (re.search(r"\d[., ]$", before) or re.match(r"[.,]\d| +\d{3}\b", after)
+                or _COUNT_UNIT.match(after)):
+            continue
+        yield start, end, said, value
+
+
+def _category_pairs(line, facts, lang):
+    folded = count_claims.fold(line)
+    labels, breaks = _category_labels(line, facts)
+    numbers = list(_category_numbers(line, lang))
+    if not labels or not numbers:
+        return
+    denominators = {int(a or b) for a, b in _DENOMINATOR.findall(folded)}
+    if denominators - {sum(value for _, value in facts.values())}:
+        return  # a subgroup's count is not a claim about the aggregate
+    if _RESPECTIVELY.search(folded):
+        keys = list(dict.fromkeys(key for _, end, key in labels if end < numbers[0][0]))
+        if len(keys) == len(numbers):
+            yield from zip(numbers, keys)
+        return
+    # A coordinating conjunction starts a separate claim. A comma only does so if
+    # both sides name a category; "size, affecting 11 returns" is one claim.
+    for comma in re.finditer(r",\s+", line):
+        if any(right <= comma.start() for _, right, _ in labels) and any(
+                left >= comma.end() for left, _, _ in labels):
+            breaks.append(comma.span())
+    for number in numbers:
+        start, end, _, value = number
+        if value in denominators:
+            continue
+        near = []
+        for left, right, key in labels:
+            edge = (right, start) if right <= start else (end, left) if end <= left else None
+            if edge is None:
+                continue
+            first, last = edge
+            gap = line[first:last]
+            if (len(gap) <= 35 and not re.search(r"\d|%|[/;]", gap)
+                    and not _SCOPE.search(count_claims.fold(gap))
+                    and not any(first <= a and b <= last for a, b in breaks)):
+                near.append((len(gap), key))
+        if near:
+            distance = min(gap for gap, _ in near)
+            keys = {key for gap, key in near if gap == distance}
+            if len(keys) == 1:
+                yield number, keys.pop()
 
 
 def prose_claims(text, facts, lang):
-    """Check explicit category counts against the engine-settled numeric cells, not
+    """Check aggregate category claims against the settled numeric cells, not
     against the number of rows in a detail table or the presence of a bare number.
     """
     if not facts:
         return []
-    found = []
-    for clause in re.finditer(r"[^;!?\n]+?(?:\.(?=\s|$)|,(?=\s)|$|(?=[;!?\n]))", text):
-        line = clause.group()
-        letters = [count_claims.fold(char) for char in line]
-        folded = "".join(letters)
-        offsets = [index for index, letters_at in enumerate(letters) for _ in letters_at]
-        labels = [(offsets[match.start()], offsets[match.end() - 1] + 1, key)
-                  for key, (label, _) in facts.items()
-                  for rule in (_LABEL_RULES[key], re.compile(
-                      r"(?<!\w)" + re.escape(count_claims.fold(label)) + r"(?!\w)"))
-                  for match in rule.finditer(folded)]
-        for number in count_claims._NAMED_CLAIM.finditer(line):
-            said = number.group("n")
-            value = count_claims._number(said, lang)
-            if value is None or 1900 <= value <= 2100:
-                continue
-            start, end = number.span("n")
-            before, after = line[:start], count_claims.fold(line[end:])
-            if (re.search(r"\d[., ]$", before) or re.match(r"[.,]\d| +\d{3}\b", after)
-                    or _COUNT_UNIT.match(after)):
-                continue
-            near = []
-            for left, right, key in labels:
-                if start >= right:
-                    gap = line[right:start]
-                elif end <= left:
-                    gap = line[end:left]
-                else:
-                    continue
-                if len(gap) <= 30 and not re.search(r"\d|%|[/;]", gap):
-                    near.append((len(gap), key))
-            if not near:
-                continue
-            distance = min(gap for gap, _ in near)
-            keys = {key for gap, key in near if gap == distance}
-            if len(keys) != 1:
-                continue
-            key = keys.pop()
+    found, offset = [], 0
+    for mark in list(_CLAUSE_BREAK.finditer(text)) + [None]:
+        end = mark.start() if mark else len(text)
+        for (start, stop, said, value), key in _category_pairs(text[offset:end], facts, lang):
             label, expected = facts[key]
             if value != expected:
-                found.append({"start": clause.start() + start, "stop": clause.start() + end,
-                              "end": clause.end(), "said": said, "noun": label,
-                              "facts": [], "value": ("", "", label, expected), "fix": expected})
+                found.append({"start": offset + start, "stop": offset + stop, "end": end,
+                              "said": said, "noun": label, "facts": [],
+                              "value": ("", "", label, expected), "fix": expected})
+        offset = mark.end() if mark else end
     return found
 
 

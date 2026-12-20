@@ -1999,6 +1999,16 @@ def _settled_amounts(result):
             yield table["name"], table["columns"][at], sum(row[at] for row in rows)
 
 
+def settled_category_lines(report):
+    categories = report.get("settled_categories") or {}
+    if not categories:
+        return []
+    return ["CATEGORY COUNTS VERIFIED FROM THE SOURCE:",
+            "Use these category labels and counts. Do not merge categories or infer category "
+            "counts from other tables.",
+            *["  %s: %d" % tuple(fact) for fact in categories.values()], ""]
+
+
 def settled_amount_lines(report):
     return ["  Verified total for %s, %s: %s" % (name, column, display(value, "amount", report["lang"]))
             for name, column, value in report.get("settled_amounts", ())]
@@ -2949,7 +2959,8 @@ def editor_prompt(report, result, items):
         if len(titled) < len(report["not_computed"]):
             lines.append("- %d further working steps" % (len(report["not_computed"]) -
                                                          len(titled)))
-    lines += ["", "TABLES (final; the code inserts them):"] + settled_amount_lines(report)
+    lines += [""] + settled_category_lines(report)
+    lines += ["TABLES (final; the code inserts them):"] + settled_amount_lines(report)
     placement = placements(report)
     for table in report["tables"]:
         if table["origin"] == "recipe":

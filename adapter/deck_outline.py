@@ -530,7 +530,8 @@ def _prompt(report, query, outline, outline_text, company, texts, design=False):
     for section in report.get("sections") or []:
         if section.get("heading") or section.get("text"):
             lines.append("Section %s: %s" % (section.get("heading") or "", section.get("text")))
-    lines += ["", "TABLES (the code inserts them; you only name one):"]
+    lines += [""] + task_report.settled_category_lines(report)
+    lines += ["TABLES (the code inserts them; you only name one):"]
     lines += task_report.settled_amount_lines(report)
     for table in report.get("tables") or []:
         lines.append('%s "%s" (%d rows)' % (table["id"], table["name"], len(table["rows"])))
