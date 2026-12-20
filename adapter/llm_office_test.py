@@ -154,6 +154,33 @@ class AnswerGuardTest(unittest.TestCase):
                                            kwargs.pop("contexts", CTX), **kwargs)
         return answer, backend, calls
 
+    def test_grounded_office_reports_an_omission_in_relevant_evidence(self):
+        contexts = [{**CTX[0], "text": "Delivery record: dispatched; received on Monday."}]
+        missing = llm.office_not_found("English", OFFICE["drives"])
+        supported = "The delivery record gives the receipt day but does not specify a carrier [#1]."
+        calls = []
+
+        def fake(system, user, **kw):
+            calls.append((system, user))
+            # Replay the fallback when the prompt does not distinguish omission from irrelevance.
+            if ("relevant passages describe the requested record" in system and
+                    "Limit that statement to the passages" in system and
+                    "no relevant evidence for any part" in system and
+                    "Delivery record: dispatched" in user):
+                return supported, None, None
+            return missing, None, None
+
+        with mock.patch.object(llm, "_chat", fake), mock.patch.object(llm, "GENERATE", "on"):
+            for text, expected in ((contexts[0]["text"], supported),
+                                   ("Office directory: open on Monday.", missing)):
+                with self.subTest(text=text):
+                    answer, backend = llm.generate(
+                        "Which carrier delivered it?", [{**contexts[0], "text": text}],
+                        lang="English", office=OFFICE)
+                    self.assertEqual(answer, expected)
+                    self.assertNotIn(llm.RETRIED_LABEL, backend)
+        self.assertEqual(len(calls), 2)
+
     def test_a_chinese_word_is_asked_again_with_the_language_rule(self):
         answer, backend, calls = self.generate(
             ["A határidő \u4e3a\u4f55 2026-12-31 [#1].", "A határidő 2026-12-31 [#1]."],

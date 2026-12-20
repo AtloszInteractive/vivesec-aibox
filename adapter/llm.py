@@ -1094,8 +1094,8 @@ OFFICE_CAPABILITIES = (
     "- The user can select files in the file panel, or name them in the question, so "
     "the answer is based on exactly those; the '%(search_in)s' drive selector narrows the "
     "search to chosen drives.\n"
-    "- You search only the retrieved passages (CONTEXT). When the passages do not "
-    "cover the question, do NOT say that the data, file or document does not exist or "
+    "- You search only the retrieved passages (CONTEXT). When none of the passages "
+    "are relevant to the question, do NOT say that the data, file or document does not exist or "
     "that it is missing from the drive: say so in the language of the answer, in words "
     "like \"%(no_detail)s\", name the drives and folders you searched, and suggest naming "
     "the file in the "
@@ -1412,9 +1412,16 @@ def _build_guard(lang, has_history=False, office=None, chat=False):
     where = ("neither in CONTEXT nor in your earlier answers"
              if has_history else "not in CONTEXT")
     if office is not None:
-        # The claim stays source-bound; only the wording of "not found" changes.
-        rules += ("- If the answer is %s, reply EXACTLY: '%s' and nothing else.\n"
-                  % (where, office_not_found(lang, office.get("drives"), office.get("folders"))))
+        rules += (
+            "- If relevant passages describe the requested record, event or subject but do not "
+            "state a requested detail, say what they establish and what they do not state, "
+            "with citations to those passages. Limit that statement to the passages or records "
+            "they actually show; the omission does not prove the detail does not exist elsewhere. "
+            "Answer the parts that have evidence even if other details are not stated.\n")
+        evidence = "in CONTEXT or in your earlier answers" if has_history else "in CONTEXT"
+        rules += ("- Only if there is no relevant evidence for any part of the question %s, "
+                  "reply EXACTLY: '%s' and nothing else.\n"
+                  % (evidence, office_not_found(lang, office.get("drives"), office.get("folders"))))
         if lang:
             rules += _language_line(lang)
     elif lang:
