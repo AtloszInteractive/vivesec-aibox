@@ -428,7 +428,7 @@ class ServiceTest(StandaloneHttpCase):
         self.ranked = [POLICY]
         self.reply = "A dokumentumok nem tartalmaznak diagnózist."
         result = self.ask("Milyen diagnózis szerepel az MR elrendelésénél?")
-        self.assertIn("reply EXACTLY", self.chats[0]["system"])
+        self.assertIn("return only " + llm._OFFICE_NO_EVIDENCE, self.chats[0]["system"])
         self.assertNotIn("Answer general questions directly", self.chats[0]["system"])
         self.assertEqual(result["office_source_bound"], og.REASON_DOCUMENT)
         # A general question beside it stays hybrid.
@@ -444,7 +444,7 @@ class ServiceTest(StandaloneHttpCase):
         self.ranked = [POLICY, FEE]
         self.reply = "A dokumentumok nem tartalmaznak diagnózist [#1]."
         result = self.ask("Milyen diagnózis szerepel az MR elrendelésénél?")
-        self.assertIn("reply EXACTLY", self.chats[0]["system"])
+        self.assertIn("return only " + llm._OFFICE_NO_EVIDENCE, self.chats[0]["system"])
         self.assertEqual([c["path"] for c in result["citations"]], [POLICY])
         # an answer that cites nothing keeps the whole list
         self.reply = "A dokumentumok nem tartalmaznak diagnózist."
@@ -454,7 +454,7 @@ class ServiceTest(StandaloneHttpCase):
     def test_a_product_question_takes_the_grounded_path(self):
         result = self.ask("Milyen titkosítással dolgozik a vivesecbox?")
         system = self.chats[0]["system"]
-        self.assertIn("reply EXACTLY", system)
+        self.assertIn("return only " + llm._OFFICE_NO_EVIDENCE, system)
         self.assertNotIn("Answer general questions directly", system)
         self.assertIn("AES-SIV", result["answer"])
         self.assertIsNotNone(result["confidence"])
@@ -648,9 +648,9 @@ class ServiceTest(StandaloneHttpCase):
         self.ask("Milyen diagnózis szerepel az MR elrendelésénél?", office=False)
         self.assertIn("Answer general questions directly", self.chats[0]["system"])
 
-    def test_the_grounded_profile_is_unchanged(self):
+    def test_the_grounded_profile_uses_the_office_evidence_signal(self):
         self.ask("Miért kék az ég?", profile="grounded")
-        self.assertIn("reply EXACTLY", self.chats[0]["system"])
+        self.assertIn("return only " + llm._OFFICE_NO_EVIDENCE, self.chats[0]["system"])
 
 
 if __name__ == "__main__":
