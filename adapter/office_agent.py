@@ -4066,7 +4066,7 @@ class Task:
         if findings and not self.stop:
             findings = self._item_fix(steps, findings)
         record_mended = False
-        if any(finding["name"].startswith("item_record_") for finding in findings):
+        if self.records_table and document_fields.compares_records(self.request):
             record_mended = self._mend_record_discrepancies(steps)
             if record_mended:
                 findings = self._item_findings(steps)
@@ -4184,6 +4184,8 @@ class Task:
             outputs.append({"name": title, "keys": table["columns"],
                             "columns": labels if len(labels) == len(table["columns"])
                             else table["columns"], "rows": table["rows"]})
+        if outputs:
+            outputs[-1]["canonical"] = True
         records = self.store.table(self.records_table)
         repairs = document_fields.record_repairs(
             item_checks._source_tables(self.store, self._own_tables()), records["columns"],

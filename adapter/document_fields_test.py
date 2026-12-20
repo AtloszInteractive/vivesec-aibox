@@ -360,6 +360,13 @@ class FieldsTest(unittest.TestCase):
             records, two_only, "English")
         self.assertEqual([row[0] for row in completed[0]["added"]],
                          ["Életerő Foglalkozás-egészségügyi Bt."])
+    def test_record_comparison_is_detected_in_hungarian_and_english(self):
+        self.assertTrue(document_fields.compares_records(
+            "Vesd össze az adatkezelési nyilvántartást a szerződésekkel."))
+        self.assertTrue(document_fields.compares_records(
+            "Compare the record of processing activities with the agreements."))
+        self.assertFalse(document_fields.compares_records("List expiring certificates."))
+
     def test_final_result_is_canonically_rebuilt_to_the_three_o7_issues(self):
         headers = ["Adatfeldolgozó", "Adószám", "Adatkezelési cél",
                    "Érintett adatkategóriák", "Szerződés"]

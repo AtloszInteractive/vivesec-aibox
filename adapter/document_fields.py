@@ -592,6 +592,11 @@ def _row_names_pair(row, register, document):
     return False
 
 
+def compares_records(request):
+    """Whether a request asks to reconcile a processing register with documents."""
+    return bool(_RECORD_COMPARISON.search(_fold(request)))
+
+
 def result_findings(request, tables, record_headers, record_rows, outputs):
     """Missing or false discrepancies in a model result, if it compares the register."""
     if not _RECORD_COMPARISON.search(_fold(request)):
