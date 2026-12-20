@@ -341,6 +341,13 @@ _DENOMINATOR = re.compile(r"\b(?:out\s+of|of|among|in|von|unter|af|blandt)\s+(?:
 _SCOPE = re.compile(r"\b(?:overall|in\s+total|based\s+on|osszesen|alapjan|insgesamt|"
                     r"auf\s+grundlage|i\s+alt|pa\s+grundlag)\b")
 _RESPECTIVELY = re.compile(r"\b(?:respectively|beziehungsweise|henholdsvis|sorrendben)\b")
+_CASE_COUNT = re.compile(
+    r"(?:case|return|refund|claim|issue|item|record|incident|problem)\w*|"
+    r"(?:eset|visszakuld|visszaru|tetel|darab|db)\w*|"
+    r"(?:fall|falle|rucksend|retour|reklamation|stuck)\w*|"
+    r"(?:tilfaelde|retur|returnering|sag|stk)\w*")
+_COUNT_PREDICATE = re.compile(
+    r"(?:was|were|is|are|account\w*|represent\w*|and|or|volt|voltak|es|vagy|war|waren|und|og|var)")
 
 
 def _category_labels(line, facts):
@@ -396,11 +403,27 @@ def _category_pairs(line, facts, lang):
         if value in denominators:
             continue
         near = []
+        next_word = re.match(r"\s+([^\W\d_]+)", line[end:])
+        next_key = count_claims.fold(next_word[1]) if next_word else ""
+        counts_cases = _CASE_COUNT.fullmatch(next_key) or (
+            denominators and next_key in count_claims._PARTITIVE)
         for left, right, key in labels:
-            edge = (right, start) if right <= start else (end, left) if end <= left else None
-            if edge is None:
+            if right <= start:
+                if next_word and not counts_cases:
+                    continue  # e.g. the number of subgroups, not the size of this group
+                first, last = right, start
+            elif end <= left:
+                first, last = end, left
+                if not counts_cases:
+                    if re.search(r"[,(:]", line[first:last]):
+                        continue
+                    following = re.match(r"\s+([^\W\d_]+)", line[right:])
+                    if following:
+                        word = count_claims.fold(following[1])
+                        if not (_CASE_COUNT.fullmatch(word) or _COUNT_PREDICATE.fullmatch(word)):
+                            continue
+            else:
                 continue
-            first, last = edge
             gap = line[first:last]
             if (len(gap) <= 35 and not re.search(r"\d|%|[/;]", gap)
                     and not _SCOPE.search(count_claims.fold(gap))

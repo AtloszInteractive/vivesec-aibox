@@ -74,7 +74,9 @@ class ReturnCategoriesTest(unittest.TestCase):
     def test_count_claims_distinguish_adjacent_categories_and_subtotals(self):
         facts = {"size_small": ("Too small / tight", 8), "defect": ("Manufacturing defect", 5),
                  "colour": ("Colour differs", 4)}
-        for text in ("Of 9 jackets, 7 were returned for size issues.",
+        for text in ("There are two sizing subcategories.",
+                     "Sizing has two subcategories (too small and too large).",
+                     "Of 9 jackets, 7 were returned for size issues.",
                      "There were 17 returns overall and size was the reason in 8 cases.",
                      "8 sizing problems and 5 manufacturing defects.",
                      "Size, colour and quality: 8, 4 and 5 respectively."):
