@@ -337,7 +337,12 @@ _COUNT_UNIT = re.compile(r"\s*(?:%|(?:ft|huf|eur|usd|forint\w*|percent|prozent|s
 _CLAUSE_BREAK = re.compile(r"[;!?\n]|\.(?=\s|$)")
 _COORDINATOR = re.compile(r"\s+\b(?:and|or|es|vagy|valamint|und|oder|sowie|og|eller)\b\s+")
 _DENOMINATOR = re.compile(r"\b(?:out\s+of|of|among|in|von|unter|af|blandt)\s+(?:the\s+)?(\d+)\b"
-                          r"|\b(\d+)[ -]?(?:bol|bel|kozul)\b")
+                          r"|\b(\d+)(?:[ -]?(?:bol|bel|kozul)|"
+                          r"\s+(?:visszakuld\w*|visszaru\w*|eset\w*|tetel\w*)\s+kozul)\b")
+_NON_AGGREGATE_COUNT = re.compile(
+    r"\s+(?:(?:reason\s+)?categor\w*|(?:ok[-\s]*|grund|arsags)?kategor\w*|"
+    r"of\s+(?:those|them|these)|"
+    r"(?:eze|azo)kbol|kozuluk|davon|heraf)\b")
 _SCOPE = re.compile(r"\b(?:overall|in\s+total|based\s+on|osszesen|alapjan|insgesamt|"
                     r"auf\s+grundlage|i\s+alt|pa\s+grundlag)\b")
 _RESPECTIVELY = re.compile(r"\b(?:respectively|beziehungsweise|henholdsvis|sorrendben)\b")
@@ -376,8 +381,9 @@ def _category_numbers(line, lang):
             continue
         start, end = match.span("n")
         before, after = line[:start], count_claims.fold(line[end:])
-        if (re.search(r"\d[., ]$", before) or re.match(r"[.,]\d| +\d{3}\b", after)
-                or _COUNT_UNIT.match(after)):
+        if (re.search(r"\d(?:[., ]|\s*[-\u2013\u2014]\s*)$", before)
+                or re.match(r"[.,]\d| +\d{3}\b|\s*[-\u2013\u2014]\s*\d", after)
+                or _COUNT_UNIT.match(after) or _NON_AGGREGATE_COUNT.match(after)):
             continue
         yield start, end, said, value
 

@@ -94,6 +94,17 @@ class ReturnCategoriesTest(unittest.TestCase):
             "12 m\u00e9retprobl\u00e9ma miatt k\u00fcldt\u00e9k vissza a term\u00e9ket.", facts, "hu")
         self.assertEqual((claim["said"], claim["fix"]), ("12", 8))
 
+    def test_category_counts_do_not_rewrite_reference_figures(self):
+        facts = {"size_small": ("Kicsi / sz\u0171k m\u00e9ret", 8), "defect": ("Gy\u00e1rt\u00e1si hiba", 5),
+                 "colour": ("Sz\u00ednelt\u00e9r\u00e9s", 4)}
+        for lang, text in (
+                ("en", "Seven of those are sizing-related, with no aggregate breakdown."),
+                ("hu", "A 17 visszak\u00fcld\u00e9s k\u00f6z\u00fcl a m\u00e9retprobl\u00e9ma a leggyakoribb ok."),
+                ("hu", "A h\u00e1rom ok-kateg\u00f3ria k\u00f6z\u00fcl a m\u00e9ret volt az els\u0151."),
+                ("hu", "Az M m\u00e9ret ott 96\u2013100 cm mellb\u0151s\u00e9gnek felel meg.")):
+            with self.subTest(text=text):
+                self.assertFalse(returns_checks.prose_claims(text, facts, lang, 17))
+
     def test_wrong_verbal_share_uses_exact_case_share_in_four_languages(self):
         facts = {"colour": ("Colour differs", 4), "defect": ("Manufacturing defect", 12),
                  "late": ("Arrived late", 8)}
