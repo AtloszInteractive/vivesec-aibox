@@ -10,6 +10,7 @@ multilingual model ranks it.
 import os
 import sys
 import unittest
+from unittest import mock
 
 os.environ.setdefault("VIVESEC_BACKEND", "fallback")
 sys.path.insert(0, os.path.join(
@@ -78,6 +79,13 @@ class JsonStoreTest(unittest.TestCase):
             self.assertEqual(contexts[0]["source_path"], ROOT + "/gyik.txt")
             self.assertEqual(contexts[0]["text"], FAQ)
             self.assertEqual(contexts[0]["score_breakdown"]["keyword"], 1.0)
+
+    def test_a_source_limited_search_does_not_spread_away_clauses(self):
+        real = retrieval.spread
+        with mock.patch.object(retrieval, "spread", wraps=real) as spread:
+            self.store.search_context(CORPUS, QUESTION, top_k=8,
+                                      source_paths=[ROOT + "/gyik.txt", ROOT + "/hr.txt"])
+        self.assertEqual(spread.call_args.args[2], 0.0)
 
     def test_empty_alternates_change_nothing(self):
         before, _ = self.store.search_context(CORPUS, QUESTION, top_k=2)

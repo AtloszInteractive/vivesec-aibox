@@ -959,19 +959,72 @@ def _copy_of(path, candidate, roots):
     names = _translation_name(path)
     if names and names == _translation_name(candidate):
         return True
-    code = group_code(path)
-    if code and code == group_code(candidate):
-        return True
+    # A case code groups unlike contracts, policies and letters. Only an equal
+    # record ordinal in matching case folders pairs translated records (O1's
+    # driver_record_01 and sofor_adatlap_01); the files' own UC04 code alone
+    # would turn every document of that case into every other's translation.
+    ordinal = _path_ordinal(path)
+    if not ordinal or ordinal != _path_ordinal(candidate):
+        return False
     folders = _folder_codes(path, roots)
-    return bool(folders & _folder_codes(candidate, roots)) and \
-        _path_ordinal(path) == _path_ordinal(candidate) != ""
+    return bool(folders & _folder_codes(candidate, roots))
+
+
+def _variant_selection(paths, files, roots, language):
+    """One copy of each paired document, preferring `language` or the dominant one."""
+    if not language or len(paths) < 2:
+        return list(paths)
+    chosen = list(paths)
+    known_languages = [_path_language(path) for path in files]
+    counts = {}
+    for value in known_languages:
+        if value:
+            counts[value] = counts.get(value, 0) + 1
+    dominant = max(counts, key=lambda value: (counts[value], value == "Hungarian")) \
+        if counts else None
+    gone = set()
+    for index, path in enumerate(chosen):
+        if path in gone:
+            continue
+        pair = [index] + [j for j in range(index + 1, len(chosen))
+                          if _copy_of(path, chosen[j], roots)]
+        if len(pair) < 2:
+            continue
+        preferred = next((chosen[j] for j in pair if _path_language(chosen[j]) == language), None)
+        if preferred is None and dominant:
+            preferred = next((chosen[j] for j in pair
+                              if _path_language(chosen[j]) == dominant), None)
+        if preferred is None:
+            preferred = chosen[pair[0]]
+        gone.update(chosen[j] for j in pair if chosen[j] != preferred)
+    return [path for path in chosen if path not in gone]
+
+
+def _only_variants(out, files, roots, language):
+    """Apply _variant_selection to an automatic proposal and rebuild its card groups."""
+    selected = _variant_selection(out.get("files") or [], files, roots, language)
+    if len(selected) == len(out.get("files") or []):
+        return out
+    selected = sorted(selected)
+    groups = {}
+    for path in selected:
+        groups.setdefault(parent(path), []).append(path)
+    removed = len(out.get("files") or []) - len(selected)
+    out.update(items=selected, files=selected, folders=[],
+               total=max(0, out.get("total", len(selected)) - removed),
+               groups=[{"folder": folder, "whole": False, "files": groups[folder]}
+                       for folder in sorted(groups)])
+    chosen = set(selected)
+    out["doubtful"] = _variant_selection(out.get("doubtful") or [], files, roots, language)
+    out["doubtful"] = [path for path in out["doubtful"] if path not in chosen]
+    return out
 
 
 def _include_native_copies(paths, scores, foreign, texts, roots, files, language):
     """Add a visible, same-case copy in `language` when retrieval missed it.
 
     A score alone may let a translated top-k passage choose the wrong folder. A
-    language-marked file of the same name, case code, or case/ordinal is a
+    language-marked file of the same name or case/ordinal is a
     counterpart; it receives the source passage's score while the foreign copy
     keeps the language penalty. No file content is read or moved between scopes.
     """
@@ -1235,6 +1288,11 @@ def nearness(content_paths, scores=None, foreign=None, known=None):
 
 TEXT_WORD_WEIGHT = 1.0
 SUBJECT_TABLE_WEIGHT = 4.0
+# Task selection lets a company reference stand in when it is the only source, but
+# its passages do not outrank the drive's task tables and records merely by volume.
+REFERENCE_SHARE = 0.15
+_REFERENCE_FOLDERS = ("tudascsomag", "knowledgepack", "knowledge-pack", "knowledge pack",
+                     "knowledge_pack", "wissenspaket")
 TEXT_CHARS = 4000
 # Words of a frequency are no subject in a passage's text: "havi gyökérok-vizsgálati
 # csomag" is not about a contract's "havi díj" (harness select, v1-UC43). Folded.
@@ -1326,11 +1384,15 @@ def _weights(query, words, roots, files, content_paths, anchors, headers, ided=(
                 proof.setdefault(path, set()).add(why)
 
     passages = {}
+    reference_task = bool(cues(query))
     for index, path in enumerate(content_paths):
         if not _readable(path):
             continue
         passages[path] = passages.get(path, 0) + 1
         share = 1.0 if near is None or near[index] else FAR_SHARE
+        folded_path = fold(parent(path))
+        if reference_task and any(mark in folded_path for mark in _REFERENCE_FOLDERS):
+            share *= REFERENCE_SHARE
         add(path, PASSAGE_WEIGHT * share / passages[path], "content")
     names, under, heads = {}, {}, {}
     for path in files:
@@ -1517,8 +1579,9 @@ def propose(query, roots, files, content_paths=(), anchors=(), max_files=100, wi
     out = _choose(query, roots, files, content_paths, anchors, max_files, bases,
                   max_total, headers, ided, near, content_texts, subject_passages,
                   subject_tables)
-    return _complete_kinds(_force(out, ided, max_files), query, roots, files, content_paths,
-                           max_files)
+    out = _complete_kinds(_force(out, ided, max_files), query, roots, files, content_paths,
+                          max_files)
+    return _only_variants(out, files, roots, asked_language)
 
 
 def _force(out, paths, max_files):

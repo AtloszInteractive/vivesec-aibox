@@ -756,7 +756,8 @@ class RagStore:
         candidates.sort(key=lambda t: retrieval.rank_key(t[0], t[2]["chunk_id"]))
         limit = min(max(top_k, 0), 50)
         pool_size = retrieval.pool_size(limit)
-        wide_size = retrieval.spread_pool_size(limit, SPREAD_MARGIN)
+        spread_margin = 0.0 if source_paths else SPREAD_MARGIN
+        wide_size = retrieval.spread_pool_size(limit, spread_margin)
         above = [chunk["chunk_id"] for score, doc, chunk in candidates
                  if not MIN_SCORE_ACTIVE or score >= MIN_SCORE]
         dense = above[:pool_size]
@@ -825,7 +826,7 @@ class RagStore:
                     "size": doc.get("size"),
                 },
             })
-        pool = retrieval.spread(pool, limit, SPREAD_MARGIN,
+        pool = retrieval.spread(pool, limit, spread_margin,
                                 lexical_rank=lambda c: lexical_rank.get(c["chunk_id"]))
         if SECONDARY_ACTIVE:
             source_kind.mark(pool, self._source_kind)

@@ -994,7 +994,8 @@ class SqliteVecStore:
             pool_size = retrieval.pool_size(k)
             # The dense search looks further only for spreading candidates
             # (retrieval.spread); the ranking fuses the first pool_size alone.
-            wide_size = retrieval.spread_pool_size(k, SPREAD_MARGIN)
+            spread_margin = 0.0 if source_paths else SPREAD_MARGIN
+            wide_size = retrieval.spread_pool_size(k, spread_margin)
             marks = ",".join("?" * len(scope))
             clause = "c.corpus_id IN (%s)" % marks
             bindings = list(scope)
@@ -1137,7 +1138,7 @@ class SqliteVecStore:
                         "size": size,
                     },
                 })
-            pool = retrieval.spread(pool, k, SPREAD_MARGIN,
+            pool = retrieval.spread(pool, k, spread_margin,
                                     lexical_rank=lambda c: lexical_rank.get(c["chunk_id"]))
             if SECONDARY_ACTIVE:
                 source_kind.mark(pool, self._source_kind)
