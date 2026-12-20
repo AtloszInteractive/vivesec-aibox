@@ -1138,6 +1138,21 @@ TEXT = {
         "{table}: de {n} rækker for elementer uden problem er udeladt fra listen",
         "{table}: die {n} Zeilen von Elementen ohne Problem wurden aus der Liste "
         "herausgenommen"),
+    "control_limit_amount": (
+        "{table}: every limit row states the full excess over all units",
+        "{table}: minden korl?t-t?ll?p?si sor a teljes mennyis?g t?ll?p?s?t t?nteti fel",
+        "{table}: hver gr?nseoverskridelse angiver hele overskridelsen for alle enheder",
+        "{table}: jede Grenzwertzeile nennt die Gesamt?berschreitung aller Einheiten"),
+    "control_claim_total": (
+        "{table}: employee totals agree with each settlement's own total",
+        "{table}: a munkav?llal?i ?sszegek megegyeznek az elsz?mol?sok saj?t ?sszes?t?j?vel",
+        "{table}: medarbejdernes totaler stemmer med hver opg?relses egen total",
+        "{table}: die Mitarbeitersummen stimmen mit der Summe der jeweiligen Abrechnung ?berein"),
+    "control_receipt_missing": (
+        "{table}: the result includes every receipt missing from the register ({items})",
+        "{table}: az eredm?ny minden nyilv?ntart?sb?l hi?nyz? bizonylatot tartalmaz ({items})",
+        "{table}: resultatet indeholder hvert bilag, der mangler i registret ({items})",
+        "{table}: das Ergebnis enth?lt jeden im Belegverzeichnis fehlenden Beleg ({items})"),
     "control_full_list": (
         "{table}: lists only the items with a problem, not all {n} items of {source}",
         "{table}: csak a problémás tételeket listázza, nem a(z) {source} mind a {n} tételét",

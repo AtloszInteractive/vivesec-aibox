@@ -3977,10 +3977,15 @@ class Task:
                                         "column": column, "proof": False})
                 trims[title]["indexes"].update(indexes)
         tables = item_checks._source_tables(self.store, self._own_tables())
-        for title, indexes, total in uniform_checks.false_receipt_rows(outputs, tables):
+        for title, indexes, total in (
+                uniform_checks.false_receipt_rows(outputs, tables, self.sources) +
+                uniform_checks.false_limit_rows(outputs, tables) +
+                uniform_checks.unrequested_deadline_rows(self.request, outputs) +
+                uniform_checks.wrong_claim_total_rows(outputs, self.sources,
+                    item_checks._source_tables(self.store, self._own_tables()))):
             item = trims.setdefault(title, {"indexes": set(), "total": total,
-                                           "column": "receipt register", "proof": True})
-            item.update(total=total, column="receipt register", proof=True)
+                                           "column": "source evidence", "proof": True})
+            item.update(total=total, column="source evidence", proof=True)
             item["indexes"].update(indexes)
         for title, trim in trims.items():
             indexes = sorted(trim["indexes"])
@@ -5343,6 +5348,23 @@ class Task:
             outputs.append({"name": step["title"] or step["name"], "keys": table["columns"],
                             "columns": labels if len(labels) == len(table["columns"])
                             else table["columns"], "rows": table["rows"]})
+        source_tables = item_checks._source_tables(self.store, self._own_tables())
+        missing_receipts = uniform_checks.required_receipt_gaps(outputs, source_tables, self.sources)
+        if missing_receipts:
+            items = "; ".join("%s / %s / %s" % (person, kind, receipt or amount)
+                              for person, kind, receipt, amount, _, _ in missing_receipts)
+            add("content_receipts_missing", "control_receipt_missing",
+                "the result omits source-proven missing receipts: %s" % items,
+                rows=len(missing_receipts), table="result", items=items)
+        for title, indexes, _ in uniform_checks.wrong_limit_rows(outputs, source_tables):
+            add("content_limit_amount_" + title, "control_limit_amount",
+                "%s: %d limit rows state a wrong excess amount" % (title, len(indexes)),
+                rows=len(indexes), table=title, indexes=indexes)
+        for title, indexes, _ in uniform_checks.wrong_claim_total_rows(
+                outputs, self.sources, source_tables):
+            add("content_claim_total_" + title, "control_claim_total",
+                "%s: %d employee rows disagree with the source claim totals" % (
+                    title, len(indexes)), rows=len(indexes), table=title, indexes=indexes)
         for title, column in task_checks.empty_columns(self.store, outputs):
             add("content_empty_" + column, "control_empty_column",
                 "%s: the column %s is empty in every row" % (title, column),
