@@ -547,6 +547,9 @@ GROUNDING_RULES = (
     "material AND a status), check EVERY condition on each row; list each row "
     "you use with the values of all its condition fields, and say how many "
     "rows the answer is based on.\n"
+    "- Read bullet lists and tables as evidence as well as prose. When the question has "
+    "several clauses, answer every clause they cover; do not stop after the first matching "
+    "paragraph and omit later ports, dates, steps or conditions.\n"
     "- Cite the source of each fact with its [#n] marker, right after the fact. A marker is "
     "never a word of the sentence: not 'the [#2] only lists' or 'as [#1] says', but 'the "
     "invoice list only covers September [#2]'.\n"
@@ -1948,49 +1951,64 @@ def _name_check(call, content, ec, ed, script_lang, question, allowed):
 
 
 def _english_words(content, lang, question, allowed):
-    """The English words of a Hungarian answer's sentences (answer_guard.english_words,
-    test 6 V3), with the runs of English words and the German words the dictionaries tell
-    (spelling.foreign_words, test 8 X6); none when the question names a language or asks
-    for a translation."""
-    if not content or lang != "Hungarian" or answer_guard.names_language(question):
+    """Words/fragments of another supported language in the answer's prose and table cells."""
+    if not content or lang not in answer_guard.LATIN_LANGS or \
+            answer_guard.names_language(question):
         return []
-    found = answer_guard.english_words(content, allowed)
+    found = answer_guard.english_words(content, allowed) if lang == "Hungarian" else []
+    mixed = answer_guard.mixed_words(content, lang, allowed)
+    found += [word for word in mixed if word not in found]
     return found + [word for word in spelling.foreign_words(content, lang, allowed)
                     if word not in found]
 
 
 def _wording_faults(content, lang, question, allowed):
-    """The weight of the wording faults of a Hungarian answer the guard asks again for:
-    each English word 1, no accents 5, a conclusion against its own table 3."""
+    """Weight of a mixed-language or (for Hungarian) malformed wording answer to retry."""
+    faults = len(_english_words(content, lang, question, allowed))
     if lang != "Hungarian" or answer_guard.names_language(question):
-        return len(_english_words(content, lang, question, allowed))
-    return len(_english_words(content, lang, question, allowed)) + \
-        5 * answer_guard.unaccented(content, allowed) + \
+        return faults
+    return faults + 5 * answer_guard.unaccented(content, allowed) + \
         3 * bool(answer_guard.contradiction(content))
 
 
 def _language_retry(call, lang, question, content, ec, ed):
-    """(content, ec, ed, asked): an answer whose running text is in another of the answer
-    languages than `lang` (test 5: English passages made a Hungarian answer English) is
-    asked once more with the language rule; not when the question names a language."""
+    """Ask again until the running text is in `lang`, at most twice.
+
+    A single replacement can repeat the passages' language (the E09 regression on an
+    English UI). The extra rule is allowed a second attempt, still inside the shared
+    check budget; if both fail, the last useful draft is kept rather than synthesising
+    an answer not grounded in CONTEXT.
+    """
     if not content or lang not in answer_guard.LATIN_LANGS or \
             answer_guard.names_language(question):
         return content, ec, ed, False
     written = detect_lang(answer_guard.prose(content))
     if not written or written == lang:
         return content, ec, ed, False
-    sys.stderr.write("[adapter] answer: written in %s, asked again in %s\n" % (written, lang))
-    _LAST_CALL.done_reason = None
-    try:
-        again, ec2, ed2 = call(answer_guard.language_rule(lang))
-    except GenerationCancelled:
-        raise
-    except Exception as e:  # noqa: BLE001 -- the first answer stays
-        sys.stderr.write("[adapter] answer: second call failed: %s\n" % e)
-        return content, ec, ed, False
-    if not (again or "").strip():
-        return content, ec, ed, False
-    return strip_reasoning(again), ec2, ed2, True
+    original, asked = (content, ec, ed), False
+    for attempt in range(2):
+        sys.stderr.write("[adapter] answer: written in %s, asked again in %s\n" %
+                         (written, lang))
+        _LAST_CALL.done_reason = None
+        rule = answer_guard.language_rule(lang)
+        if attempt:
+            rule += (" The replacement was still written in %s. Discard that draft and "
+                     "return only a newly worded answer in %s." % (written, lang))
+        try:
+            again, ec2, ed2 = call(rule)
+        except GenerationCancelled:
+            raise
+        except Exception as e:  # noqa: BLE001 -- the previous draft stays
+            sys.stderr.write("[adapter] answer: language retry %d failed: %s\n" %
+                             (attempt + 1, e))
+            break
+        if not (again or "").strip():
+            break
+        content, ec, ed, asked = strip_reasoning(again), ec2, ed2, True
+        written = detect_lang(answer_guard.prose(content))
+        if not written or written == lang:
+            return content, ec, ed, True
+    return (content, ec, ed, True) if asked else (*original, False)
 
 
 def _spell_ask(system, user):
@@ -2242,7 +2260,8 @@ def _checked_answer(call, lang, question, contexts, history, names, content, ec,
                                       % [t[:2] for t in totals], totals))
             if found))
         rules = ([answer_guard.retry_rule(script_lang)] if foreign else []) + \
-            ([answer_guard.english_rule(script_lang, english)] if english else []) + \
+            ([(answer_guard.english_rule(script_lang, english) if script_lang == "Hungarian"
+               else answer_guard.mixed_rule(script_lang, english))] if english else []) + \
             ([answer_guard.accent_rule()] if bare else []) + \
             ([answer_guard.consistency_rule(clash)] if clash else []) + \
             ([arith_rule(wrong)] if wrong else []) + \

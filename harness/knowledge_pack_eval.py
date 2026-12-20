@@ -137,8 +137,12 @@ def evaluate(index, cases, files, answers=False, live_translations=False):
                 office={"drives": ["knowledge"]})
             row["answer"] = answer or ""
             row["backend"] = backend
-            row["not_found"] = "not found" in (answer or "").casefold() or \
-                "nem találtam" in (answer or "").casefold()
+            folded = (answer or "").casefold()
+            row["not_found"] = any(marker in folded for marker in (
+                "not found", "no relevant passage", "nem találtam",
+                "nincs releváns", "keine relevante stelle", "ingen relevant passage"))
+            row["answer_language"] = llm.detect_lang(answer or "")
+            row["language_pass"] = row["answer_language"] in ("", case["language"])
         rows.append(row)
     return rows
 

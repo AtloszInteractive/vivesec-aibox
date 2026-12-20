@@ -32,6 +32,14 @@ class TargetTest(unittest.TestCase):
         self.assertEqual(cross_lingual.target("German", split, lang_of), "English")
         self.assertEqual(cross_lingual.target("English", split, lang_of), "Hungarian")
 
+    def test_one_clear_foreign_passage_can_retarget_through_distractors(self):
+        clear = dict(ctx("hu a"), score=0.61)
+        distractors = [dict(ctx("en b"), score=0.49), dict(ctx("en c"), score=0.48)]
+        self.assertEqual(cross_lingual.target("English", [clear] + distractors, lang_of),
+                         "Hungarian")
+        clear["score"] = 0.54
+        self.assertEqual(cross_lingual.target("English", [clear] + distractors, lang_of), "")
+
     def test_two_foreign_languages_keep_the_question_searchable_in_both(self):
         passages = [ctx("en a"), ctx("en b"), ctx("en c"),
                     ctx("hu d"), ctx("hu e"), ctx("hu f")]

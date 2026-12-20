@@ -612,7 +612,7 @@ def _settled(result, names):
                 for control in result.get("controls") or []) and \
             all(step.get("status") == "done" or step.get("name") in names
                 for step in result.get("steps") or [])
-    return code in _OWN_WORK and bool(names) and all(
+    return code in _OWN_WORK + ("model_context",) and bool(names) and all(
         step.get("status") == "done" or step.get("name") in names
         for step in result.get("steps") or [])
 

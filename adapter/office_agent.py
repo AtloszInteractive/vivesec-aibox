@@ -3913,10 +3913,20 @@ class Task:
             for record in self._recipes_done():
                 if record["method"] not in self.plan["methods"]:
                     self.plan["methods"].append(record["method"])
+            title_sources = self.request + "\n" + self._english_sources()
+            planned_steps = []
+            for step in self.plan["steps"]:
+                title = step.get("title") or ""
+                if answer_guard.mixed_words(title, self.lang, title_sources):
+                    # The progress card uses this field while the job is live. A mixed
+                    # language title is better left to its localized numbered fallback
+                    # than shown to the customer and repaired only at the final report.
+                    step = dict(step, title="")
+                planned_steps.append(step)
             steps = [dict(step, status=STEP_PENDING, sql=None, table=None, rows=None,
                           attempts=0, respelt=[], error=None, percent=[], guarded=[], piped=[],
                           restored=[], repeated=None)
-                     for step in self.plan["steps"]]
+                     for step in planned_steps]
             self.plan["steps"] = steps
             missing = self._missing_inputs()
             if missing:

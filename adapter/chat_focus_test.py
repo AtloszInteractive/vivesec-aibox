@@ -482,6 +482,19 @@ class RetargetTest(unittest.TestCase):
     """AJ16: the first search's passages decide whether the question is searched again
     with its translation (the service's retarget); every later search uses it."""
 
+    def test_a_focused_search_keeps_several_clauses_from_one_document(self):
+        contract = D + "/08_DE/Vertrag.docx"
+        policy = D + "/08_DE/Richtlinie.docx"
+        files = [contract, policy]
+        ranked = [ctx(contract, 0.70 - i * .01, "de clause %d" % i, chunk=i)
+                  for i in range(8)]
+        ranked += [ctx(policy, 0.60, "de policy", chunk=20)]
+        contexts, _ = cf.retrieve("Was wurde ge?ndert?", FakeSearch(ranked), 6, 4000,
+                                 files, [D],
+                                 naming="Vertrag und Richtlinie",
+                                 lang="German", lang_of=lambda text: "German")
+        self.assertEqual(sum(c["source_path"] == contract for c in contexts), 6)
+
     def test_the_first_search_is_made_again_with_the_retargeted_search(self):
         files = [D + "/Pack/a.txt", D + "/Pack/b.txt"]
         first = FakeSearch([ctx(D + "/Pack/a.txt", 0.5)])

@@ -247,6 +247,155 @@ def language_rule(lang):
     return LANGUAGE_RULE % lang
 
 
+# One of the supported Latin answer languages can still receive a sentence of another.
+# Function words are useful as a compact, dictionary-independent signal; source quotations,
+# code, file names, and known source wording are protected by the caller's allowed text.
+_MIX_MARKERS = {
+    "Hungarian": frozenset("az hogy nem van ezert most de csak".split()),
+    "English": frozenset("the of and or but are were with has have because therefore now".split()),
+    "German": frozenset("die das dem des und ist sind nicht mit deshalb jetzt".split()),
+    "Danish": frozenset("det jeg du vi kan har ikke og derfor nu".split()),
+}
+_MIX_HIGH = {
+    "Hungarian": frozenset("ezert most".split()),
+    "English": frozenset("are were therefore now because".split()),
+    "German": frozenset("jetzt deshalb".split()),
+    "Danish": frozenset("derfor nu".split()),
+}
+_CONDITIONAL_MARKERS = {
+    ("Hungarian", "English"): frozenset(("was",)),
+    ("German", "English"): frozenset(("for", "that")),
+}
+_CONDITIONAL_HIGH = _CONDITIONAL_MARKERS
+_MIXED_RULE = (
+    "LANGUAGE CHECK: an earlier draft carried words or a sentence fragment of another "
+    "language into its %s text (%s). Rewrite every affected sentence and table cell in %s. "
+    "Keep exact quotations, citations, file names, product names and technical terms that "
+    "the passages themselves write; remove orphaned bracketed fragments instead of guessing.")
+_MIX_WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*", re.UNICODE)
+_ORPHAN_BRACKET = re.compile(r"\[\s*[,;:\-\u2013\u2014]\s*[^\]\n]{1,500}\]")
+
+
+def _mix_units(text):
+    """Prose sentences and table cells (not whole Markdown rows) to inspect separately."""
+    fenced = False
+    for line in (text or "").split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced or stripped.startswith(">"):
+            continue
+        cells = line.split("|") if stripped.startswith("|") else [line]
+        for cell in cells:
+            blank = _QUOTED.sub(" ", cell)
+            for sentence in re.split(r"(?<=[.!?;])\s+", blank):
+                if sentence.strip():
+                    yield sentence
+
+
+def _fold_mix(word):
+    return (word or "").lower().translate(str.maketrans("\u00e1\u00e9\u00ed\u00f3\u00f6\u0151\u00fa\u00fc\u0171\u00f8\u00e5", "aeiooouuuoa"))
+
+
+def _mix_allowed(word, allowed, unit="", at=0):
+    """Whether a proper name/product term is exactly present in the allowed source text."""
+    del unit, at
+    source = _fold_space(allowed)
+    return bool(source and _fold_space(word) in source and ("-" in word or word[:1].isupper()))
+
+
+def mixed_words(text, lang, allowed=""):
+    """Likely words/fragments of another answer language inside `lang` prose or a table cell."""
+    if lang not in LATIN_LANGS or not text:
+        return []
+    found = []
+    for unit in _mix_units(text):
+        words = []
+        for match in _MIX_WORD.finditer(unit):
+            shown = match.group(0)
+            words.append((shown, tuple(_fold_mix(part) for part in shown.split("-")),
+                          match.start()))
+        if not words:
+            continue
+        token_set = {token for _, parts, _ in words for token in parts}
+        scores = {name: len(token_set & _MIX_MARKERS[name]) for name in LATIN_LANGS}
+        own = scores[lang]
+        target_letters = {
+            "Hungarian": "áéíóöőúüű",
+            "German": "äöüß",
+            "Danish": "æøå",
+            "English": "",
+        }[lang]
+        if any(letter in unit.lower() for letter in target_letters):
+            own = max(own, 1)
+        source = _fold_space(allowed)
+        technical = {index for index, (shown, _, at) in enumerate(words)
+                     if "-" in shown and _fold_space(shown) in source}
+        changed = bool(technical)
+        while changed:
+            changed = False
+            for index in list(technical):
+                for near in (index - 1, index + 1):
+                    if near < 0 or near >= len(words) or near in technical:
+                        continue
+                    pair = " ".join(_fold_space(item[0]) for item in
+                                    words[min(index, near):max(index, near) + 1])
+                    if pair in source:
+                        technical.add(near)
+                        changed = True
+        foreign = []
+        target_strong = any(part in _MIX_HIGH[lang] for _, parts, _ in words for part in parts)
+        foreign_letters = {
+            # Only letters unique to that answer language: ö/ü are shared by HU and DE.
+            "Hungarian": "áéíóőúű",
+            "German": "äß",
+            "Danish": "æøå",
+        }
+        if target_strong:
+            for shown, _, at in words:
+                if shown[:1].isupper() and _mix_allowed(shown, allowed, unit, at):
+                    continue
+                for name, letters in foreign_letters.items():
+                    if name != lang and any(letter in shown.lower() for letter in letters) and \
+                            not _mix_allowed(shown, allowed, unit, at):
+                        foreign.append((shown, shown.lower()))
+                        break
+        for name in LATIN_LANGS:
+            if name == lang:
+                continue
+            extra = _CONDITIONAL_MARKERS.get((lang, name), ())
+            hits = [(shown, token) for index, (shown, parts, at) in enumerate(words)
+                    for token in parts if index not in technical and token not in _MIX_MARKERS[lang]
+                    and (token in _MIX_MARKERS[name] or token in extra)
+                    and not _mix_allowed(shown, allowed, unit, at)]
+            strong = _CONDITIONAL_HIGH.get((lang, name), ())
+            high = [(shown, token) for shown, token in hits
+                    if token in _MIX_HIGH[name] or token in strong]
+            # A strong foreign connective/content marker in a clearly target-language
+            # sentence, or a run of two foreign function words, is a language slip. A
+            # wholly foreign table cell is also caught. Isolated proper names/titles are not.
+            distinct = {token for _, token in hits}
+            if high and own >= 1 or len(distinct) >= 2 and (own >= 1 or len(distinct) >= 3) or \
+                    scores[name] >= 3 and scores[name] >= own:
+                foreign += hits
+        for shown, token in foreign:
+            value = shown if "-" in shown else shown.lower()
+            if value not in found:
+                found.append(value)
+    for match in _ORPHAN_BRACKET.finditer(text or ""):
+        if not (_fold_space(match.group(0)) in _fold_space(allowed)):
+            found.append("[orphaned fragment]")
+            break
+    return found
+
+
+def mixed_rule(lang, words):
+    clean = [word for word in words if word != "[orphaned fragment]"]
+    shown = ", ".join(clean[:8]) or "an orphaned bracketed fragment"
+    return _MIXED_RULE % (lang, shown, lang)
+
+
 # -- the prompt's own labels ----------------------------------------------------------------
 
 _LABELS = ("SEARCHED FOLDERS", "SEARCH SCOPE", "SEARCH NOTES", "CURRENT REQUEST", "CONTEXT",

@@ -335,6 +335,19 @@ class ProposeTest(unittest.TestCase):
             subject_tables=[table])
         self.assertEqual(out["files"], sorted(files[4:]))
 
+    def test_task_material_outweighs_company_reference_passages(self):
+        pack = ROOT + "/Tudascsomag/08_Webshop"
+        matter = ROOT + "/O3_Webshop_EN"
+        guides = [pack + "/ViVeSec_%02d-08_EN.md" % i for i in range(1, 7)]
+        log = matter + "/return_log.xlsx"
+        notes = matter + "/product_notes.docx"
+        out = s.propose("Why are most products returned? Prepare a four-slide presentation.",
+                        [ROOT], guides + [log, notes], content_paths=guides + [log],
+                        content_scores=[.64, .62, .61, .60, .59, .58, .57],
+                        content_texts=["returns reasons"] * 7)
+        self.assertIn(log, out["files"])
+        self.assertFalse(any(path.startswith(pack) for path in out["files"]))
+
     def test_a_native_copy_missing_from_top_k_comes_first(self):
         # AM2: the content search returned only one Hungarian O1 passage, but the drive
         # also has the same case/record in English.
@@ -348,6 +361,31 @@ class ProposeTest(unittest.TestCase):
                         content_foreign=[True], asked_language="English",
                         content_texts=["A jogosítvány érvényessége 2027-03-17."])
         self.assertEqual(out["files"], english)
+
+    def test_one_language_variant_is_selected_per_document(self):
+        folder = ROOT + "/UC04_DE_HU"
+        hu = folder + "/partner_kiserolevel_HU.md"
+        de = folder + "/partner_kiserolevel_DE.md"
+        draft_hu = folder + "/szerzodes_v3_HU.md"
+        draft_de = folder + "/szerzodes_v3_DE.md"
+        files = [hu, de, draft_hu, draft_de]
+        out = s.propose("Welche Punkte hat sich im Vertrag ge?ndert?", [ROOT], files,
+                        content_paths=[hu, draft_hu], content_scores=[0.62, 0.61],
+                        content_foreign=[True, True],
+                        content_texts=["Partnerlev?l", "Szerz?d?s"],
+                        asked_language="German")
+        self.assertEqual(out["files"], [de, draft_de])
+
+    def test_translated_records_keep_the_matching_ordinal_only(self):
+        en = ROOT + "/O1_EN"
+        hu = ROOT + "/O1_HU"
+        files = [en + "/driver_record_01.docx", en + "/driver_record_02.docx",
+                 hu + "/sofor_adatlap_01.docx", hu + "/sofor_adatlap_02.docx",
+                 hu + "/sofor_adatlap_03.docx"]
+        self.assertTrue(s._copy_of(files[0], files[2], [ROOT]))
+        self.assertFalse(s._copy_of(files[0], files[3], [ROOT]))
+        self.assertEqual(s._variant_selection(files[:4], files, [ROOT], "English"),
+                         files[:2])
 
     def test_a_subject_word_in_the_text_over_frame_words_in_names(self):
         # AL9 (test 22, drive B measured with bge-m3): the drivers' sheets write "okmány"

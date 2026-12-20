@@ -1004,7 +1004,8 @@ class SqliteVecStore:
             # is the expensive step, the per-partition scan is not. 36/1: and once per
             # process, so the same question finds the same passages. AJ16: an alternate
             # (the question in the corpus's language) is one more sub-question.
-            qvecs = [v for v in self._embed_queries(queries + alternates) if v]
+            qvecs = [v for v in self._embed_queries(
+                query_split.retrieval_questions(question, alternates)) if v]
             if not qvecs:
                 return [], {"chunk_hits_count": total, "estimated_tokens": 0}
 
@@ -1012,7 +1013,8 @@ class SqliteVecStore:
             pool_size = retrieval.pool_size(k)
             # The dense search looks further only for spreading candidates
             # (retrieval.spread); the ranking fuses the first pool_size alone.
-            wide_size = retrieval.spread_pool_size(k, SPREAD_MARGIN)
+            spread_margin = 0.0 if source_paths else SPREAD_MARGIN
+            wide_size = retrieval.spread_pool_size(k, spread_margin)
             marks = ",".join("?" * len(scope))
             clause = "c.corpus_id IN (%s)" % marks
             bindings = list(scope)
@@ -1155,7 +1157,7 @@ class SqliteVecStore:
                         "size": size,
                     },
                 })
-            pool = retrieval.spread(pool, k, SPREAD_MARGIN,
+            pool = retrieval.spread(pool, k, spread_margin,
                                     lexical_rank=lambda c: lexical_rank.get(c["chunk_id"]))
             if SECONDARY_ACTIVE:
                 source_kind.mark(pool, self._source_kind)
