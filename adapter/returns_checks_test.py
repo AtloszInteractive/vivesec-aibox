@@ -94,6 +94,32 @@ class ReturnCategoriesTest(unittest.TestCase):
             "12 m\u00e9retprobl\u00e9ma miatt k\u00fcldt\u00e9k vissza a term\u00e9ket.", facts, "hu")
         self.assertEqual((claim["said"], claim["fix"]), ("12", 8))
 
+    def test_wrong_verbal_share_uses_exact_case_share_in_four_languages(self):
+        facts = {"colour": ("Colour differs", 4), "defect": ("Manufacturing defect", 12),
+                 "late": ("Arrived late", 8)}
+        for lang, text, written in (
+                ("en", "Colour accounts for a quarter of returns.", "16.7% (4 cases)"),
+                ("hu", "A sz\u00ednelt\u00e9r\u00e9s a vissz\u00e1ruk negyed\u00e9t teszi ki.", "16,7%-\u00e1t (4 eset)"),
+                ("de", "Die Farbe macht ein Viertel der R\u00fccksendungen aus.", "16,7% (4 F\u00e4lle)"),
+                ("da", "Farven udg\u00f8r en fjerdedel af alle returneringer.", "16,7% (4 tilf\u00e6lde)")):
+            with self.subTest(lang=lang):
+                [claim] = returns_checks.prose_claims(text, facts, lang, 24)
+                self.assertEqual(claim["fix"], written)
+        for text in ("Defects account for half of returns.", "Colour accounts for a quarter of refund value.",
+                     "Colour was recorded in the first quarter.", "Defects are more than a third of returns."):
+            with self.subTest(text=text):
+                self.assertEqual(returns_checks.prose_claims(text, facts, "en", 24), [])
+
+    def test_a_combined_share_counts_each_coordinated_category_once(self):
+        facts = {"defect": ("Manufacturing defect", 5), "colour": ("Colour differs", 4),
+                 "late": ("Arrived late", 15)}
+        for lang, text, expected in (
+                ("en", "Manufacturing defects and colour account for half of returns.", "37.5% (9 cases)"),
+                ("hu", "A gy\u00e1rt\u00e1si hiba \u00e9s a sz\u00ednelt\u00e9r\u00e9s egy\u00fctt fele a vissz\u00e1ruknak.", "37,5%-a (9 eset)")):
+            with self.subTest(lang=lang):
+                [claim] = returns_checks.prose_claims(text, facts, lang, 24)
+                self.assertEqual(claim["fix"], expected)
+
     def test_consistent_return_categories_are_left_untouched(self):
         outputs = [{"title": "Visszak\u00fcld\u00e9si okok", "table": "reason_summary"}]
         [wrong] = returns_checks.summaries(self.store, outputs, "Hungarian")

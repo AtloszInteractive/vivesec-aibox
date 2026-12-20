@@ -543,6 +543,33 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(slide["notes"], "1 issues were due to colour mismatch.")
         self.assertEqual((result["status"], report["status"]), (tr.PARTIAL, tr.PARTIAL))
 
+    def test_settled_shares_are_prompted_repaired_and_marked_partial(self):
+        request = "Make a two-slide presentation about claims."
+        facts = {"defect": ("Manufacturing defect", 5), "colour": ("Colour differs", 4),
+                 "late": ("Arrived late", 15)}
+        result = fake_result(lang="English", request=request, controls=[], recipes=[],
+                             steps=[{"status": "done", "settled_categories": facts}],
+                             tables=[{"name": "Verified reasons", "columns": ["Category", "Count"],
+                                      "rows": list(facts.values())}])
+        claim = "Manufacturing defect and Colour differs account for half of returns."
+        writer = agent_test.ScriptedModel(editor(
+            title="Returns", summary=claim + " Arrived late accounts for 62.5%.", sections=[]))
+        report = tr.describe(result, writer)
+        self.assertIn("Manufacturing defect: 5 (20.8% of 24)", writer.calls[0]["user"])
+        self.assertIn("37.5% (9 cases)", report["summary"])
+        self.assertIn("62.5%", report["summary"])
+        self.assertEqual((result["status"], report["status"]), (tr.PARTIAL, tr.PARTIAL))
+        report["status"] = result["status"] = tr.DONE
+        model = agent_test.ScriptedModel(*[json.dumps({"slides": [
+            {"kind": "cover", "title": "Returns"},
+            {"kind": "closing", "title": "Return counts", "bullets": [claim]},
+        ]})] * 2)
+        with patch.dict(deck_outline.SETTINGS, {"design": True}):
+            deck = deck_outline.plan(report, result, request, (), model)
+        self.assertIn("Manufacturing defect: 5 (20.8% of 24)", model.calls[0]["user"])
+        self.assertIn("37.5% (9 cases)", deck["slides"][1]["bullets"][0])
+        self.assertEqual((result["status"], report["status"]), (tr.PARTIAL, tr.PARTIAL))
+
     def test_a_prose_total_or_currency_against_the_result_is_failed_not_rewritten(self):
         result = fake_result(controls=[])
         result["tables"] = [{

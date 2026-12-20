@@ -1034,7 +1034,7 @@ def _settle_category_claims(deck, report, result):
 
     def settle(text, context=""):
         wrong = returns_checks.prose_claims(context + text, report["settled_categories"],
-                                           report["lang"])
+                                           report["lang"], report.get("settled_category_total"))
         wrong = [item for item in wrong if item["start"] >= len(context)]
         claims.extend("%s %s" % (item["said"], item["noun"]) for item in wrong)
         written, _ = count_claims.repair(context + text, wrong)

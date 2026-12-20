@@ -1999,14 +1999,31 @@ def _settled_amounts(result):
             yield table["name"], table["columns"][at], sum(row[at] for row in rows)
 
 
+def _settled_category_scope(result):
+    categories, ambiguous, scopes = {}, set(), set()
+    for step in result.get("steps") or []:
+        facts = step.get("settled_categories") or {}
+        if facts:
+            scopes.add(frozenset((key, count) for key, (_, count) in facts.items()))
+        for key, fact in facts.items():
+            if key in categories and categories[key] != fact:
+                ambiguous.add(key)
+            categories[key] = fact
+    total = sum(count for _, count in next(iter(scopes))) if len(scopes) == 1 and not ambiguous else None
+    return {key: fact for key, fact in categories.items() if key not in ambiguous}, total
+
+
 def settled_category_lines(report):
     categories = report.get("settled_categories") or {}
     if not categories:
         return []
+    total = report.get("settled_category_total")
     return ["CATEGORY COUNTS VERIFIED FROM THE SOURCE:",
-            "Use these category labels and counts. Do not merge categories or infer category "
-            "counts from other tables.",
-            *["  %s: %d" % tuple(fact) for fact in categories.values()], ""]
+            "State counts and percentages exactly, never as verbal fractions or approximations. "
+            "Do not merge categories or infer category counts from other tables.",
+            *["  %s: %d%s" % (label, count, " (%s of %d)" % (
+                returns_checks.share_percent(count, total, report["lang"]), total) if total else "")
+              for label, count in categories.values()], ""]
 
 
 def settled_amount_lines(report):
@@ -2019,6 +2036,11 @@ def grounding_of(result, store=None, texts=()):
     found = Grounding()
     for _, _, amount in _settled_amounts(result):
         found.add(amount)
+    categories, total = _settled_category_scope(result)
+    if total:
+        found.add(total)
+        for _, count in categories.values():
+            found.add(count / total)
     found.add_text(result.get("request"))
     found.add_source(result.get("request"))
     for item in texts or ():
@@ -2483,16 +2505,11 @@ def _base(result, lang):
     plan = result.get("plan") or {}
     stop = result.get("error") or None
     tables = _tables(result, lang)
-    categories, ambiguous = {}, set()
+    categories, category_total = _settled_category_scope(result)
     amounts = list(_settled_amounts(result))
-    for step in result.get("steps") or []:
-        for key, fact in (step.get("settled_categories") or {}).items():
-            if key in categories and categories[key] != fact:
-                ambiguous.add(key)
-            categories[key] = fact
     return {
-        **({"settled_categories": {key: fact for key, fact in categories.items()
-                                   if key not in ambiguous}} if categories else {}),
+        **({"settled_categories": categories} if categories else {}),
+        **({"settled_category_total": category_total} if category_total else {}),
         **({"settled_amounts": amounts} if amounts else {}),
         "version": VERSION, "lang": lang, "status": result.get("status"),
         "request": result.get("request"), "title": "", "summary": "", "sections": [],
@@ -3146,12 +3163,15 @@ def _counts(found, report):
     otherwise ("hat munkavállaló" over seven, count_claims.wrong)."""
     out = {}
     for where, value in _texts(found):
-        wrong = returns_checks.prose_claims(value, report.get("settled_categories"),
-                                            report.get("lang"))
-        settled = {(item["start"], item["stop"]) for item in wrong}
+        facts = report.get("settled_categories")
+        lang, total = report.get("lang"), report.get("settled_category_total")
+        wrong = returns_checks.prose_claims(value, facts, lang, total)
+        settled = [(item["start"], item["stop"]) for item in wrong]
+        settled += returns_checks.verified_share_spans(value, facts, lang, total)
         wrong += [item for item in count_claims.wrong(value, report["tables"],
                                                      report.get("request"))
-                  if (item["start"], item["stop"]) not in settled]
+                  if not any(item["start"] < stop and item["stop"] > start
+                             for start, stop in settled)]
         if wrong:
             out[where] = wrong
     return out
@@ -3310,7 +3330,7 @@ def _rewrite(found, where, change):
         section[field] = change(section[field])
 
 
-def _fix_counts(found, report, counted, editor):
+def _fix_counts(found, report, counted, editor, grounding=None):
     """54/10 (AL14): a wrong count that has one count the tables give ("fünf Ziffern ... Rot"
     over four, the four listed) is written by the code, not asked for again (the model
     leaves the number out: "mehrere"); returns the counts still wrong."""
@@ -3322,6 +3342,10 @@ def _fix_counts(found, report, counted, editor):
             nonlocal fixed
             text, count = count_claims.repair(text, wrong)
             fixed += count
+            if count and grounding is not None:
+                for item in wrong:
+                    for value in item.get("verified_share", ()):
+                        grounding.add(value)
             return text
         _rewrite(found, where, change)
     if not fixed:
@@ -3377,7 +3401,7 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
                 editor.setdefault("count_claims_found", [])
                 if claim not in editor["count_claims_found"]:
                     editor["count_claims_found"].append(claim)
-        _fix_counts(found, report, first_counts, editor)
+        _fix_counts(found, report, first_counts, editor, grounding)
         total, bad = _check(found, grounding)
         if report["number_check"]["first"] is None:
             report["number_check"]["first"] = {

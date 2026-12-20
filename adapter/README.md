@@ -5572,7 +5572,8 @@ the arithmetic finds wrong still is.
   (the trace is in the workbook only).
 - When the engine corrects a category tally, it leaves out results computed from the
   stale classification, but keeps independent aggregates. Report and presentation
-  counts are checked against the corrected category cells; corrections stay partial.
+  counts and verbal shares are checked against the corrected categories. Writers receive the
+  exact count and percentage; corrections stay partial.
 - **Customer text** (R-M4): the main part is business text in the report's
   language. The tables' origin (a method, or computed for the task; never worded
   as tested or untested, decision 2026-12-03),

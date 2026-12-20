@@ -351,10 +351,13 @@ _COUNT_PREDICATE = re.compile(
     r"wegen|war|waren|und|og|var)")
 
 
-def _category_labels(line, facts):
+def _folded_positions(line):
     letters = [count_claims.fold(char) for char in line]
-    folded = "".join(letters)
-    offsets = [index for index, letters_at in enumerate(letters) for _ in letters_at]
+    return "".join(letters), [index for index, part in enumerate(letters) for _ in part]
+
+
+def _category_labels(line, facts):
+    folded, offsets = _folded_positions(line)
     labels = [(offsets[match.start()], offsets[match.end() - 1] + 1, key)
               for key, (label, _) in facts.items()
               for rule in (_LABEL_RULES[key], re.compile(
@@ -437,22 +440,172 @@ def _category_pairs(line, facts, lang):
                 yield number, keys.pop()
 
 
-def prose_claims(text, facts, lang):
+_FRACTIONS = {
+    "en": (r"two[ -]thirds", r"(?:an?\s+|one[ -])?quarter", r"(?:an?\s+|one[ -])?half",
+           r"(?:an?\s+|one[ -])?third", r"(?:(?:a|the)\s+)?majority"),
+    "hu": (r"ket[ -]?harmad\w*", r"(?:egy[ -]?)?negyed\w*", r"fel(?:e|et)?",
+           r"(?:egy[ -]?)?harmad\w*", r"tobbseg\w*"),
+    "de": (r"(?:zwei[ -]?)drittel", r"(?:(?:ein|das)\s+)?viertel",
+           r"(?:(?:die|eine)\s+)?halfte", r"(?:(?:ein|das)\s+)?drittel",
+           r"(?:(?:die|eine)\s+)?mehrheit"),
+    "da": (r"(?:to[ -]?)tredjedele?", r"(?:(?:en|et)\s+)?fjerdedel(?:en)?",
+           r"(?:(?:en|et)\s+)?halvdel(?:en)?", r"(?:(?:en|et)\s+)?tredjedel(?:en)?",
+           r"(?:(?:et|en)\s+)?flertal(?:let)?"),
+}
+_SHARE_VALUES = (2 / 3, 1 / 4, 1 / 2, 1 / 3, None)
+_GROUP_JOIN = re.compile(r"[\s()?-]*(?:[,/]|\b(?:and|or|es|vagy|valamint|und|oder|sowie|og|eller)\b|&)"
+                         r"[\s,/()?-]*(?:(?:and|or|es|vagy|und|og)\s+)?"
+                         r"(?:(?:the|a|az|die|der|das|den|det)\s+)?")
+_CATEGORY_UNITS = {"en": ("case", "cases"), "hu": ("eset", "eset"),
+                   "de": ("Fall", "F\u00e4lle"), "da": ("tilf\u00e6lde", "tilf\u00e6lde")}
+
+
+def _share_unit(count, lang):
+    return _CATEGORY_UNITS[lang][count != 1]
+
+
+_SHARE_UNIT = re.compile(r"(?:case|return|claim|issue|item|record|incident|problem|eset|visszakuld|"
+                         r"visszaru|tetel|darab|db|fall|falle|rucksend|retour|reklamation|stuck|"
+                         r"tilfaelde|retur|returnering|sag|stk)\w*")
+_SHARE_TAIL = re.compile(r"^(?:\s+(?:of|the|all|a|az|der|aller|af|de|alle|osszes)\b)*"
+                         r"\s+([^\W\d_]+)")
+_SHARE_SCOPE = re.compile(r"\b(?:first|second|third|fourth|last|erste\w*|zweite\w*|dritte\w*|"
+                          r"els[oa]|masodik|harmadik|negyedik|forste|anden|sidste)\s*$")
+_MORE_SHARE = re.compile(r"\b(?:more\s+than|over|tobb\s+mint|mehr\s+als|mere\s+end)\s*$")
+_LESS_SHARE = re.compile(r"\b(?:less\s+than|under|kevesebb\s+mint|weniger\s+als|mindre\s+end)\s*$")
+
+
+def share_percent(count, total, lang):
+    shown = "%.1f%%" % (100 * count / total)
+    return shown if lang == "en" else shown.replace(".", ",")
+
+
+def _share_groups(line, facts):
+    labels, _ = _category_labels(line, facts)
+    groups = []
+    for start, end, key in sorted(set(labels), key=lambda item: (item[0], -item[1])):
+        if groups and start < groups[-1][1]:
+            continue  # prefer a full label or a longer semantic match over a contained word
+        gap = count_claims.fold(line[groups[-1][1]:start]) if groups else ""
+        if groups and (_GROUP_JOIN.fullmatch(gap) or not gap.strip() and key in groups[-1][2]):
+            left, _, keys = groups[-1]
+            groups[-1] = left, end, keys | {key}
+        else:
+            groups.append((start, end, {key}))
+    return groups
+
+
+def _share_keys(line, groups, start, stop):
+    near = []
+    for left, right, keys in groups:
+        gap = line[right:start] if right <= start else line[stop:left] if stop <= left else None
+        if gap is not None and len(gap) <= 72 and not _COORDINATOR.search(count_claims.fold(gap)):
+            near.append((len(gap), frozenset(keys)))
+    if near:
+        distance = min(n for n, _ in near)
+        closest = {keys for n, keys in near if n == distance}
+        if len(closest) == 1:
+            return closest.pop()
+    return ()
+
+
+def _share_claims(line, facts, lang, total):
+    if not total or lang not in _FRACTIONS:
+        return
+    folded, offsets = _folded_positions(line)
+    if any(int(a or b) != total for a, b in _DENOMINATOR.findall(folded)):
+        return
+    groups = _share_groups(line, facts)
+    pattern = r"\b(?:" + "|".join("(?P<f%d>%s)" % pair for pair in enumerate(_FRACTIONS[lang])) + r")\b"
+    for match in re.finditer(pattern, folded):
+        before = folded[:match.start()]
+        if _SHARE_SCOPE.search(before):
+            continue
+        tail = _SHARE_TAIL.match(folded[match.end():])
+        previous = re.search(r"\b([^\W\d_]+)\s+$", before) if lang == "hu" else None
+        if tail and not _SHARE_UNIT.fullmatch(tail[1]) and not (
+                previous and _SHARE_UNIT.fullmatch(previous[1])):
+            continue  # a share of money, time or something else is not a share of cases
+        more, less = _MORE_SHARE.search(before), _LESS_SHARE.search(before)
+        qualifier = more or less
+        start = offsets[qualifier.start() if qualifier else match.start()]
+        stop = offsets[match.end() - 1] + 1
+        keys = _share_keys(line, groups, start, stop)
+        if not keys:
+            continue
+        count = sum(facts[key][1] for key in keys)
+        share = count / total
+        stated = _SHARE_VALUES[int(match.lastgroup[1:])]
+        if stated is None:
+            difference = .5 - share
+        elif more:
+            difference = stated - share
+        elif less:
+            difference = share - stated
+        else:
+            difference = abs(share - stated)
+        if difference <= .05 + 1e-12:
+            continue
+        percent = share_percent(count, total, lang)
+        if lang == "hu":
+            percent += "-\u00e1t" if match[0].endswith(("at", "et")) else "-a"
+        noun = " + ".join(label for key, (label, _) in facts.items() if key in keys)
+        yield {"start": start, "stop": stop, "said": line[start:stop], "noun": noun,
+               "fix": "%s (%d %s)" % (percent, count, _share_unit(count, lang)),
+               "verified_share": (share, count), "facts": []}
+
+
+_SHARE_WITH_COUNT = re.compile(
+    r"(?<!\d)(?P<percent>\d{1,3}[.,]\d%)(?:-\w+)?\s+\((?P<count>\d+)\s+([^\W\d_]+)\)")
+
+
+def _clauses(text):
+    offset = 0
+    for mark in _CLAUSE_BREAK.finditer(text):
+        yield offset, text[offset:mark.start()]
+        offset = mark.end()
+    yield offset, text[offset:]
+
+
+def verified_share_spans(text, facts, lang, total):
+    """The exact share/count pairs the ordinary per-row check must not reinterpret."""
+    if not total or not facts or lang not in _CATEGORY_UNITS or "%" not in text:
+        return []
+    verified = []
+    for offset, line in _clauses(text):
+        for match in _SHARE_WITH_COUNT.finditer(line):
+            written_count = int(match["count"])
+            if match[3] != _share_unit(written_count, lang):
+                continue
+            keys = _share_keys(line, _share_groups(line, facts), *match.span())
+            if keys:
+                count = sum(facts[key][1] for key in keys)
+                if (count == written_count
+                        and match["percent"] == share_percent(count, total, lang)):
+                    verified.append((offset + match.start(), offset + match.end()))
+    return verified
+
+
+def prose_claims(text, facts, lang, total=None):
     """Check aggregate category claims against the settled numeric cells, not
     against the number of rows in a detail table or the presence of a bare number.
     """
     if not facts:
         return []
-    found, offset = [], 0
-    for mark in list(_CLAUSE_BREAK.finditer(text)) + [None]:
-        end = mark.start() if mark else len(text)
-        for (start, stop, said, value), key in _category_pairs(text[offset:end], facts, lang):
+    found = []
+    for offset, line in _clauses(text):
+        end = offset + len(line)
+        shares = list(_share_claims(line, facts, lang, total))
+        for (start, stop, said, value), key in _category_pairs(line, facts, lang):
+            if any(start < item["stop"] and stop > item["start"] for item in shares):
+                continue
             label, expected = facts[key]
             if value != expected:
                 found.append({"start": offset + start, "stop": offset + stop, "end": end,
                               "said": said, "noun": label, "facts": [],
                               "value": ("", "", label, expected), "fix": expected})
-        offset = mark.end() if mark else end
+        found.extend(dict(item, start=offset + item["start"], stop=offset + item["stop"], end=end)
+                     for item in shares)
     return found
 
 
