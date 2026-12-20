@@ -1040,15 +1040,15 @@ TEXT = {
         "{table}: rækker uden for tolerancen angiver afvigelsen og tolerancen ({items})",
         "{table}: Zeilen außerhalb der Toleranz nennen Abweichung und Toleranz ({items})"),
     "control_tolerance_pass": (
-        "{table}: a point outside the tolerance is not marked passed ({items})",
-        "{table}: a tűrésen kívüli pont nincs megfeleltként jelölve ({items})",
-        "{table}: et punkt uden for tolerancen er ikke markeret som godkendt ({items})",
-        "{table}: ein Punkt außerhalb der Toleranz ist nicht als bestanden markiert ({items})"),
+        "{table}: the verdict and exception flag must agree with the measured deviation ({items})",
+        "{table}: a minősítésnek és a tűrésen kívüli jelölésnek egyeznie kell a mért eltéréssel ({items})",
+        "{table}: vurderingen og markeringen skal stemme overens med den målte afvigelse ({items})",
+        "{table}: Bewertung und Kennzeichnung müssen zur gemessenen Abweichung passen ({items})"),
     "control_tolerance_mended": (
-        "{table}: a passing verdict was replaced from the measured tolerance ({items})",
-        "{table}: a megfelelt ítéletet a mért tűrés alapján javítottuk ({items})",
-        "{table}: en godkendt vurdering blev rettet ud fra den målte tolerance ({items})",
-        "{table}: eine bestandene Bewertung wurde anhand der Toleranz korrigiert ({items})"),
+        "{table}: exception rows or verdicts were corrected from the measured deviation ({items})",
+        "{table}: a tűrésen kívüli sorokat vagy minősítéseket a mért eltérés alapján javítottuk ({items})",
+        "{table}: afvigelsesrækker eller vurderinger blev rettet ud fra den målte afvigelse ({items})",
+        "{table}: Zeilen mit Abweichungen oder Bewertungen wurden anhand der Messung korrigiert ({items})"),
     "control_prose_item": (
         "{table}: report prose names identifiers not present in its table ({items})",
         "{table}: a jelent\u00e9s sz\u00f6vege olyan azonos\u00edt\u00f3kat nevez meg, amelyek a t\u00e1bl\u00e1ban "

@@ -47,6 +47,11 @@ _ANY = re.compile(r"(?<![\w.,])([+\-\u2212\u2013]?)\s?(\d+(?:[.,]\d+)?)\s?" + _U
                   r"(?![^\W\d_])")
 _ASKED = re.compile(r"\btures|toleran|megengedett elteres|out of spec|abweichung|afvigelse|"
                     r"tilladt|zulassig")
+_OUTSIDE = re.compile(
+    r"\bout of tolerance\b|\boutside (?:the )?tolerance\b|"
+    r"\btures(?:en)? kivul\w*\b|\bausserhalb der toleranz\b|"
+    r"\buden for tolerance\w*\b")
+_NO = re.compile(r"^(?:no|nem|nein|nej|false|0)$")
 _PASS = re.compile(r"\b(?:megfelelt|megfelel|passed?|ok|valid|bestanden|godkendt)\b")
 _FAIL = re.compile(r"\b(?:nem felelt|nem megfelel|failed?|fail|not passed|nicht bestanden|"
                    r"ikke godkendt)\b")
@@ -293,6 +298,40 @@ def points(store, texts, skip=(), earlier=()):
     return sorted(found, key=lambda point: point["item"])[:MAX_ITEMS]
 
 
+def result_columns(output):
+    """The deviation, tolerance and exception flag columns, where identifiable."""
+    deviation, tolerance, flag = None, None, None
+    for index, value in enumerate(output.get("columns", ())):
+        header = latest_records.fold(value).replace("-", " ")
+        rest = _OUTSIDE.sub("", header).strip()
+        if not rest and header.strip():
+            flag = index
+        elif _TOLERANCE.search(rest):
+            tolerance = index if tolerance is None else tolerance
+        elif _DEVIATION.search(rest):
+            deviation = index if deviation is None else deviation
+    return deviation, tolerance, flag
+
+
+def detail_tables(outputs):
+    """Prefer explicit exception lists to broader overviews with a yes/no flag."""
+    details, candidates = [], []
+    for output in outputs:
+        deviation, tolerance, flag = result_columns(output)
+        title = latest_records.fold(output["name"]).replace("-", " ")
+        if (deviation is not None and tolerance is not None and flag is None) or (
+                _OUTSIDE.search(title) and flag is None):
+            details.append(output)
+        if _ASKED.search(title) or any(i is not None for i in (deviation, tolerance, flag)):
+            candidates.append(output)
+    return details or candidates[-1:]
+
+
+def false_flag(value):
+    return value in (None, "") or _NO.fullmatch(latest_records.fold(str(value)).strip()) is not None
+
+
+
 def missing(found, outputs):
     """The items of `found` that no row of any output names."""
     if not found:
@@ -333,17 +372,19 @@ def incomplete(found, outputs):
 
 
 def false_pass(found, outputs):
-    """Points whose row carries a passing verdict despite the computed tolerance error."""
+    """Points whose row passes or denies the computed tolerance error."""
     out = []
+    tables = [(output, result_columns(output)[2]) for output in outputs or ()]
     for point in found or ():
-        for output in outputs or ():
+        for output, flag in tables:
             for row in output.get("rows") or ():
                 if point["item"] not in latest_records._named(
                         " | ".join(str(value) for value in row), {point["item"]}):
                     continue
                 cells = [item_checks.fold(value) for value in row
                          if value not in (None, "")]
-                if any(_PASS.search(cell) and not _FAIL.search(cell) for cell in cells):
+                if (flag is not None and flag < len(row) and false_flag(row[flag])) or any(
+                        _PASS.search(cell) and not _FAIL.search(cell) for cell in cells):
                     out.append(point)
                     break
             else:

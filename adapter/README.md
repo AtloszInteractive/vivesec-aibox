@@ -3616,7 +3616,10 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   tolerance as facts (`tolerance_checks.py`, `OUT OF TOLERANCE`: "+23 V" against the
   certificate's or the item's register row's "±2 V", the same unit; a superseded
   certificate left out; a deviation equal to the tolerance is within it), and a result
-  no row of which names such an item fails (`control_tolerance_missing`).
+  that omits such an item fails (`control_tolerance_missing`). A dedicated exception
+  table is checked independently of any overview: the engine can add the missing
+  measured values and correct negative exception flags in existing overview rows.
+  Results repaired this way remain partial.
   AL8 (test 22, O1: a renewed licence under a new number;
   `renewed_items.py`): a row's date tied to its source record (a validity column's
   row dated that day, holding one of the row's words or ids, or the only record of

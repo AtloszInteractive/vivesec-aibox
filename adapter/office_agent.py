@@ -4358,21 +4358,27 @@ class Task:
             return []
         failed = {"Hungarian": "NEM FELELT MEG", "Danish": "IKKE GODKENDT",
                   "German": "NICHT BESTANDEN"}.get(self.lang, "FAILED")
+        yes = {"Hungarian": "Igen", "Danish": "Ja", "German": "Ja"}.get(self.lang, "Yes")
         repaired = []
         for point in bad:
             for output in outputs:
+                _, _, flag = tolerance_checks.result_columns(output)
                 for row_index, row in enumerate(output["rows"]):
                     if point["item"] not in latest_records._named(
                             " | ".join(str(value) for value in row), {point["item"]}):
                         continue
                     for column, value in enumerate(row):
                         folded = item_checks.fold(value)
-                        if not tolerance_checks._PASS.search(folded) or \
+                        if column == flag and tolerance_checks.false_flag(value):
+                            replacement = yes
+                        elif tolerance_checks._PASS.search(folded) and not \
                                 tolerance_checks._FAIL.search(folded):
+                            replacement = failed
+                        else:
                             continue
                         try:
                             self.store.set_cells(output["table"], output["keys"][column],
-                                                 {row_index: failed})
+                                                 {row_index: replacement})
                         except TableError:
                             continue
                         repaired.append(point)
@@ -4393,72 +4399,72 @@ class Task:
             outputs.append({"name": step["title"] or step["name"],
                             "keys": table["columns"], "columns": headers,
                             "rows": table["rows"], "table": step["table"]})
-        candidates = []
-        for output in outputs:
-            folded = [latest_records.fold(header) for header in output["columns"]]
-            if (tolerance_checks._ASKED.search(latest_records.fold(output["name"])) or
-                    any(tolerance_checks._TOLERANCE.search(header) for header in folded) or
-                    any(tolerance_checks._DEVIATION.search(header) for header in folded)):
-                candidates.append(output)
-        if not candidates:
-            return []
-        missing = {point["item"]: point for point in
-                   tolerance_checks.missing(points, candidates)}
-        incomplete = {point["item"]: point for point in
-                      tolerance_checks.incomplete(points, candidates)}
-        wanted = {**incomplete, **missing}
-        if not wanted:
-            return []
-        output = candidates[-1]
+        repaired = []
+        details = tolerance_checks.detail_tables(outputs)
+        for output in details:
+            wanted = tolerance_checks.incomplete(points, [output])
+            # Multiple detail lists may cover disjoint categories. We cannot route
+            # an item that is missing from all of them without inventing its category.
+            if len(details) == 1:
+                wanted += tolerance_checks.missing(points, [output])
+            repaired.extend(self._fill_tolerance_table(output, wanted))
+        return repaired
+
+    def _fill_tolerance_table(self, output, points):
         failed = {"Hungarian": "NEM FELELT MEG", "Danish": "IKKE GODKENDT",
                   "German": "NICHT BESTANDEN"}.get(self.lang, "FAILED")
+        yes = {"Hungarian": "Igen", "Danish": "Ja", "German": "Ja"}.get(self.lang, "Yes")
         folded = [latest_records.fold(header) for header in output["columns"]]
 
         def column(pattern):
             return next((index for index, header in enumerate(folded)
                          if re.search(pattern, header)), None)
 
-        item_column = column(r"azonosit|eszkoz|device|instrument|id")
-        deviation_column = next((index for index, header in enumerate(folded)
-                                 if tolerance_checks._DEVIATION.search(header) and
-                                 not tolerance_checks._TOLERANCE.search(header)), None)
-        tolerance_column = next((index for index, header in enumerate(folded)
-                                if tolerance_checks._TOLERANCE.search(header)), None)
+        item_column = column(r"\b(?:id|identifier|kennung)\b|azonosit")
+        if item_column is None:
+            item_column = column(r"eszkoz|device|instrument")
+        deviation_column, tolerance_column, flag = tolerance_checks.result_columns(output)
         document_column = column(r"tanusit|certificate|jegyzokonyv|dokument|document|file|fajl")
         status_column = column(r"eredmeny|allapot|verdict|status|stand|result")
         repaired = []
-        for token, point in wanted.items():
+        for point in points:
+            token = point["item"]
             row_index = next((index for index, row in enumerate(output["rows"])
                               if token in latest_records._named(
                                   " | ".join(str(value) for value in row), {token})), None)
-            values = {item_column: token, deviation_column: point["deviation"],
-                      tolerance_column: point["tolerance"],
-                      document_column: point["file"], status_column: failed}
+            deviation = point["deviation"]
+            if tolerance_column is None:
+                deviation += " / " + point["tolerance"]
+            values = {status_column: failed, document_column: point["file"], flag: yes,
+                      deviation_column: deviation, tolerance_column: point["tolerance"],
+                      item_column: token}
+            values.pop(None, None)
             if row_index is None:
-                row = [None] * len(output["columns"])
-                for index, value in values.items():
-                    if index is not None:
-                        row[index] = value
+                if item_column is None:
+                    continue
+                row = [values.get(index) for index in range(len(output["columns"]))]
                 try:
                     self.store.append_rows(output["table"], [row])
                 except TableError:
                     continue
+                output["rows"].append(row)
             else:
                 row = output["rows"][row_index]
+                changed = False
                 for index, value in values.items():
-                    if index is None or value is None:
-                        continue
-                    if index < len(row) and row[index] not in (None, ""):
+                    if row[index] not in (None, ""):
                         continue
                     try:
                         self.store.set_cells(output["table"], output["keys"][index],
                                              {row_index: value})
                     except TableError:
                         continue
+                    row[index] = value
+                    changed = True
+                if not changed:
+                    continue
             repaired.append(point)
-        output["rows"] = self.store.table(output["table"])["rows"]
         return repaired
-
 
     def _item_checks(self, steps):
         """X43, X44: the engine's checks of the output rows' items (item_checks.py): a row
@@ -4617,7 +4623,7 @@ class Task:
                              "message": "rows beyond the requested period were removed: %s" %
                                         items}
         if repaired_tolerance:
-            items = ", ".join(point["item"] for point in repaired_tolerance)
+            items = ", ".join(dict.fromkeys(point["item"] for point in repaired_tolerance))
             self.controls.append({
                 "name": "item_tolerance_mended", "rule":
                 "out-of-tolerance rows or verdicts were replaced from the measured "
@@ -4629,7 +4635,7 @@ class Task:
                 "sample": None, "status": CHECK_FAILED, "error": None, "unchecked": None})
             if not self.stop:
                 self.stop = {"code": "incomplete",
-                             "message": "passing tolerance verdicts were corrected: %s" % items}
+                             "message": "tolerance rows or verdicts were corrected: %s" % items}
         for title, items in self._renewed_dropped:
             self.controls.append({
                 "name": clean_name("item_renewed_dropped_" + title),
@@ -4649,7 +4655,7 @@ class Task:
                 "wording": {"key": "control_window_sorted", "table": title, "column": column},
                 "sql": None, "table": None, "rows": None, "sample": None,
                 "status": CHECK_PASSED, "error": None, "unchecked": None})
-        if record_mended and not findings and self.stop and \
+        if record_mended and not repaired_tolerance and not findings and self.stop and \
                 self.stop.get("code") in ("check_failed", "incomplete"):
             self.stop = None
         if findings and not self.stop:
@@ -5499,10 +5505,13 @@ class Task:
             findings[-1]["hint"] = \
                 "A source row superseded by a newer record is not due from the old date; " \
                 "clear its due marker or remove the stale row from the due list."
-        # AL4 (.69, calibration): ME-10's "+23 V" against "±2 V" left out of the result
-        lost = tolerance_checks.missing(self._tolerances(), outputs)
-        if lost and outputs:
-            title = outputs[-1]["name"]
+        # An instrument named in an overview is not a row in the exception list.
+        points = self._tolerances()
+        details = tolerance_checks.detail_tables(outputs) if points else []
+        tables = details or outputs
+        lost = tolerance_checks.missing(points, tables)
+        if lost and tables:
+            title = tables[-1]["name"]
             items = "; ".join("%s: %s against %s (%s)" % (
                 point["item"], point["deviation"], point["tolerance"], point["file"])
                 for point in lost)
@@ -5515,9 +5524,9 @@ class Task:
                 "Read a document's points as it writes them (a PDF's table comes as text, " \
                 "column by column) and compare abs(norm_value(deviation)) > " \
                 "norm_value(tolerance)."
-        incomplete = tolerance_checks.incomplete(self._tolerances(), outputs)
-        if incomplete and outputs:
-            title = outputs[-1]["name"]
+        incomplete = tolerance_checks.incomplete(points, tables)
+        if incomplete and tables:
+            title = tables[-1]["name"]
             items = "; ".join("%s: %s against %s" % (
                 point["item"], point["deviation"], point["tolerance"])
                 for point in incomplete)
@@ -5527,7 +5536,7 @@ class Task:
             findings[-1]["hint"] = \
                 "Keep the signed deviation and the source tolerance in the row of every " \
                 "out-of-tolerance item, not only its id and verdict."
-        false_pass = tolerance_checks.false_pass(self._tolerances(), outputs)
+        false_pass = tolerance_checks.false_pass(points, outputs)
         if false_pass and outputs:
             title = outputs[-1]["name"]
             items = "; ".join("%s: %s against %s" % (
@@ -5538,7 +5547,8 @@ class Task:
                     title, items), len(false_pass), table=title, items=items)
             findings[-1]["hint"] = \
                 "A measured deviation outside the tolerance is a failed result even when " \
-                "the certificate cover says passed; set the verdict from the point values."
+                "the certificate cover says passed; set the verdict and any out-of-tolerance " \
+                "flag from the point values."
         # AL8 (AK14, O1: Gulyás Ferenc's licence from his sheet, though a renewal document
         # with a new number is valid until 2036): an item renewed under a new id
         for title, column, found in renewed_items.later(self.store, self.sources, outputs,

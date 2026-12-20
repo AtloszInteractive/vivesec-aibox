@@ -164,6 +164,58 @@ class AgentTest(StoreCase):
 
 
 class DeterministicResultTest(StoreCase):
+    def test_exception_list_is_mended_even_when_overview_names_the_item(self):
+        for overview_first in (False, True):
+            with self.subTest(overview_first=overview_first):
+                store = TableStore()
+                self.addCleanup(store.close)
+                store.load(*REGISTER, source={"file": "register.xlsx"})
+                details = (step("exceptions", "find exceptions", uses=["nyilvantartas"],
+                                output=True, title="Measurements outside tolerance"),
+                           sql('SELECT NULL AS "Instrument ID", '
+                               'NULL AS "Out-of-Tolerance Deviation", '
+                               'NULL AS "Allowed Tolerance", NULL AS "Certificate" WHERE 0'))
+                overview = (step("overview", "show register", uses=["nyilvantartas"],
+                                 output=True, title="Instrument status"),
+                            sql('SELECT azonosito AS "Instrument ID", '
+                                '\'No\' AS "Out of Tolerance", \'No\' AS "Due" FROM nyilvantartas'))
+                first, second = (overview, details) if overview_first else (details, overview)
+                review = json.dumps({"cause": "no SQL correction", "fixes": []})
+                replies = [reply for spec, reply in (first, second)
+                           for _ in range(2 if spec["name"] == "exceptions" else 1)]
+                model = ScriptedModel(plan(first[0], second[0]), *replies, review)
+                result = office_agent.run(
+                    "Which instruments are out of tolerance?", store, "WORK PACK", TEXTS,
+                    model=model, lang="English", methods=False, rules=False)
+                report = task_report.describe(result, store=store, texts=TEXTS)
+                tables = {table["name"]: table["rows"] for table in report["tables"]}
+                self.assertEqual(report["status"], office_agent.PARTIAL)
+                self.assertEqual(tables["Measurements outside tolerance"], [
+                    ["MM-310", "+23 V", "±2 V", "JK-0355_MM-310.pdf"]])
+                self.assertEqual(tables["Instrument status"], [
+                    ["MM-306", "No", "No"], ["MM-310", "Yes", "No"],
+                    ["MM-311", "No", "No"]])
+
+    def test_dedicated_table_is_checked_even_if_other_rows_have_the_measurements(self):
+        empty = sql('SELECT NULL AS "Instrument ID", NULL AS "Deviation", '
+                    'NULL AS "Tolerance" WHERE 0')
+        model = ScriptedModel(
+            plan(step("exceptions", "find exceptions", uses=["nyilvantartas"], output=True,
+                      title="Measurements outside tolerance"),
+                 step("overview", "show register", uses=["nyilvantartas"], output=True,
+                      title="Instrument status")),
+            empty, empty,
+            sql('SELECT \'MM-310\' AS "Instrument ID", \'+23 V\' AS "Deviation", '
+                '\'±2 V\' AS "Tolerance", \'Yes\' AS "Out of Tolerance"'),
+            json.dumps({"cause": "no SQL correction", "fixes": []}))
+        result = office_agent.run(
+            "Which measurements are out of tolerance?", self.store, "WORK PACK", TEXTS,
+            model=model, lang="English", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        tables = {table["name"]: table["rows"] for table in result["tables"]}
+        self.assertEqual(tables["Measurements outside tolerance"], [["MM-310", "+23 V", "±2 V"]])
+        self.assertEqual(tables["Instrument status"], [["MM-310", "+23 V", "±2 V", "Yes"]])
+
     def test_an_empty_tolerance_table_is_rebuilt_from_measured_values(self):
         model = ScriptedModel(
             plan(step("out", "devices out of tolerance", uses=["nyilvantartas"],
