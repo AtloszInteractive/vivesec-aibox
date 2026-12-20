@@ -19,7 +19,7 @@ class ReturnCategoriesTest(unittest.TestCase):
         ]
         self.store.load("returns_source", ["Term\u00e9k", "Visszak\u00fcld\u00e9s oka", "Visszat\u00e9r\u00edtett \u00f6sszeg (Ft)"], rows)
         self.store.query(
-            "SELECT CASE WHEN termek IN ('A', 'G') THEN 'M\u00e9ret' "
+            "SELECT CASE WHEN termek IN ('A', 'G') THEN 'Kicsi / sz\u0171k m\u00e9ret' "
             "WHEN termek = 'C' THEN 'Sz\u00edn elt\u00e9r' ELSE 'Egy\u00e9b' END AS category, "
             "count(*) AS count, sum(visszateritett_osszeg_ft) AS amount FROM returns_source GROUP BY category",
             name="reason_summary")
@@ -51,6 +51,69 @@ class ReturnCategoriesTest(unittest.TestCase):
         [wrong] = returns_checks.summaries(self.store, outputs, "Hungarian")
         returns_checks.mend(self.store, [wrong])
         self.assertEqual(returns_checks.summaries(self.store, outputs, "Hungarian"), [])
+
+    def test_unclassified_source_rows_are_kept_as_other_and_total(self):
+        self.store.load("partly_known", ["Visszaküldés oka", "Visszatérített összeg (Ft)"], [
+            ["Kisebb, mint a szokásos", 100],
+            ["A cipzár nem működik", 200],
+            ["Csomagolás nem tetszett", 300],
+            ["A kísérőlevél hiányzott", 400],
+        ])
+        self.store.query(
+            "SELECT CASE WHEN visszakuldes_oka LIKE 'Kisebb%' THEN 'Kicsi / szűk méret' "
+            "ELSE 'Egyéb' END AS category, count(*) AS count, "
+            "sum(visszateritett_osszeg_ft) AS amount FROM partly_known GROUP BY category",
+            name="partly_summary")
+        [finding] = returns_checks.summaries(self.store, [{
+            "title": "Részleges okok", "table": "partly_summary"}], "Hungarian")
+        self.assertEqual(finding["expected"], {"size_small": 1, "defect": 1, "other": 2})
+        self.assertEqual(finding["unclassified"], 2)
+        returns_checks.mend(self.store, [finding])
+        rows = self.store.table("partly_summary")["rows"]
+        self.assertEqual({row[0]: (row[1], row[2]) for row in rows}, {
+            "Kicsi / szűk méret": (1, 100), "Gyártási hiba": (1, 200), "Egyéb": (2, 700),
+        })
+        self.assertEqual(sum(row[1] for row in rows), 4)
+        self.assertEqual(sum(row[2] for row in rows), 1000)
+
+    def test_custom_model_categories_are_flagged_but_not_overwritten(self):
+        self.store.query(
+            "SELECT CASE WHEN termek IN ('A', 'G') THEN 'Sizing issue' "
+            "WHEN termek IN ('B', 'C', 'F') THEN 'Quality issue' ELSE 'Other' END AS category, "
+            "count(*) AS count, sum(visszateritett_osszeg_ft) AS amount "
+            "FROM returns_source GROUP BY category", name="custom_summary")
+        outputs = [{"title": "Custom reasons", "table": "custom_summary"}]
+        [finding] = returns_checks.summaries(self.store, outputs, "English")
+        self.assertFalse(finding["repairable"])
+        self.assertIn("Sizing issue", finding["unmapped"])
+        before = self.store.table("custom_summary")["rows"]
+        self.assertEqual(returns_checks.mend(self.store, [finding]), [])
+        self.assertEqual(self.store.table("custom_summary")["rows"], before)
+
+    def test_tight_multilingual_vocabulary_rejects_neutral_words_and_sets_priority(self):
+        cases = [
+            ("A csomag nagy volt, de minden rendben", None),
+            ("A fotó éles volt, a csomagolás sértetlen", None),
+            ("A megrendelés egy ajándék volt", None),
+            ("The package was large, but everything was fine", None),
+            ("The photo was printed on the box", None),
+            ("The delivery-delay tolerance is two days", None),
+            ("I gave a review, not the product, back", None),
+            ("Bought it as a gift for my son, too small", "size_small"),
+            ("I gave it back because the seam opened", "defect"),
+            ("Die Länge passt", None),
+            ("Die Menge ist korrekt", None),
+            ("Das strenge Giftstoffetikett ist unbeschädigt", None),
+            ("Die Naht ist gerade", None),
+            ("Das Bild ist scharf", None),
+            ("Det var som forventet", None),
+            ("Den kom i gavepapir", None),
+            ("The admin delay code is documented", None),
+            ("The product is too wide", "size_large"),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(returns_checks.category(text), expected)
 
     def test_a_category_summary_may_keep_descriptive_text_columns(self):
         self.store.query(

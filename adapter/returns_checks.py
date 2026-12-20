@@ -10,20 +10,22 @@ import re
 from tablestore import TableError, fold
 
 
-_CATEGORY_ORDER = ("size_small", "defect", "colour", "changed_mind", "late", "size_large")
+_CATEGORY_ORDER = ("size_small", "defect", "colour", "changed_mind", "late", "size_large",
+                   "other")
+_OTHER_LABELS = {"en": "Other", "hu": "Egyéb", "da": "Andet", "de": "Andere"}
 _LABELS = {
     "en": {"size_small": "Too small / tight", "defect": "Manufacturing defect",
            "colour": "Colour differs", "changed_mind": "Changed mind",
            "late": "Arrived late", "size_large": "Too large / loose"},
-    "hu": {"size_small": "Kicsi / sz\u0171k m\u00e9ret", "defect": "Gy\u00e1rt\u00e1si hiba",
-           "colour": "Sz\u00edn elt\u00e9r", "changed_mind": "Meggondolta mag\u00e1t",
-           "late": "K\u00e9s\u0151n \u00e9rkezett", "size_large": "T\u00fal nagy / b\u0151"},
+    "hu": {"size_small": "Kicsi / szűk méret", "defect": "Gyártási hiba",
+           "colour": "Szín eltér", "changed_mind": "Meggondolta magát",
+           "late": "Későn érkezett", "size_large": "Túl nagy / bő"},
     "da": {"size_small": "For lille / stram", "defect": "Fabrikationsfejl",
-           "colour": "Farven afviger", "changed_mind": "Fortrudt k\u00f8b",
-           "late": "Ankom for sent", "size_large": "For stor / l\u00f8s"},
+           "colour": "Farven afviger", "changed_mind": "Fortrudt køb",
+           "late": "Ankom for sent", "size_large": "For stor / løs"},
     "de": {"size_small": "Zu klein / eng", "defect": "Herstellungsfehler",
-           "colour": "Farbe weicht ab", "changed_mind": "Kauf r\u00fcckg\u00e4ngig gemacht",
-           "late": "Zu sp\u00e4t angekommen", "size_large": "Zu gro\u00df / weit"},
+           "colour": "Farbe weicht ab", "changed_mind": "Kauf rückgängig gemacht",
+           "late": "Zu spät angekommen", "size_large": "Zu groß / weit"},
 }
 _REASON_LABEL = re.compile(
     r"reason|cause|complaint|kategori|category|okok|visszakuldes|retur|grund|arsag|begrund")
@@ -37,49 +39,92 @@ _AMOUNT_LABEL = re.compile(r"amount|sum|total|refund|osszeg|visszaterit|belob|be
 _SHARE_LABEL = re.compile(r"share|percent|%|arany|andel|anteil")
 _RANK_LABEL = re.compile(r"rank|order|sorrend|rang")
 _ENTITY_LABEL = re.compile(
-    r"^(?:products?|termek|term\u00e9k|termekek|customers?|vevok?|partners?|item|items|"
+    r"^(?:products?|termek|termék|termekek|customers?|vevok?|partners?|item|items|"
     r"tetel|tetels?|codes?|kod|orders?|rendeles|employees?|workers?|persons?)"
     r"(?:\s+(?:name|id|key|code|nev|azonosito))?$")
 _OTHER = re.compile(r"^(?:egyeb|other|andre|sonstig|diverse|rest|resten)$")
 
 
+# Match complete folded words or decisive phrases, not substrings which also occur in
+# ordinary prose ("Länge", "Gift", "søm" as a generic conjunction, etc.).
 _RULES = {
     "defect": re.compile(
-        r"kiszakad|nem m[\u0171u]k|eltort|elv[a\u00e1]l|varr[a\u00e1]s|felfeslet|serult|hibas|"
-        r"broken|defect|damaged|does not work|not work|torn|seam|hole|manufactur|"
-        r"defekt|kaputt|besch[a\u00e4]digt|funktioniert nicht|naht|"
-        r"beskadiget|virker ikke|s[\u00f8o]m|g[a\u00e5]et i stykker"),
+        r"\bkiszakad(?:t|tak)?\b|\bnem\s+m[űu]k(?:odik|odott)?\b|\beltort\b|"
+        r"\belvalt\b|\bfelfeslet(?:t)?\b|\bhibas\b|\bserult\b|"
+        r"\b(?:broken|defect(?:ive)?|damaged|torn)\b|\b(?:does\s+)?not\s+work(?:ing)?\b|"
+        r"\bseam\b.*\b(?:open(?:ed)?|split|torn)\b|\bhole\b|\bmanufactur\w*\s+(?:defect|fault)\b|"
+        r"\bdefekt\b|\bkaputt\b|\bbesch[aä]digt\b|\bfunktioniert\s+nicht\b|"
+        r"\bnaht\b.*\b(?:offen|gerissen|aufgegangen)\b|"
+        r"\bbeskadiget\b|\bvirker\s+ikke\b|\bs[oø]m\b.*\b(?:revet|g[aå]et\s+op|brudt)\b"),
     "colour": re.compile(
-        r"\bszin|sz[u\u0171\u00ed]n|fot[o\u00f3]|k[e\u00e9]p.*s[o\u00f3]t|weboldal.*szin|"
-        r"\bcolour|\bcolor|photo|picture|different.*look|\bfarbe|foto|bild|"
-        r"farve|billede|m[\u00f8o]rkere|lysere"),
+        r"\bszin\b.*\b(?:elter|mas|nem\s+olyan|sotetebb|vilagosabb)\b|"
+        r"\b(?:kep|foto)\b.*\b(?:szin|sotetebb|vilagosabb|mas)\b|"
+        r"\b(?:colour|color)\b.*\b(?:different|differs?|mismatch|wrong)\b|"
+        r"\b(?:photo|picture)\b.*\b(?:different|darker|lighter|colour|color)\b|"
+        r"\b(?:farbe|farbton)\b.*\b(?:abweich|anders|dunkler|heller|stimmt\s+nicht)\b|"
+        r"\b(?:foto|bild)\b.*\b(?:farbe|dunkler|heller|anders)\b|"
+        r"\bfarve\b.*\b(?:afvig|anden|m[oø]rkere|lysere)\b|"
+        r"\bbillede\b.*\b(?:farve|m[oø]rkere|lysere|anden)\b"),
     "size_small": re.compile(
-        r"kisebb|kicsi|rovid.*szoros|szoros|\bszuk\b|szorit|nagyobbat kellett|nem megy ram|"
-        r"too small|tight|too short|narrow|does not fit|one size (?:up|larger)|"
-        r"zu klein|eng|passt nicht|zu kurz|eine gr[\u00f6o]sse gr[\u00f6o]sser|"
-        r"for lille|stram|sn[a\u00e6]ver|en st[\u00f8o]rrelse st[\u00f8o]rre"),
+        r"\bkisebb\b|\bkicsi\b|\brovid\b.*\bszoros\b|\bszoros\b|\bszuk\b|\bszorit\b|"
+        r"\bnagyobbat\s+kellett\b|\bnem\s+megy\s+r[aá]m\b|"
+        r"\btoo\s+small\b|\btight\b|\btoo\s+short\b|\bnarrow\b|\bdoes\s+not\s+fit\b|"
+        r"\bone\s+size\s+(?:up|larger)\b|"
+        r"\bzu\s+klein\b|\beng\b|\bpasst\s+nicht\b|\bzu\s+kurz\b|"
+        r"\beine\s+gr[oö]sse\s+gr[oö]sser\b|"
+        r"\bfor\s+lille\b|\bstram\b|\bsn[aæ]ver\b|\ben\s+st[oø]rrelse\s+st[oø]rre\b"),
     "size_large": re.compile(
-        r"\bnagy\b|\bb[o\u0151]\b|loty[o\u00f6]g|t[u\u00fa]l b|too large|too wide|loose|"
-        r"zu gro[\u00df]s?s|zu weit|locker|for stor|for vid|l[\u00f8o]s"),
+        r"\bnagy\b.*\b(?:l[oó]ty[oö]g|b[oő])\b|\bt[uú]l\s+b[oő]\b|\bl[oó]ty[oö]g\b|"
+        r"\btoo\s+large\b|\btoo\s+wide\b|\bloose\b|"
+        r"\bzu\s+gro[sß]{1,2}\b|\bzu\s+weit\b|\blocker\b|"
+        r"\bfor\s+stor\b|\bfor\s+vid\b|\bl[oø]s\b"),
     "changed_mind": re.compile(
-        r"meggondolt|elallok|megsem kell|ajandek|nem lett ra szukseg|changed my mind|"
-        r"changed mind|no longer (?:want|need)|gift|unnecessary|"
-        r"anders [\u00fcu]berlegt|r[\u00fcu]ckg[a\u00e4]ngig|geschenk|nicht.*ben[\u00f6o]t|"
-        r"fortrudt|gave|ikke.*brug"),
+        r"\bmeggondolt\w*\b|\belallok\b|\bmegsem\s+kell\b|\bnem\s+lett\s+r[aá]\s+sz[uü]kseg\b|"
+        r"\bchanged\s+my\s+mind\b|\bchanged\s+mind\b|\bno\s+longer\s+(?:want|need)\b|"
+        r"\b(?:gave|sent)\s+it\s+back\s+because\s+.{0,40}\b(?:changed|no\s+longer)\b|"
+        r"\banders\s+[üu]berlegt\b|\br[üu]ckg[aä]ngig\s+gemacht\b|"
+        r"\bfortrudt\b|\bike.*(?:brug|behov)\b"),
     "late": re.compile(
-        r"kesve|t[o\u00fa]ra.*mar nem|k[e\u00e9]t h[e\u00e9]t|arrived late|late delivery|delay|"
-        r"too late|versp[a\u00e4]tet|zu sp[a\u00e4]t|forsinket|for sent"),
+        r"\bk[eé]sve\s+erkezett\b|\bt[uú]ra.*m[aá]r\s+nem\s+volt\s+j[oó]\b|"
+        r"\bk[eé]t\s+het\s+alatt\b.*\b(?:m[aá]shol|kesve)\b|"
+        r"\b(?:arrived|delivery|shipment|package)\s+.{0,20}\blate\b|"
+        r"\b(?:delayed\s+(?:delivery|shipment|arrival)|delivery\s+delay)\b|\btoo\s+late\b|"
+        r"\b(?:lieferung|sendung|ankunft).{0,20}\bversp[aä]tet\b|\bzu\s+sp[aä]t\s+angekommen\b|"
+        r"\b(?:forsinket|for\s+sent)\b"),
+}
+
+_CATEGORY_ALIASES = {
+    "size_small": re.compile(
+        r"^(?:too small / tight|kicsi / szuk meret|for lille / stram|zu klein / eng)$"),
+    "defect": re.compile(
+        r"^(?:manufacturing defect|gyartasi hiba|fabrikationsfejl|herstellungsfehler)$"),
+    "colour": re.compile(
+        r"^(?:colour differs|szin elter|farven afviger|farbe weicht ab)$"),
+    "changed_mind": re.compile(
+        r"^(?:changed mind|meggondolta magat|fortrudt kob|kauf ruckgangig gemacht)$"),
+    "late": re.compile(
+        r"^(?:arrived late|keson erkezett|ankom for sent|zu spat angekommen)$"),
+    "size_large": re.compile(
+        r"^(?:too large / loose|tul nagy / bo|for stor / los|zu gross / weit)$"),
+    "other": _OTHER,
 }
 
 
 def category(reason):
     """A stable return-reason category, or None when the vocabulary is not decisive."""
     text = fold(reason)
-    # A foot can be described as loose (large) while a defect has an unmistakable verb.
+    # A decisive fit/defect/colour statement wins over incidental context such as a gift.
     for key in ("defect", "colour", "size_small", "changed_mind", "late", "size_large"):
         if _RULES[key].search(text):
             return key
     return None
+
+
+def existing_category(value):
+    """The semantic category of an output label, only when the label is unambiguous."""
+    text = fold(value)
+    matches = [key for key, pattern in _CATEGORY_ALIASES.items() if pattern.fullmatch(text)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _number(value):
@@ -104,7 +149,7 @@ def _detect_source(store, source):
                if _REASON_LABEL.search(fold(label))]
     reason = next((index for index in choices
                    if sum(1 for row in table["rows"] if category(
-                       row[index] if index < len(row) else "")) >= 4), None)
+                       row[index] if index < len(row) else "")) >= 2), None)
     return (table, labels, reason) if reason is not None else (None, None, None)
 
 
@@ -151,13 +196,12 @@ def summaries(store, outputs, lang="English"):
             if source_table is None or len(rows) >= len(source_table["rows"]):
                 continue
             classified = [category(row[reason_at]) for row in source_table["rows"]]
-            if len([value for value in classified if value]) < max(4, len(classified) * 3 // 4):
-                continue
             source_spec = (source, source_table, source_labels, reason_at, classified)
             break
         if source_spec is None:
             continue
         source, source_table, source_labels, reason_at, classified = source_spec
+        classified = [key or "other" for key in classified]
         tally = {key: 0 for key in _CATEGORY_ORDER}
         amounts = {key: 0 for key in _CATEGORY_ORDER}
         amount_at = next((source_table["columns"].index(column)
@@ -170,25 +214,18 @@ def summaries(store, outputs, lang="English"):
                     value = row[amount_at]
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
                         amounts[key] += value
-        existing = {}
+        existing, unmapped, duplicates = {}, [], []
         for row in rows:
-            label, count = fold(row[category_at]), _number(row[count_at])
-            key = next((key for key in _CATEGORY_ORDER
-                        if key in ("size_small", "defect", "colour", "changed_mind", "late",
-                                   "size_large") and any(token in label for token in {
-                            "size_small": ("kicsi", "szuk", "too small", "zu klein", "for lille"),
-                            "defect": ("hib", "defect", "fejl", "fehler"),
-                            "colour": ("szin", "colour", "color", "farbe", "farve"),
-                            "changed_mind": ("meggond", "changed mind", "fortrud", "ruckgang"),
-                            "late": ("keson", "late", "verspat", "for sent"),
-                            "size_large": ("tul nagy", "too large", "zu gross", "for stor"),
-                        }[key])), None)
-            if key:
-                existing[key] = count
-            elif _OTHER.fullmatch(label):
-                existing["other"] = count
+            key = existing_category(row[category_at])
+            if key is None:
+                unmapped.append(str(row[category_at]))
+                continue
+            count = _number(row[count_at])
+            if key in existing:
+                duplicates.append(key)
+            existing[key] = count
         expected = {key: value for key, value in tally.items() if value}
-        if existing == expected:
+        if not unmapped and not duplicates and existing == expected:
             continue
         amount_result = next((index for index, (_, label) in enumerate(result_labels)
                               if index != count_at and
@@ -203,6 +240,9 @@ def summaries(store, outputs, lang="English"):
             "count": count_at, "amount": amount_result, "share": share_result,
             "rank": rank_result, "expected": expected, "amounts": amounts,
             "source": source, "language": language,
+            "repairable": not unmapped and not duplicates,
+            "unmapped": unmapped,
+            "unclassified": tally.get("other", 0),
         })
     return found
 
@@ -211,7 +251,11 @@ def mend(store, found):
     """Replace wrong category summaries. Returns descriptions of changed tables."""
     changed = []
     for item in found:
-        labels = _LABELS.get(item["language"], _LABELS["en"])
+        if not item.get("repairable", False):
+            continue
+        language = item["language"]
+        labels = dict(_LABELS.get(language, _LABELS["en"]))
+        labels["other"] = _OTHER_LABELS.get(language, "Other")
         ordered = sorted(item["expected"], key=lambda key: (-item["expected"][key],
                                                           _CATEGORY_ORDER.index(key)))
         total = sum(item["expected"].values())

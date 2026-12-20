@@ -989,6 +989,11 @@ TEXT = {
         "a sz\u00f6veges {claim} darabsz\u00e1m elt\u00e9r az eredm\u00e9nyt\u00e1bl\u00e1t\u00f3l",
         "det tekstlige antal {claim} afviger fra en resultattabel",
         "die Textangabe {claim} weicht von einer Ergebnistabelle ab"),
+    "control_return_categories_unmapped": (
+        "{table}: custom return-reason categories were not overwritten; the built-in vocabulary does not cover {items}",
+        "{table}: az egyedi visszaküldési kategóriákat nem írtuk felül; a beépített szótár nem fedi le ezeket: {items}",
+        "{table}: tilpassede returarsager blev ikke overskrevet; det indbyggede ordforråd dækker ikke {items}",
+        "{table}: benutzerdefinierte Rücksendegründe wurden nicht überschrieben; der Wortschatz deckt {items} nicht ab"),
     "control_return_categories_mended": (
         "{table}: return-reason categories were recomputed from the source rows",
         "{table}: a visszak\u00fcld\u00e9si okok kateg\u00f3ri\u00e1t a forr\u00e1ssorokb\u00f3l \u00fajrasz\u00e1moltuk",
