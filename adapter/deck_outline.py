@@ -1032,18 +1032,19 @@ def _settle_category_claims(deck, report, result):
     """The deck designer writes new prose after the report editor has settled its claims."""
     claims = []
 
-    def settle(text, context=""):
+    def settle(text, context="", aliases=None):
         wrong = returns_checks.prose_claims(context + text, report["settled_categories"],
-                                           report["lang"], report.get("settled_category_total"))
+                                           report["lang"], report.get("settled_category_total"), aliases)
         wrong = [item for item in wrong if item["start"] >= len(context)]
         claims.extend("%s %s" % (item["said"], item["noun"]) for item in wrong)
         written, _ = count_claims.repair(context + text, wrong)
         return written[len(context):]
 
     for item in [deck, *deck["slides"]]:
+        aliases = returns_checks.coordinated_aliases(item.get("notes") or "", report["settled_categories"])
         for key in ("title", "subtitle", "notes"):
             if item.get(key):
-                item[key] = settle(item[key])
+                item[key] = settle(item[key], aliases=aliases if key != "notes" else None)
         for part in [item, *item.get("columns", [])]:
             if part.get("heading"):
                 part["heading"] = settle(part["heading"])

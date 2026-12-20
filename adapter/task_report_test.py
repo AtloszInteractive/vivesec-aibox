@@ -562,12 +562,14 @@ class DescribeTest(unittest.TestCase):
         report["status"] = result["status"] = tr.DONE
         model = agent_test.ScriptedModel(*[json.dumps({"slides": [
             {"kind": "cover", "title": "Returns"},
-            {"kind": "closing", "title": "Return counts", "bullets": [claim]},
+            {"kind": "closing", "title": "Product problems drive half of returns", "bullets": [claim],
+             "notes": "Product problems \u2014 manufacturing defect and colour differs combined \u2014 lead."},
         ]})] * 2)
         with patch.dict(deck_outline.SETTINGS, {"design": True}):
             deck = deck_outline.plan(report, result, request, (), model)
         self.assertIn("Manufacturing defect: 5 (20.8% of 24)", model.calls[0]["user"])
         self.assertIn("37.5% (9 cases)", deck["slides"][1]["bullets"][0])
+        self.assertIn("37.5% (9 cases)", deck["slides"][1]["title"])
         self.assertEqual((result["status"], report["status"]), (tr.PARTIAL, tr.PARTIAL))
 
     def test_a_prose_total_or_currency_against_the_result_is_failed_not_rewritten(self):

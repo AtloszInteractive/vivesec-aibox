@@ -381,7 +381,8 @@ def _category_numbers(line, lang):
             continue
         start, end = match.span("n")
         before, after = line[:start], count_claims.fold(line[end:])
-        if (re.search(r"\d(?:[., ]|\s*[-\u2013\u2014]\s*)$", before)
+        if (re.search(r"(?:#\s*|\bnumber\s+)$", count_claims.fold(before))
+                or re.search(r"\d(?:[., ]|\s*[-\u2013\u2014]\s*)$", before)
                 or re.match(r"[.,]\d| +\d{3}\b|\s*[-\u2013\u2014]\s*\d", after)
                 or _COUNT_UNIT.match(after) or _NON_AGGREGATE_COUNT.match(after)):
             continue
@@ -523,6 +524,35 @@ def _share_groups(line, facts):
     return groups
 
 
+_SHARE_DEFINITION = re.compile(
+    r"^\s*([\w -]{3,60}?)\s*(?:\(([^()]*)\)|[\u2013\u2014]([^\u2013\u2014]*)[\u2013\u2014])")
+
+
+def coordinated_aliases(text, facts):
+    """Resolve a short label that the slide notes explicitly define as several categories."""
+    aliases = {}
+    for _, line in _clauses(text):
+        definition = _SHARE_DEFINITION.match(line)
+        if not definition:
+            continue
+        name = count_claims.fold(definition[1].strip())
+        members = definition[2] or definition[3]
+        groups = _share_groups(members, facts) if members else []
+        if len(groups) == 1 and len(groups[0][2]) > 1:
+            aliases.setdefault(name, set()).add(frozenset(groups[0][2]))
+    return {name: next(iter(keys)) for name, keys in aliases.items() if len(keys) == 1}
+
+
+def _expand_aliases(line, groups, aliases):
+    folded, offsets = _folded_positions(line)
+    for name, keys in aliases.items():
+        for match in re.finditer(r"(?<!\w)" + re.escape(name) + r"(?!\w)", folded):
+            left, right = offsets[match.start()], offsets[match.end() - 1] + 1
+            groups = [group for group in groups if group[1] <= left or right <= group[0]]
+            groups.append((left, right, keys))
+    return groups
+
+
 def _share_keys(line, groups, start, stop):
     near = []
     for left, right, keys in groups:
@@ -537,13 +567,15 @@ def _share_keys(line, groups, start, stop):
     return ()
 
 
-def _share_claims(line, facts, lang, total):
+def _share_claims(line, facts, lang, total, aliases=None):
     if not total or lang not in _FRACTIONS:
         return
     folded, offsets = _folded_positions(line)
     if any(int(a or b) != total for a, b in _DENOMINATOR.findall(folded)):
         return
     groups = _share_groups(line, facts)
+    if aliases:
+        groups = _expand_aliases(line, groups, aliases)
     pattern = r"\b(?:" + "|".join("(?P<f%d>%s)" % pair for pair in enumerate(_FRACTIONS[lang])) + r")\b"
     for match in re.finditer(pattern, folded):
         before = folded[:match.start()]
@@ -630,7 +662,7 @@ def verified_share_spans(text, facts, lang, total):
     return verified
 
 
-def prose_claims(text, facts, lang, total=None):
+def prose_claims(text, facts, lang, total=None, aliases=None):
     """Check aggregate category claims against the settled numeric cells, not
     against the number of rows in a detail table or the presence of a bare number.
     """
@@ -639,7 +671,7 @@ def prose_claims(text, facts, lang, total=None):
     found = []
     for offset, line in _clauses(text):
         end = offset + len(line)
-        shares = list(_share_claims(line, facts, lang, total))
+        shares = list(_share_claims(line, facts, lang, total, aliases))
         shares_spans = [(item["start"], item["stop"]) for item in shares]
         shares_spans.extend(verified_share_spans(line, facts, lang, total))
         for (start, stop, said, value), key in _category_pairs(line, facts, lang):
