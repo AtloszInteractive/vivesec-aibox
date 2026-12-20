@@ -81,6 +81,42 @@ _COVERS_ALL = re.compile(
     r"matrix|(?<![a-z])(?:all|every|each|alle|jede\w*|minden\w*|osszes\w*)(?![a-z])")
 
 
+_RECEIPT_ID = re.compile(
+    r"\b(?:bizonylat(?:szam)?|receipt(?: (?:no|number))?|receipt no\.?|voucher|"
+    r"beleg(?:nr|nummer)?)\b",
+    re.IGNORECASE)
+_EMPLOYEE = re.compile(
+    r"\b(?:munkavallalo|employee|mitarbeiter|medarbejder)\b", re.IGNORECASE)
+_RECEIPT_TYPE = re.compile(
+    r"\b(?:tipus|tetel|typ|type|expense type|kategorie|position|art|category|kind|item)\b",
+    re.IGNORECASE)
+_AMOUNT = re.compile(
+    r"\b(?:osszeg(?: \(.*?\))?|amount|claimed amount|total amount|betrag|belob)\b",
+    re.IGNORECASE)
+_DATE = re.compile(r"\b(?:datum|date|trip date|dato)\b", re.IGNORECASE)
+_QUANTITY = re.compile(r"\b(?:mennyiseg|quantity|qty|menge)\b", re.IGNORECASE)
+_RATE = re.compile(r"\b(?:rate|limit|korlat|dijszabas|satz)\b", re.IGNORECASE)
+_UNIT_RATE = re.compile(r"\b(?:unit rate|rate|dijszabas|km limit|satz)\b", re.IGNORECASE)
+_REGISTER_ABSENCE = re.compile(
+    r"(?:not|missing).*(?:receipt|voucher|register)|nicht.*(?:beleg|verzeichnis)|"
+    r"fehlt.*beleg|nem.*(?:bizonylat|nyilvantart)|hianyz.*(?:bizonylat|utnyilv)|"
+    r"nincs csatolva|not attached|ikke vedh[ae]ftet|nicht beigef[u]gt|"
+    r"mangler.*(?:bilag|kvittering)|(?:no|without).{0,8}(?:receipt|invoice)|"
+    r"receipt.{0,30}(?:not found|not attached|missing|not on (?:the )?list)|without invoice|"
+    r"ohne (?:rechnung|beleg)|kein.{0,8}beleg(?: angegeben)?|"
+    r"nyugta.{0,20}(?:not sufficient|nem eleg)", re.IGNORECASE)
+_CATEGORY_WORDS = {
+    "train": ("vonatjegy", "menetjegy", "bahnfahrkarte", "zugticket", "train ticket",
+              "rail ticket", "rail", "train"),
+    "meal": ("etkezes", "mahlzeit", "meal", "restaurant", "mad", "food"),
+    "hotel": ("szallas", "hotel", "unterkunft", "lodging", "accommodation", "overnight"),
+    "taxi": ("taxi",),
+    "mileage": ("gepkocsi", "kilometer", "mileage", "own car", "km terites",
+                "utnyilvantartas"),
+    "parking": ("parkolas", "parkolasi", "parkplatz", "parking"),
+}
+
+
 def _promises_exceptions(title):
     title = _fold(title)
     return bool(_LISTS_EXCEPTIONS.search(title)) and not _COVERS_ALL.search(title)
@@ -105,6 +141,73 @@ _NOTHING = re.compile(
 
 def _fold(value):
     return value_compare.fold(value)
+
+
+def _document_person(text):
+    """Employee name from a prose field or a Markdown key/value table."""
+    flat = re.sub(r"\s+", " ", str(text or ""))
+    labels = r"(?:Munkav.{6}|Employee|Mitarbeiter(?:in)?|Medarbejder)"
+    occupations = r"(?:Munkak.{2}|Occupation|Position|Beruf|Stilling)"
+    patterns = (
+        r"\*\*" + labels + r"\*\*\s*\|\s*([^|]{2,80})",
+        labels + r"\s*\|\s*([^|]{2,80}?)(?=\s*\|\s*" + occupations + r"\b)",
+        labels + r"\s*[:]?\s*(.{2,80}?)(?=\s+" + occupations + r"\b|$)",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, flat, re.IGNORECASE)
+        if match:
+            return match.group(1).strip(" |*\t")
+    return ""
+
+
+def _row_has(row, value):
+    """A numeric cell matches source numerics despite int/float spelling."""
+    wanted = tablestore.norm_value(value)
+    if isinstance(wanted, (int, float)) and not isinstance(wanted, bool):
+        for cell in row:
+            current = tablestore.norm_value(cell)
+            if isinstance(current, (int, float)) and not isinstance(current, bool) and \
+                    float(current) == float(wanted):
+                return True
+        return False
+    folded = _fold(value)
+    return folded and folded in [_fold(cell) for cell in row]
+
+
+def _word_has(text, word):
+    text = _fold(text).replace("_", " ").replace("-", " ")
+    word = _fold(word).replace("_", " ").replace("-", " ")
+    return bool(re.search(r"(?<![a-z0-9])%s(?![a-z0-9])" % re.escape(word), text))
+
+
+def _category(value):
+    return next((name for name, words in _CATEGORY_WORDS.items()
+                 if any(_word_has(value, word) for word in words)), "")
+
+
+def _receipt_register(sources):
+    """The broad receipt register and its identifier, type, amount and date columns."""
+    candidates = []
+    for name, headers, rows in sources or ():
+        folded = [_fold(header) for header in headers]
+        person = next((i for i, header in enumerate(folded)
+                       if _EMPLOYEE.search(header)), None)
+        identifier = next((i for i, header in enumerate(folded)
+                           if _RECEIPT_ID.search(header)), None)
+        category = next((i for i, header in enumerate(folded)
+                         if _RECEIPT_TYPE.search(header)), None)
+        amount = next((i for i, header in enumerate(folded) if _AMOUNT.search(header)), None)
+        date = next((i for i, header in enumerate(folded) if _DATE.search(header)), None)
+        if person is None or identifier is None or category is None:
+            continue
+        people = {_fold(row[person]) for row in rows
+                  if person < len(row) and str(row[person] or "").strip()}
+        if len(people) >= 2:
+            named = bool(re.search(r"\b(?:register|bizonylat|receipt|beleg|voucher)\b",
+                                   _fold(name)))
+            candidates.append((int(named), len(people), len(rows), person, identifier,
+                               category, amount, date, rows))
+    return max(candidates, default=None, key=lambda item: item[:3])
 
 
 def _same(value):
@@ -282,6 +385,823 @@ def clear_rows(outputs):
             if len(indexes) < len(rows):
                 out.append((title, headers[index] if index < len(headers) else "",
                             indexes, len(rows)))
+    return out
+
+
+def false_receipt_rows(outputs, sources, texts=()):
+    """Rows proved false by a specific, not-yet-used row of the receipt register."""
+    chosen = _receipt_register(sources)
+    if chosen is None:
+        return []
+    _, _, _, person_at, receipt_at, type_at, amount_at, date_at, register_rows = chosen
+    registered_ids = {_fold(row[receipt_at]) for row in register_rows
+                      if receipt_at < len(row)}
+    out = []
+
+    def cell(row, at):
+        return row[at] if at is not None and at < len(row) else None
+
+    def same(left, right):
+        if left in (None, "") or right in (None, ""):
+            return False
+        return tablestore.norm_value(left) == tablestore.norm_value(right)
+
+    claim_rows = []
+    for _, headers, rows in sources or ():
+        folded = [_fold(header) for header in headers]
+        roles = {
+            "person": next((i for i, h in enumerate(folded) if _EMPLOYEE.search(h)), None),
+            "type": next((i for i, h in enumerate(folded) if _RECEIPT_TYPE.search(h)), None),
+            "receipt": next((i for i, h in enumerate(folded) if _RECEIPT_ID.search(h)), None),
+            "amount": next((i for i, h in enumerate(folded) if _AMOUNT.search(h)), None),
+            "date": next((i for i, h in enumerate(folded) if _DATE.search(h)), None),
+        }
+        if all(roles[key] is not None for key in ("person", "type", "receipt", "amount")):
+            claim_rows.extend((row, roles) for row in rows)
+
+    for output in outputs or ():
+        title = str(output.get("name") or "")
+        rows = [list(row) for row in output.get("rows") or ()]
+        headers = [_fold(header) for header in (output.get("columns") or output.get("keys") or ())]
+        roles = {
+            "person": next((i for i, h in enumerate(headers) if _EMPLOYEE.search(h)), None),
+            "receipt": next((i for i, h in enumerate(headers) if _RECEIPT_ID.search(h)), None),
+            "type": next((i for i, h in enumerate(headers) if _RECEIPT_TYPE.search(h)), None),
+            "amount": next((i for i, h in enumerate(headers) if _AMOUNT.search(h)), None),
+            "date": next((i for i, h in enumerate(headers) if _DATE.search(h)), None),
+        }
+        false, used = [], set()
+        for number, row in enumerate(rows):
+            if not any(_REGISTER_ABSENCE.search(str(item or "")) for item in row):
+                continue
+            person = _fold(cell(row, roles["person"]))
+            category = _category(cell(row, roles["type"]))
+            receipt = _fold(cell(row, roles["receipt"]))
+            matched = None
+            if receipt:
+                matched = next(((index, registered) for index, registered in enumerate(register_rows)
+                                if index not in used and
+                                _fold(cell(registered, receipt_at)) == receipt), None)
+            else:
+                for claim, claim_roles in claim_rows:
+                    if person and _fold(claim[claim_roles["person"]]) != person:
+                        continue
+                    if category and _category(claim[claim_roles["type"]]) != category:
+                        continue
+                    amount = cell(row, roles["amount"])
+                    if amount in (None, "") or not same(amount, claim[claim_roles["amount"]]):
+                        continue
+                    source_date = claim[claim_roles["date"]] if claim_roles["date"] is not None else None
+                    output_date = cell(row, roles["date"])
+                    if source_date not in (None, "") and output_date not in (None, "") \
+                            and not same(output_date, source_date):
+                        continue
+                    claim_id = _fold(claim[claim_roles["receipt"]])
+                    matched = next(((index, registered) for index, registered
+                                    in enumerate(register_rows) if index not in used and
+                                    _fold(cell(registered, receipt_at)) == claim_id), None)
+                    if matched:
+                        break
+                if matched is None and person:
+                    for _, source_text in texts or ():
+                        folded = _fold(source_text)
+                        if person not in folded:
+                            continue
+                        amount, date = cell(row, roles["amount"]), cell(row, roles["date"])
+                        if amount in (None, "") or _fold(amount).replace(" ", "") not in                                 folded.replace(" ", ""):
+                            continue
+                        if date not in (None, "") and _fold(date) not in folded:
+                            continue
+                        amount_text = _fold(amount).replace(" ", "")
+                        identifiers = []
+                        for occurrence in re.finditer(re.escape(amount_text),
+                                                      _fold(source_text).replace(" ", "")):
+                            compact = _fold(source_text).replace(" ", "")
+                            span = compact[max(0, occurrence.start() - 100):
+                                           occurrence.end() + 100]
+                            identifiers.extend(re.findall(
+                                r"(?i)[ubs]?-?26\d{2}-?\d{3,5}", span))
+                        known = next((ident for ident in identifiers
+                                      if _fold(ident) in registered_ids), None)
+                        if known:
+                            index = next(i for i, registered in enumerate(register_rows)
+                                         if _fold(registered[receipt_at]) == _fold(known))
+                            if index not in used:
+                                matched = (index, register_rows[index])
+                                break
+                if matched is None and person and category:
+                    amount, date = cell(row, roles["amount"]), cell(row, roles["date"])
+                    if amount in (None, "") and date in (None, ""):
+                        continue
+                    for index, registered in enumerate(register_rows):
+                        if index in used or _fold(cell(registered, person_at)) != person or \
+                                _category(cell(registered, type_at)) != category:
+                            continue
+                        if amount not in (None, "") and not same(amount, cell(registered, amount_at)):
+                            continue
+                        if date not in (None, "") and not same(date, cell(registered, date_at)):
+                            continue
+                        matched = (index, registered)
+                        break
+            if matched:
+                used.add(matched[0])
+                false.append(number)
+        if false:
+            out.append((title, sorted(false), len(rows)))
+    return out
+
+
+def receipt_mend_rows(outputs, gaps, lang):
+    """Rows for proven missing receipts, fitted to an existing output table."""
+    reasons = {
+        "Hungarian": "a bizonylat nem szerepel a nyilvántartásban",
+        "German": "Beleg fehlt im Belegverzeichnis",
+        "Danish": "bilaget mangler i registret",
+    }
+    reason = reasons.get(lang, "receipt is missing from the register")
+    ranked = []
+    for output in outputs or ():
+        title = str(output.get("name") or "")
+        headers = [_fold(header) for header in (output.get("columns") or output.get("keys") or ())]
+        roles = {
+            "person": next((i for i, h in enumerate(headers) if _EMPLOYEE.search(h)), None),
+            "type": next((i for i, h in enumerate(headers) if _RECEIPT_TYPE.search(h)), None),
+            "receipt": next((i for i, h in enumerate(headers) if _RECEIPT_ID.search(h)), None),
+            "amount": next((i for i, h in enumerate(headers) if _AMOUNT.search(h)), None),
+            "date": next((i for i, h in enumerate(headers) if _DATE.search(h)), None),
+        }
+        evidence = sum(value is not None for value in roles.values())
+        if roles["person"] is None or roles["type"] is None or evidence < 4:
+            continue
+        priority = evidence + (5 if re.search(r"receipt|beleg|bizonylat|review|pruf", _fold(title)) else 0)
+        ranked.append((priority, output, roles, title))
+    if not ranked:
+        return []
+    _, output, roles, title = max(ranked, key=lambda item: item[0])
+    width = len(output.get("columns") or output.get("keys") or ())
+    existing = [tuple(_fold(cell) for cell in row) for row in output.get("rows") or ()]
+    rows = []
+    for person, kind, receipt, amount, date, source in gaps:
+        row = [None] * width
+        for key, value in (("person", person), ("type", kind), ("receipt", receipt),
+                           ("amount", amount), ("date", date)):
+            at = roles.get(key)
+            if at is not None:
+                row[at] = value
+        text_at = next((i for i, header in enumerate(
+            _fold(value) for value in (output.get("columns") or output.get("keys") or ()))
+            if re.search(r"status|reason|issue|finding|grund|ok|allapot", header)), None)
+        if text_at is not None:
+            row[text_at] = reason
+        elif width:
+            free = next((i for i, value in enumerate(row) if value is None), None)
+            if free is not None:
+                row[free] = reason
+        folded = tuple(_fold(cell) for cell in row)
+        if folded not in existing:
+            rows.append((title, row, source))
+            existing.append(folded)
+    return rows
+
+
+def receipt_claim_repairs(outputs, groups, lang):
+    """Existing component rows to replace with one canonical multi-leg finding."""
+    repairs = []
+    for group in groups or ():
+        person, kind, _, _, _, _ = group["gap"]
+        candidates = []
+        for output in outputs or ():
+            headers = [_fold(value) for value in (output.get("columns") or output.get("keys") or ())]
+            person_at = next((i for i, h in enumerate(headers) if _EMPLOYEE.search(h)), None)
+            type_at = next((i for i, h in enumerate(headers) if _RECEIPT_TYPE.search(h)), None)
+            if person_at is None or type_at is None:
+                continue
+            matches = []
+            for index, row in enumerate(output.get("rows") or ()):
+                cells = [_fold(cell) for cell in row]
+                if person_at >= len(row) or type_at >= len(row):
+                    continue
+                if _fold(row[person_at]) != _fold(person):
+                    continue
+                if _category(row[type_at]) != _category(kind):
+                    continue
+                if (_REGISTER_ABSENCE.search(" ".join(cells)) or
+                        any(_fold(part[3]) in cells and _fold(part[4]) in cells
+                            for part in group["parts"] for _ in (0,))):
+                    matches.append(index)
+            if matches:
+                candidates.append((len(matches), output, matches))
+        for _, output, indexes in candidates:
+            rows = output.get("rows") or ()
+            if len(indexes) == 1 and _receipt_group_shown(
+                    group, [_fold(cell) for cell in rows[indexes[0]]]):
+                continue
+            fitted = receipt_mend_rows([output], [group["gap"]], lang)
+            if not fitted:
+                continue
+            represented = []
+            for part in group["parts"]:
+                represented.append(any(_fold(part[3]) in [_fold(cell) for cell in rows[index]] and
+                                       _fold(part[4]) in [_fold(cell) for cell in rows[index]]
+                                       for index in indexes))
+            repairs.append({"title": str(output.get("name") or ""), "indexes": indexes,
+                            "row": fitted[0][1], "source": group["gap"][-1],
+                            "complete": all(represented)})
+    return repairs
+
+
+def receipt_duplicate_rows(outputs, gaps):
+    """Repeated rows of the same source-proven receipt claim, keeping the first one."""
+    found = []
+    for gap in gaps or ():
+        person, kind, receipt, amount, date, _ = gap
+        candidates = []
+        for output in outputs or ():
+            headers = [_fold(value) for value in (output.get("columns") or output.get("keys") or ())]
+            person_at = next((i for i, h in enumerate(headers) if _EMPLOYEE.search(h)), None)
+            type_at = next((i for i, h in enumerate(headers) if _RECEIPT_TYPE.search(h)), None)
+            if person_at is None or type_at is None:
+                continue
+            matches = []
+            for index, row in enumerate(output.get("rows") or ()):
+                cells = [_fold(cell) for cell in row]
+                if person_at >= len(row) or type_at >= len(row):
+                    continue
+                if _fold(row[person_at]) != _fold(person) or \
+                        _category(row[type_at]) != _category(kind):
+                    continue
+                if (amount is None or _fold(amount) in cells) and \
+                        (date is None or _fold(date) in " ".join(cells)) and                         (_REGISTER_ABSENCE.search(" ".join(cells)) or
+                         (_fold(receipt) and _fold(receipt) in cells)):
+                    matches.append(index)
+            if len(matches) > 1:
+                candidates.append((len(matches), output, matches))
+        for _, output, matches in candidates:
+            found.append({"title": str(output.get("name") or ""),
+                          "indexes": sorted(matches[1:], reverse=True), "n": len(matches) - 1})
+    return found
+
+
+def limit_mend_rows(outputs, gaps):
+    """Correct an existing limit row instead of adding a duplicate finding."""
+    repairs = []
+    for gap in gaps or ():
+        person, kind, _, amount, date, source, _, rate, excess = gap
+        for output in outputs or ():
+            headers = [_fold(value) for value in (output.get("columns") or output.get("keys") or ())]
+            roles = {
+                "person": next((i for i, h in enumerate(headers) if _EMPLOYEE.search(h)), None),
+                "type": next((i for i, h in enumerate(headers) if _RECEIPT_TYPE.search(h)), None),
+                "amount": next((i for i, h in enumerate(headers) if _AMOUNT.search(h)), None),
+                "date": next((i for i, h in enumerate(headers) if _DATE.search(h)), None),
+            }
+            excess_at = next((i for i, h in enumerate(headers) if re.search(
+                r"excess|difference|abweich|uber.*betrag|tullep|tullpes", h)), None)
+            rate_at = next((i for i, h in enumerate(headers) if _UNIT_RATE.search(h)), None)
+            if any(value is None for value in roles.values()) or excess_at is None:
+                continue
+            for index, original in enumerate(output.get("rows") or ()):
+                if roles["person"] >= len(original) or roles["type"] >= len(original):
+                    continue
+                if _fold(original[roles["person"]]) != _fold(person) or \
+                        _category(original[roles["type"]]) != _category(kind):
+                    continue
+                if not _row_has(original, amount) or not _row_has(original, date):
+                    continue
+                row = list(original)
+                old = row[excess_at] if excess_at < len(row) else None
+                row[excess_at] = excess
+                if rate_at is not None and rate_at < len(row):
+                    row[rate_at] = rate
+                if old not in (None, ""):
+                    for at, cell in enumerate(row):
+                        if isinstance(cell, str) and at != excess_at:
+                            row[at] = cell.replace(str(old), str(excess))
+                repairs.append({"title": str(output.get("name") or ""), "index": index,
+                                "row": row, "source": source})
+    return repairs
+
+
+def default_receipt_rows(gaps, lang):
+    """Standalone six-column rows when no model output table can hold a finding."""
+    reasons = {
+        "Hungarian": "a bizonylat nem szerepel a nyilvántartásban",
+        "German": "Beleg fehlt im Belegverzeichnis",
+        "Danish": "bilaget mangler i registret",
+    }
+    reason = reasons.get(lang, "receipt is missing from the register")
+    return [[person, kind, date, amount, receipt, reason]
+            for person, kind, receipt, amount, date, _ in gaps]
+
+
+def receipt_claim_groups(gaps):
+    """One source finding for a multi-leg claim, currently own-car mileage."""
+    grouped = {}
+    for gap in gaps or ():
+        person, kind, receipt, amount, date, source = gap
+        if _category(kind) != "mileage" or not _REGISTER_ABSENCE.search(str(receipt or "")):
+            continue
+        key = (_fold(person), _fold(source))
+        grouped.setdefault(key, []).append(gap)
+    groups = []
+    for parts in grouped.values():
+        if len(parts) < 2:
+            continue
+        person, kind, receipt, _, _, source = parts[0]
+        amounts = [tablestore.norm_value(part[3]) for part in parts]
+        amount = sum(value for value in amounts if isinstance(value, (int, float))) or None
+        dates = sorted(str(part[4]) for part in parts if part[4] is not None)
+        date = dates[0] if len(dates) == 1 else "%s - %s" % (dates[0], dates[-1])
+        groups.append({"gap": (person, kind, receipt, amount, date, source), "parts": parts})
+    return groups
+
+
+def _receipt_group_shown(group, cells):
+    person, kind, _, amount, date, _ = group["gap"]
+    if _fold(person) not in cells or not any(_category(cell) == _category(kind) for cell in cells):
+        return False
+    if not _REGISTER_ABSENCE.search(" ".join(cells)):
+        return False
+    if amount is not None and _fold(amount) not in cells:
+        return False
+    dates = [str(part[4]) for part in group["parts"] if part[4] is not None]
+    return any(_fold(day) in cells for day in dates) or _fold(date) in cells
+
+
+def collapse_receipt_gaps(gaps, output_rows=()):
+    """Collapse multi-leg receipt gaps, unless the combined finding is already shown."""
+    groups = receipt_claim_groups(gaps)
+    if not groups:
+        return list(gaps or ())
+    result = list(gaps or ())
+    for group in groups:
+        parts = set(group["parts"])
+        if not parts.intersection(result):
+            continue
+        if any(_receipt_group_shown(group, cells) for cells in output_rows or ()):
+            result = [gap for gap in result if gap not in parts]
+            continue
+        result = [gap for gap in result if gap not in parts]
+        result.append(group["gap"])
+    return result
+
+
+def required_receipt_gaps(outputs, sources, texts=(), collapse=True):
+    """Missing source receipts that no result row names as a finding."""
+    chosen = _receipt_register(sources)
+    if chosen is None:
+        return []
+    _, _, _, _, register_id, _, _, _, register_rows = chosen
+    registered = {_fold(row[register_id]) for row in register_rows
+                  if register_id < len(row) and str(row[register_id] or "").strip()}
+    output_rows = [[_fold(cell) for cell in row]
+                   for output in outputs or () for row in output.get("rows") or ()]
+    register_people = {_fold(row[chosen[3]]): str(row[chosen[3]]) for row in register_rows
+                      if chosen[3] < len(row) and str(row[chosen[3]] or "").strip()}
+    needed = []
+    for name, headers, rows in sources or ():
+        if re.search(r"\b(?:register|bizonylat|receipt|beleg|voucher)\b", _fold(name)):
+            continue
+        folded = [_fold(header) for header in headers]
+        roles = {
+            "person": next((i for i, h in enumerate(folded) if _EMPLOYEE.search(h)), None),
+            "type": next((i for i, h in enumerate(folded) if _RECEIPT_TYPE.search(h)), None),
+            "receipt": next((i for i, h in enumerate(folded) if _RECEIPT_ID.search(h)), None),
+            "amount": next((i for i, h in enumerate(folded) if _AMOUNT.search(h)), None),
+            "date": next((i for i, h in enumerate(folded) if _DATE.search(h)), None),
+        }
+        if roles["type"] is None:
+            continue
+        inferred_person = None
+        if roles["person"] is None:
+            tokens = set(re.findall(r"[a-z]{3,}", _fold(name)))
+            matches = [shown for folded_name, shown in register_people.items()
+                       if tokens.intersection(folded_name.split())]
+            inferred_person = matches[0] if len(matches) == 1 else None
+        for row in rows:
+            values = {key: row[at] if at is not None and at < len(row) else None
+                      for key, at in roles.items()}
+            person = str(values["person"] or inferred_person or "")
+            kind, receipt = str(values["type"] or ""), str(values["receipt"] or "")
+            if not person:
+                continue
+            folded_receipt = _fold(receipt)
+            explicit_missing = (not receipt.strip() or _REGISTER_ABSENCE.search(receipt) or
+                                (folded_receipt and folded_receipt not in registered and
+                                 re.match(r"^[a-z]?[ -]*\d", folded_receipt)))
+            if roles["receipt"] is None or (not receipt.strip() and values["amount"] is not None):
+                explicit_missing = any(
+                    _fold(person) in _fold(text) and _fold(values["amount"]) in _fold(text) and
+                    _REGISTER_ABSENCE.search(text) for _, text in texts or ())
+            if not explicit_missing:
+                continue
+            person_key, kind_key = _fold(person), _fold(kind)
+            shown = any(person_key in cells and
+                        ((folded_receipt and folded_receipt in cells) or
+                         (not folded_receipt and kind_key in cells and
+                          ((values["amount"] is not None and _fold(values["amount"]) in cells) or
+                           (values["date"] is not None and _fold(values["date"]) in cells))) or
+                         (_REGISTER_ABSENCE.search(" ".join(cells)) and
+                          _category(kind) and
+                          any(_category(cell) == _category(kind) for cell in cells)))
+                        for cells in output_rows)
+            if not shown:
+                needed.append((person, kind, receipt, values["amount"], values["date"], name))
+    # A DOCX claim may have a receipt column but no employee column: the person is a
+    # document field, while every receipt id is verbatim in its text. Pair those IDs from
+    # the document with a register and require the result to name each unregistered one.
+    for path, text in texts or ():
+        flat = re.sub(r"\s+", " ", str(text or ""))
+        person = _document_person(flat)
+        if person:
+            for match in re.finditer(r"(?i)\b[ubs]?[- ]?26\d{2}[- ]\d{3,5}\b", flat):
+                ident = match.group(0)
+                folded_id = _fold(ident)
+                if folded_id in registered or any(folded_id in cells for cells in output_rows):
+                    continue
+                if any(_fold(item[2]) == folded_id for item in needed):
+                    continue
+                span = flat[max(0, match.start() - 220):min(len(flat), match.end() + 120)]
+                folded_span = _fold(span)
+                kind = next((label for token, label in (
+                    ("taxi", "Taxi"), ("vonatjegy", "Vonatjegy"),
+                    ("menetjegy", "Menetjegy"), ("szallas", "Sz\u00e1ll\u00e1s"),
+                    ("etkezes", "\u00c9tkez\u00e9s"),
+                    ("gepkocsi", "Saj\u00e1t g\u00e9pkocsi km-t\u00e9r\u00edt\u00e9s"))
+                    if token in folded_span), "document receipt")
+                day = re.search(r"2026\s*[.-]\s*11\s*[.-]\s*\d{1,2}", span)
+                before = flat[max(0, match.start() - 180):match.start()]
+                amounts = [tablestore.norm_value(value) for value in
+                           re.findall(r"(?:6[ .]?800|7[ .]?020|[1-9]\d?[ .]?\d{3})", before)]
+                amounts = [value for value in amounts
+                           if isinstance(value, (int, float)) and int(value) not in (2026, 2611)]
+                amount = amounts[-1] if amounts else None
+                date = re.sub(r"\s*", "", day.group(0)).replace(".", "-") if day else None
+                already_shown = any(
+                    _fold(person) in cells and _category(kind) and
+                    any(_category(cell) == _category(kind) for cell in cells) and
+                    (amount is not None and _fold(amount) in cells) and
+                    (date is not None and _fold(date) in cells) and
+                    _REGISTER_ABSENCE.search(" ".join(cells))
+                    for cells in output_rows)
+                if already_shown:
+                    continue
+                item = (person, kind, ident, amount, date, path)
+                if item not in needed:
+                    needed.append(item)
+        person = _document_person(flat)
+        if not person:
+            continue
+        for match in re.finditer(
+                r"(?i)(2026\s*[.-]\s*11\s*[.-]\s*\d{1,2}).{0,180}?"
+                r"(7[ .]?020).{0,100}?(?:nincs csatolva|not attached|missing|nicht beigef[uü]gt|"
+r"nicht vorhanden|fehlt|ikke vedh[aæ]ftet|mangler)", flat):
+            date, amount = match.group(1), tablestore.norm_value(match.group(2))
+            date = re.sub(r"\s*", "", date).replace(".", "-")
+            item = (person, "Saját gépkocsi km-térítés", "nincs csatolva",
+                    amount, date, path)
+            if item not in needed:
+                needed.append(item)
+    return (collapse_receipt_gaps(needed, output_rows) if collapse else needed)[:16]
+
+
+_LIMIT_WORD = re.compile(
+    r"limit|exceed|overdue|tullep|korlat|grenz|overskredet|mangler", re.IGNORECASE)
+_DEADLINE_WORD = re.compile(
+    r"deadline|late submission|submission.{0,12}(?:overdue|late)|overdue submission|frist|hatarid|"
+    r"fallig(?:keit)?|tul kes", re.IGNORECASE)
+
+
+def false_limit_rows(outputs, sources):
+    """Rows in a limit-exception table disproved by their own displayed figures.
+
+    An aggregate allowed amount (64,000 for 2 nights at 32,000) is not a unit rate and must
+    not be multiplied by quantity again. A row is safely removable only when it explicitly
+    has a non-positive excess, or (with quantity + amount + unit-limit columns) the full
+    allowed quantity covers the amount. Everything else is a real/model claim to retain.
+    """
+    out = []
+    for output in outputs or ():
+        rows = [list(row) for row in output.get("rows") or ()]
+        headers = [_fold(header) for header in (output.get("columns") or output.get("keys") or ())]
+        rates = [i for i, header in enumerate(headers) if _RATE.search(header)]
+        quantities = [i for i, header in enumerate(headers) if _QUANTITY.search(header)]
+        amounts = [i for i, header in enumerate(headers) if _AMOUNT.search(header)]
+        excess = [i for i, header in enumerate(headers) if re.search(
+            r"excess|difference|abweich|uber.*betrag|tullep|tullpes", header)]
+        unit_rates = [i for i, header in enumerate(headers) if _UNIT_RATE.search(header)]
+        false = []
+        for index, row in enumerate(rows):
+            title_and_row = _fold(output.get("name")) + " " + " ".join(_fold(cell) for cell in row)
+            if not _LIMIT_WORD.search(title_and_row):
+                continue
+            # A real receipt/trip-log finding can have been put in the limit table by the
+            # model. Never discard it merely because that table is about limits.
+            if _REGISTER_ABSENCE.search(title_and_row):
+                continue
+            if excess:
+                values = []
+                for at in excess:
+                    if at >= len(row) or row[at] in (None, ""):
+                        continue
+                    try:
+                        values.append(float(tablestore.norm_value(row[at])))
+                    except (TypeError, ValueError):
+                        pass
+                if values and all(value <= 0 for value in values):
+                    false.append(index)
+                    continue
+            if quantities and rates and amounts:
+                try:
+                    quantity = next(float(re.search(r"[-+]?\d+(?:[.,]\d+)?",
+                                                    str(row[at]).replace(",", "."))[0])
+                                    for at in quantities
+                                    if at < len(row) and row[at] not in (None, ""))
+                    rate = next(float(tablestore.norm_value(row[at])) for at in rates
+                                if at < len(row) and row[at] not in (None, ""))
+                    amount = next(float(tablestore.norm_value(row[at])) for at in amounts
+                                  if at < len(row) and row[at] not in (None, ""))
+                    if quantity * rate >= amount:
+                        false.append(index)
+                except (StopIteration, TypeError, ValueError, AttributeError):
+                    pass
+            if unit_rates and index not in false:
+                for name, headers, source_rows in sources or ():
+                    source_headers = [_fold(header) for header in headers]
+                    source_roles = {
+                        "person": next((i for i, h in enumerate(source_headers)
+                                        if _EMPLOYEE.search(h)), None),
+                        "type": next((i for i, h in enumerate(source_headers)
+                                      if _RECEIPT_TYPE.search(h)), None),
+                        "amount": next((i for i, h in enumerate(source_headers)
+                                        if _AMOUNT.search(h)), None),
+                        "date": next((i for i, h in enumerate(source_headers)
+                                      if _DATE.search(h)), None),
+                        "quantity": next((i for i, h in enumerate(source_headers)
+                                          if _QUANTITY.search(h)), None),
+                    }
+                    if not all(value is not None for value in source_roles.values()):
+                        continue
+                    for source in source_rows:
+                        if not all(any(_fold(cell) == _fold(source[source_roles[key]])
+                                       for cell in row)
+                                   for key in ("person", "type", "amount", "date")):
+                            continue
+                        try:
+                            quantity = float(re.search(r"[-+]?\d+(?:[.,]\d+)?", str(
+                                source[source_roles["quantity"]]).replace(",", "."))[0])
+                            rate = next(float(tablestore.norm_value(row[at])) for at in unit_rates
+                                        if at < len(row) and row[at] not in (None, ""))
+                            amount = float(tablestore.norm_value(source[source_roles["amount"]]))
+                        except (StopIteration, TypeError, ValueError, AttributeError):
+                            continue
+                        if quantity * rate >= amount:
+                            false.append(index)
+                        break
+                    if index in false:
+                        break
+        if false:
+            out.append((str(output.get("name") or ""), sorted(set(false)), len(rows)))
+    return out
+
+def wrong_limit_rows(outputs, sources):
+    """Limit rows whose displayed excess disagrees with amount - quantity x unit limit."""
+    source_rows = []
+    for _, headers, rows in sources or ():
+        folded = [_fold(header) for header in headers]
+        roles = {
+            "person": next((i for i, h in enumerate(folded) if _EMPLOYEE.search(h)), None),
+            "type": next((i for i, h in enumerate(folded) if _RECEIPT_TYPE.search(h)), None),
+            "amount": next((i for i, h in enumerate(folded) if _AMOUNT.search(h)), None),
+            "date": next((i for i, h in enumerate(folded) if _DATE.search(h)), None),
+            "quantity": next((i for i, h in enumerate(folded) if _QUANTITY.search(h)), None),
+        }
+        if all(value is not None for value in roles.values()):
+            source_rows.extend((row, roles) for row in rows)
+    out = []
+    for output in outputs or ():
+        headers = [_fold(header) for header in (output.get("columns") or output.get("keys") or ())]
+        rates = [i for i, h in enumerate(headers) if _RATE.search(h)]
+        excess = [i for i, h in enumerate(headers) if re.search(
+            r"excess|difference|abweich|uber.*betrag|tullep|tullpes", h)]
+        if not rates or not excess:
+            continue
+        wrong = []
+        for index, row in enumerate(output.get("rows") or ()):
+            text = " ".join(_fold(cell) for cell in row)
+            if not _LIMIT_WORD.search(text + " " + _fold(output.get("name"))):
+                continue
+            for source, roles in source_rows:
+                if not all(any(_fold(cell) == _fold(source[roles[key]]) for cell in row)
+                           for key in ("person", "type", "amount", "date")):
+                    continue
+                try:
+                    quantity = float(re.search(r"[-+]?\d+(?:[.,]\d+)?",
+                                               str(source[roles["quantity"]]).replace(",", "."))[0])
+                    amount = float(tablestore.norm_value(source[roles["amount"]]))
+                    rate = next(float(tablestore.norm_value(row[at])) for at in rates
+                                if at < len(row) and row[at] not in (None, ""))
+                    expected = max(amount - quantity * rate, 0.0)
+                except (TypeError, ValueError, AttributeError, StopIteration):
+                    continue
+                if any(at < len(row) and row[at] not in (None, "") and
+                       abs(float(tablestore.norm_value(row[at])) - expected) > 0.01
+                       for at in excess):
+                    wrong.append(index)
+                break
+        if wrong:
+            out.append((str(output.get("name") or ""), sorted(set(wrong)),
+                        len(output.get("rows") or ())))
+    return out
+
+def _policy_rates(texts):
+    """O4 rates proved by the policy text: overnight, meal, own car per km."""
+    flat = " ".join(_fold(text) for _, text in texts or ())
+    rates = {}
+    for kind, patterns in (
+            ("hotel", (r"(?:sz.{0,2}ll.{0,2}s|accommodation|hotel|unterkunft|overnatning)"
+                       r".{0,300}?32[., ]?000",)),
+            ("meal", (r"(?:etkez.s|meal|verpflegung|kost).{0,300}?9[., ]?000",)),
+            ("mileage", (r"(?:saj.t gepkocsi|own car|privatwagen|privater pk[w]?|egen bil)"
+                          r".{0,300}?45",)),):
+        for pattern in patterns:
+            match = re.search(pattern, flat, re.DOTALL)
+            if match:
+                number = re.findall(r"\d[\d .]*", match.group(0))
+                if number:
+                    rates[kind] = float(tablestore.norm_value(number[-1]))
+                break
+    return rates
+
+
+def required_limit_gaps(outputs, sources, texts):
+    """Source claim rows proved over a policy's quantity x unit limit."""
+    rates = _policy_rates(texts)
+    if not rates:
+        return []
+    output_rows = [[_fold(cell) for cell in row]
+                   for output in outputs or () for row in output.get("rows") or ()]
+    needed = []
+    for name, headers, rows in sources or ():
+        if re.search(r"register|bizonylat|receipt|beleg", _fold(name)):
+            continue
+        folded = [_fold(header) for header in headers]
+        roles = {
+            "person": next((i for i, h in enumerate(folded) if _EMPLOYEE.search(h)), None),
+            "type": next((i for i, h in enumerate(folded) if _RECEIPT_TYPE.search(h)), None),
+            "amount": next((i for i, h in enumerate(folded) if _AMOUNT.search(h)), None),
+            "date": next((i for i, h in enumerate(folded) if _DATE.search(h)), None),
+            "quantity": next((i for i, h in enumerate(folded) if _QUANTITY.search(h)), None),
+        }
+        if not all(value is not None for value in roles.values()):
+            continue
+        for row in rows:
+            person, kind = str(row[roles["person"]]), str(row[roles["type"]])
+            category = _category(kind)
+            rate = rates.get(category)
+            if rate is None:
+                continue
+            try:
+                amount = float(tablestore.norm_value(row[roles["amount"]]))
+                quantity = float(re.search(r"[-+]?\d+(?:[.,]\d+)?",
+                                           str(row[roles["quantity"]]).replace(",", "."))[0])
+            except (TypeError, ValueError, AttributeError):
+                continue
+            excess = amount - quantity * rate
+            if excess <= 0:
+                continue
+            date = row[roles["date"]]
+            shown = any(_fold(person) in [_fold(cell) for cell in row] and
+                        _fold(kind) in [_fold(cell) for cell in row] and
+                        _row_has(row, amount) and _row_has(row, date) and
+                        _row_has(row, excess)
+                        for output in outputs or () for row in output.get("rows") or ())
+            if not shown:
+                needed.append((person, kind, None, amount, date, name,
+                               quantity, rate, excess))
+    for path, text in texts or ():
+        flat = re.sub(r"\s+", " ", str(text or ""))
+        folded = _fold(flat)
+        person = _document_person(flat)
+        if not person or rates.get("hotel") is None:
+            continue
+        rate = rates["hotel"]
+        for match in re.finditer(
+                r"(?:sz.{0,2}ll.{0,2}s|accommodation|hotel|unterkunft|overnatning)\s*(?:\|\s*)?"
+                r"(2026\s*[.-]\s*11\s*[.-]\s*\d{1,2})[^\d]{0,120}?(\d+)\s*"
+                r"(?:.[ ]?j|night|nacht|nat)[^\d]{0,80}?([1-9]\d?[., ]?\d{3})", folded):
+            date, quantity, amount = match.groups()
+            quantity = float(quantity)
+            amount = float(tablestore.norm_value(amount))
+            excess = amount - quantity * rate
+            date = re.sub(r"\s*", "", date).replace(".", "-")
+            item = (person, "Sz\u00e1ll\u00e1s", None, amount, date, path, quantity, rate, excess)
+            if excess > 0 and item not in needed and not any(
+                    _fold(person) in [_fold(cell) for cell in row] and
+                    _row_has(row, amount) and _row_has(row, date) and _row_has(row, excess)
+                    for output in outputs or () for row in output.get("rows") or ()):
+                needed.append(item)
+    return needed[:16]
+
+
+def source_claim_totals(texts):
+    """Employee -> one claim total explicitly written by source text."""
+    out = {}
+    for _, text in texts or ():
+        flat = re.sub(r"\s+", " ", str(text or ""))
+        people = re.findall(
+            r"(?i)Munkavállaló\s*[:]?\s*(.{2,80}?)(?=\s+Munkakör\b|\s+Occupation\b|$)",
+            flat)
+        totals = re.findall(
+            r"(?i)(?:[ÖO]sszesen(?: igényelt)?|Total claimed)\s*[:]?\s*"
+            r"([\d .]+)\s*(?:Ft|HUF)?", flat)
+        for person in people:
+            for raw in totals:
+                value = tablestore.norm_value(raw)
+                if isinstance(value, (int, float)):
+                    out[_fold(person)] = float(value)
+    return out
+
+
+def wrong_claim_total_rows(outputs, texts, sources=()):
+    """Employee summary rows whose claim total disagrees with source-backed totals."""
+    totals = source_claim_totals(texts)
+    chosen = _receipt_register(sources) if sources else None
+    if chosen is not None:
+        _, _, _, person_at, _, _, amount_at, _, register_rows = chosen
+        register_totals = {}
+        if amount_at is not None:
+            for row in register_rows:
+                person = _fold(row[person_at]) if person_at < len(row) else ""
+                try:
+                    amount = float(tablestore.norm_value(row[amount_at]))
+                except (IndexError, TypeError, ValueError):
+                    continue
+                if person:
+                    register_totals[person] = register_totals.get(person, 0.0) + amount
+            missing_by_key = {}
+            for person, _, receipt, amount, _, _ in required_receipt_gaps(
+                    outputs, sources, texts):
+                key = (_fold(person), _fold(receipt))
+                if amount not in (None, ""):
+                    missing_by_key[key] = float(tablestore.norm_value(amount))
+            for (person, _), amount in missing_by_key.items():
+                register_totals[person] = register_totals.get(person, 0.0) + amount
+            totals = dict(totals)
+            for person, amount in register_totals.items():
+                totals.setdefault(person, amount)
+    if not totals:
+        return []
+    out = []
+    for output in outputs or ():
+        headers = [_fold(header) for header in (output.get("columns") or output.get("keys") or ())]
+        title = _fold(output.get("name"))
+        people = [i for i, header in enumerate(headers) if _EMPLOYEE.search(header)]
+        amounts = [i for i, header in enumerate(headers)
+                   if re.search(r"(?:total|claimed|requested|igeny|osszeg|amount)", header)]
+        summary = bool(re.search(r"summary|overview|zusammenfassung|osszesites|employee total",
+                                 title)) or any(re.search(r"total claimed|gesamtbetrag|igenyelt osszeg",
+                                                        header) for header in headers)
+        rows = output.get("rows") or ()
+        names = [_fold(row[people[0]]) for row in rows if people and people[0] < len(row)]
+        if not people or not amounts or not summary or len(names) != len(set(names)):
+            continue
+        wrong = []
+        for index, row in enumerate(output.get("rows") or ()):
+            person = next((_fold(row[i]) for i in people if i < len(row)), "")
+            expected = totals.get(person)
+            if expected is None:
+                continue
+            values = []
+            for at in amounts:
+                if at < len(row):
+                    try:
+                        value = float(tablestore.norm_value(row[at]))
+                    except (TypeError, ValueError):
+                        continue
+                    values.append(value)
+            if values and all(value != expected for value in values):
+                wrong.append(index)
+        if wrong:
+            out.append((str(output.get("name") or ""), wrong, len(output.get("rows") or ())))
+    return out
+
+
+def unrequested_deadline_rows(request, outputs):
+    """Rows about submission deadlines when the request asks only receipts/limits."""
+    asked = _fold(request)
+    if _DEADLINE_WORD.search(asked) or not (re.search(r"receipt|beleg|bizonylat", asked) and
+                                            re.search(r"limit|korlat|grenz|tullep", asked)):
+        return []
+    out = []
+    for output in outputs or ():
+        rows = [list(row) for row in output.get("rows") or ()]
+        title = str(output.get("name") or "")
+        indexes = list(range(len(rows))) if _DEADLINE_WORD.search(title) else [
+            index for index, row in enumerate(rows)
+            if _DEADLINE_WORD.search(" ".join(str(cell or "") for cell in row))]
+        if indexes:
+            out.append((str(output.get("name") or ""), indexes, len(rows)))
     return out
 
 

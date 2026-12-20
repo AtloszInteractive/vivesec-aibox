@@ -334,6 +334,21 @@ class OfficeAgentTest(StoreCase):
         self.assertEqual([turn["role"] for turn in retry["history"]], ["user", "assistant"])
         self.assertEqual(retry["history"][1]["content"], "Here is my plan: first sum.")
 
+    def test_an_english_list_plan_refusing_steps_gets_one_tabular_output(self):
+        refused = plan(not_covered=["Check the November expense claims against the policy."])
+        model = ScriptedModel(refused, refused,
+                              sql('SELECT koltseghely AS "Employee", osszeg AS "Amount" '
+                                  "FROM szamla"))
+        result = office_agent.run(
+            "Review the expense claims: which receipts are missing? Make a list.",
+            self.store, "WORK PACK", (), model=model, lang="English", methods=False,
+            rules=False)
+        self.assertEqual(result["status"], office_agent.DONE, result["error"])
+        self.assertFalse(result["text_only"])
+        self.assertEqual([step["name"] for step in result["steps"]], ["result"])
+        self.assertEqual(len(result["tables"][0]["rows"]), 4)
+        self.assertTrue(all(row for row in result["tables"][0]["rows"]))
+
     def test_two_unusable_plans_fail_the_task(self):
         result = self.run_task(ScriptedModel("{}", "[1, 2]"))
         self.assertEqual(result["status"], office_agent.FAILED)
@@ -370,6 +385,24 @@ class OfficeAgentTest(StoreCase):
                 result = self.run_task(ScriptedModel(reply, reply), **kwargs)
                 self.assertEqual(result["error"]["code"], "plan_invalid")
                 self.assertFalse(result["text_only"])
+
+    def test_x20_document_comparisons_are_not_recast_as_table_steps(self):
+        textual = plan(not_covered=["Differences and drafting suggestions in the contracts."])
+        texts = [("contract_v2.docx", "Payment is due in 30 days."),
+                 ("contract_v3.docx", "Payment is due in 60 days.")]
+        requests = (
+            "Review the two contracts and list every change.",
+            "Prüfe und vergleiche die zwei Verträge; liste alle Änderungen auf.",
+            "Ellenőrizd és hasonlítsd össze a két szerződést; sorold fel a változásokat.",
+        )
+        for request in requests:
+            with self.subTest(request=request):
+                model = ScriptedModel(textual, textual)
+                result = office_agent.run(request, self.store, "WORK PACK", texts, model=model,
+                                          lang="English", methods=False, rules=False)
+                self.assertTrue(result["text_only"])
+                self.assertEqual((result["steps"], result["tables"]), ([], []))
+                self.assertIsNone(result["error"])
 
     def test_a_presentation_of_tables_alone_is_planned_from_steps(self):
         """.161 deck run: "make a presentation of Q4 sales" over a CSV alone (no document
@@ -3020,6 +3053,25 @@ class BoxFiguresTest(StoreCase):
         result = self.run_task(model, figures=[])
         self.assertEqual(result["status"], office_agent.DONE)
         self.assertNotIn("BOX PRE-CALCULATION", model.calls[0]["user"])
+
+
+class BlankOutputFallbackTest(unittest.TestCase):
+    def test_an_empty_summary_keeps_the_completed_billable_detail(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("items", ["Position", "Net"], [
+            ["T-1", 163200], ["T-2", 184000], ["T-3", 163800], ["T-4", 248000]])
+        model = ScriptedModel(
+            plan(step("detail", "billable items", uses=["items"]),
+                 step("total", "summary", uses=["detail"], output=True, title="Gesamt")),
+            sql('SELECT position, net FROM items'),
+            sql('SELECT NULL AS "Gesamt"'))
+        result = office_agent.run("Abrechnung der Nachtraege als Tabelle.", store,
+                                  "WORK PACK", (), model=model, lang="German",
+                                  methods=False, rules=False)
+        self.assertTrue(result["tables"][0]["working"])
+        self.assertEqual(len(result["tables"][0]["rows"]), 4)
+        self.assertEqual(sum(row[1] for row in result["tables"][0]["rows"]), 759000)
 
 
 class RepeatedRowsTest(unittest.TestCase):
