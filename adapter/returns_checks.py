@@ -347,7 +347,8 @@ _CASE_COUNT = re.compile(
     r"(?:fall|falle|rucksend|retour|reklamation|stuck)\w*|"
     r"(?:tilfaelde|retur|returnering|sag|stk)\w*")
 _COUNT_PREDICATE = re.compile(
-    r"(?:was|were|is|are|account\w*|represent\w*|and|or|volt|voltak|es|vagy|war|waren|und|og|var)")
+    r"(?:was|were|is|are|account\w*|represent\w*|caus\w*|and|or|miatt|volt|voltak|es|vagy|"
+    r"wegen|war|waren|und|og|var)")
 
 
 def _category_labels(line, facts):

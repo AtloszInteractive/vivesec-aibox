@@ -90,6 +90,9 @@ class ReturnCategoriesTest(unittest.TestCase):
             with self.subTest(text=text):
                 [claim] = returns_checks.prose_claims(text, facts, "en")
                 self.assertEqual((claim["said"], claim["fix"]), ("11", 8))
+        [claim] = returns_checks.prose_claims(
+            "12 m\u00e9retprobl\u00e9ma miatt k\u00fcldt\u00e9k vissza a term\u00e9ket.", facts, "hu")
+        self.assertEqual((claim["said"], claim["fix"]), ("12", 8))
 
     def test_consistent_return_categories_are_left_untouched(self):
         outputs = [{"title": "Visszak\u00fcld\u00e9si okok", "table": "reason_summary"}]
