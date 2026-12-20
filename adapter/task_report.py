@@ -1204,6 +1204,32 @@ TEXT = {
         "{table}: a munkavállalói összegek megegyeznek az elszámolások saját összesítőjével",
         "{table}: medarbejdernes totaler stemmer med hver opgørelses egen total",
         "{table}: die Mitarbeitersummen stimmen mit der Summe der jeweiligen Abrechnung überein"),
+    "expense_audit_title": (
+        "Expense audit findings", "Költségelszámolási ellenőrzés megállapításai",
+        "Resultater af udgiftskontrollen", "Feststellungen der Reisekostenprüfung"),
+    "expense_audit_headers": (
+        "Finding|Employee|Expense|Date|Quantity|Claimed amount|Evidence|Source",
+        "Megállapítás|Munkavállaló|Tétel|Dátum|Mennyiség|Igényelt összeg|Bizonyíték|Forrás",
+        "Fund|Medarbejder|Udgift|Dato|Mængde|Krævet beløb|Dokumentation|Kilde",
+        "Feststellung|Mitarbeiter|Ausgabe|Datum|Menge|Beantragter Betrag|Beleg|Quelle"),
+    "expense_audit_limit_detail": (
+        "{actual} per unit; limit {limit}; excess {excess}",
+        "{actual} egységenként; limit: {limit}; túllépés: {excess}",
+        "{actual} pr. enhed; grænse {limit}; overskridelse {excess}",
+        "{actual} je Einheit; Grenze {limit}; Überschreitung {excess}"),
+    "expense_audit_receipt": ("Missing receipt", "Hiányzó bizonylat", "Manglende bilag", "Fehlender Beleg"),
+    "expense_audit_trip_log": ("Missing trip log", "Hiányzó útnyilvántartás", "Manglende kørebog", "Fehlendes Fahrtenbuch"),
+    "expense_audit_limit": ("Limit exceeded", "Limittúllépés", "Overskredet grænse", "Grenzwert überschritten"),
+    "control_expense_audit_reformatted": (
+        "The findings matched the sources; only the checklist format was changed.",
+        "A megállapítások egyeztek a forrásokkal; csak a jegyzék formátuma változott.",
+        "Fundene stemte med kilderne; kun tjeklistens format blev ændret.",
+        "Die Feststellungen stimmten mit den Quellen überein; nur das Format der Checkliste wurde geändert."),
+    "control_expense_audit_reconciled": (
+        "The model's checklist was replaced with findings verified against the source records.",
+        "A modell ellenőrzési jegyzékét a forrásadatok alapján igazolt megállapítások váltották fel.",
+        "Modellens tjekliste blev erstattet med fund, der er verificeret mod kilderne.",
+        "Die Checkliste des Modells wurde durch anhand der Quellen belegte Feststellungen ersetzt."),
     "control_receipt_mended": (
         "{table}: {n} source-proven missing receipt row(s) were added ({source})",
         "{table}: {n} forrásból bizonyított hiányzó bizonylatsort pótoltunk ({source})",
@@ -2474,7 +2500,7 @@ def _base(result, lang):
                         not source_instruction.is_note(str(item))],
         "not_covered": [str(item) for item in plan.get("not_covered") or []],
         "open_questions": _open_questions(result),
-        "not_computed": _not_computed(result),
+        "not_computed": [] if result.get("expense_audit_rebuilt") else _not_computed(result),
         "methods": _methods(result),
         "sources": result.get("sources") or {"tables": [], "documents": []},
         "trace": {"recipes": [{"method": record.get("method"), "version": record.get("version"),
@@ -3636,6 +3662,8 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     the number check to the sources; `background` (the user's own profile, F1) goes
     after the editor's rules."""
     lang = report_lang(lang or result.get("lang"))
+    if result.get("expense_audit_rebuilt"):
+        model = None
     report = _base(result, lang)
     items, refs = _translatables(report, _technical_values(report, store, texts))
     found, translations = None, {}

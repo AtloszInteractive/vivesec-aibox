@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest import mock
 
 import office_agent
 import task_report
@@ -582,6 +583,153 @@ class AgentTest(unittest.TestCase):
                       title=title)), sql(query), *replies)
         return office_agent.run(request, store, "WORK PACK", texts, model=model,
                                 lang="Hungarian", methods=False, rules=False)
+
+    def _expense_audit_fixture(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("receipts", ["Employee", "Date", "Receipt number", "Type", "Amount (EUR)"], [
+            ["Avery", "2028-04-04", "EXP-81", "invoice", 190],
+            ["Blake", "2028-04-04", "EXP-85", "ticket", 24],
+        ])
+        store.load("fields", [None, None], [["Employee", "Avery"]],
+                   source={"path": "trip.docx"})
+        columns = ["Date", "Expense type", "Receipt / trip log", "Quantity", "Amount (EUR)"]
+        store.load("lines", columns, [
+            ["2028-04-04", "Hotel", "EXP-81", "2 nights", 190],
+            ["2028-04-04", "Taxi", "EXP-83", "1 pc", 34],
+        ], source={"path": "trip.docx"})
+        store.load("sheet", columns, [
+            ["2028-04-04", "Train", "EXP-85", "1 pc", 24],
+            ["2028-04-04", "Mileage", "LOG-16", "10 km", 5],
+            ["2028-04-05", "Mileage", "Not attached", "14 km", 7],
+            ["2028-04-06", "Mileage", "Not attached", "16 km", 8],
+        ], source={"path": "trip.xlsx", "notes": ["Employee | Blake"]})
+        texts = [("policy.pdf", "Travel policy: expense limits. Hotel 90 EUR per night; "
+                  "meal 45 EUR per day; mileage 0.5 EUR/km with a trip log. Receipts are required.")]
+        request = "Review April 2028 business travel expense claims for a missing receipt or exceeded limit."
+        return store, texts, request
+
+    def test_expense_audit_replaces_wrong_details_and_dependent_summary(self):
+        store, texts, request = self._expense_audit_fixture()
+        model = ScriptedModel(plan(
+            step("details", "exception list", uses=["receipts"], output=True, title="Missing receipts"),
+            step("summary", "summarize the findings", uses=["details"], output=True, title="Audit summary")),
+            sql("SELECT employee, receipt_number, 'missing' AS verdict FROM receipts"),
+            sql("SELECT employee, COUNT(*) AS violations FROM details GROUP BY employee"))
+        result = office_agent.run(request, store, "WORK PACK", texts, model=model,
+                                  lang="English", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        [table] = result["tables"]
+        rows = {row[0]: row[1:] for row in table["rows"]}
+        self.assertEqual(len(table["rows"]), 3)
+        self.assertEqual(rows["Missing receipt"][:6], ["Avery", "Taxi", "2028-04-04",
+                         "1 pc", "34 EUR", "EXP-83"])
+        self.assertEqual(rows["Limit exceeded"][5], "95 EUR per unit; limit 90 EUR; excess 10 EUR")
+        self.assertEqual(rows["Missing trip log"][3:5], ["30 km", "15 EUR"])
+        report = task_report.describe(result, model=ScriptedModel(), store=store, texts=texts)
+        self.assertEqual(len(report["tables"]), 1)
+        self.assertEqual(report["editor"]["status"], "none")
+        self.assertIn("verified against the source", report["controls"][0]["rule"])
+        self.assertEqual(task_report.word_columns(report["tables"][0])[0], list(range(8)))
+        self.assertTrue(task_report.render_pdf(report).startswith(b"%PDF-"))
+
+    def test_expense_audit_reformats_exact_findings_without_incomplete_stop(self):
+        store, texts, request = self._expense_audit_fixture()
+        model = ScriptedModel(plan(
+            step("receipt_gaps", "list missing receipts", uses=["lines"], output=True,
+                 title="Missing receipts"),
+            step("violations", "list remaining findings", uses=["lines"], output=True,
+                 title="Audit findings"),
+            not_covered=["International claims were outside the sample."]),
+            sql("SELECT 'Avery' AS Employee, 'EXP-83' AS Receipt"),
+            sql("SELECT ' AVERY ' AS Employee, 'Limit exceeded' AS Finding "
+                "UNION ALL SELECT 'Blake', 'Missing trip log'"))
+        source_check = {"name": "source_coverage", "rule": "Source coverage was checked",
+                        "uses": ["sheet"], "engine": True, "status": "passed"}
+        independent = {"name": "language_check", "rule": "Output language was checked",
+                       "engine": True, "status": "passed"}
+        stale = {"name": "detail_check", "rule": "Old receipt rows were checked",
+                 "uses": ["receipt_gaps"], "status": "passed"}
+
+        def file_totals(task):
+            task.controls.extend([source_check, independent, stale])
+            result = task.store.query('SELECT * FROM "violations" WHERE 0', "computed_check")
+            task.controls.append({"name": "computations", "rule": "Old result totals were checked",
+                                  "table": result["name"], "engine": True, "status": "passed"})
+
+        with mock.patch.object(office_agent.Task, "_file_totals", file_totals):
+            result = office_agent.run(request, store, "WORK PACK", texts, model=model,
+                                      lang="English", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertIsNone(result["error"])
+        self.assertEqual(len(result["tables"][0]["rows"]), 3)
+        report = task_report.describe(result, store=store, texts=texts)
+        self.assertEqual({(c["rule"], c["status"]) for c in report["controls"]}, {
+            ("Source coverage was checked", "passed"), ("Output language was checked", "passed"),
+            ("The findings matched the sources; only the checklist format was changed.", "passed")})
+        self.assertEqual(report["not_covered"], ["International claims were outside the sample."])
+
+    def test_expense_audit_finding_set_rejects_missing_or_extra_pairs(self):
+        findings = [("receipt", "Léna Martin"), ("trip_log", "Eli Brown"), ("limit", "Léna Martin")]
+        rows = [["LENA MARTIN", "Fehlender Beleg"], ["Eli Brown", "Fehlendes Fahrtenbuch"],
+                ["Lena Martin", "Grenzwert überschritten"]]
+        table = {"name": "Prüfcheckliste", "columns": ["Mitarbeiter", "Feststellung"], "rows": rows}
+        self.assertTrue(uniform_checks.expense_audit_matches([table], findings))
+        self.assertFalse(uniform_checks.expense_audit_matches([dict(table, rows=rows[:-1])], findings))
+        self.assertFalse(uniform_checks.expense_audit_matches(
+            [dict(table, rows=rows + [["Eli Brown", "Fehlender Beleg"]])], findings))
+        self.assertFalse(uniform_checks.expense_audit_matches(
+            [dict(table, rows=rows + [["Eli Brown", "Verspätete Einreichung"]])], findings))
+        limits = {"name": "Over grænsen", "columns": ["Medarbejder", "Overskridelse"],
+                  "rows": [["Lena Martin", 15], ["Eli Brown", 0]]}
+        self.assertTrue(uniform_checks.expense_audit_matches(
+            [dict(table, rows=rows[:-1]), limits], findings))
+        self.assertEqual(task_report.phrase("expense_audit_title", "de"),
+                         "Feststellungen der Reisekostenprüfung")
+
+    def test_expense_audit_reads_legacy_markdown_claims_without_double_counting(self):
+        register = ("register", ["Employee", "Date", "Receipt", "Item", "Amount (EUR)"],
+                    [["Avery", "2028-04-04", "EXP-81", "invoice", 190]])
+        legacy = """| | |
+| --- | --- |
+| **Employee** | Avery |
+| **Occupation** | Inspector |
+
+| | | | | |
+| --- | --- | --- | --- | --- |
+| **Item** | **Date** | **Receipt** | **Quantity** | **Amount (EUR)** |
+| Hotel | 2028-04-04 | EXP-81 | 2 nights | 190 |
+| Taxi | 2028-04-04 | EXP-83 | 1 pc | 34 |
+"""
+        texts = [("claim.docx", legacy),
+                 ("p", "Travel policy: hotel limit 90 EUR/night, meals 45 EUR/day, "
+                  "mileage 0.5 EUR/km with a trip log and receipt.")]
+        request = "Review April 2028 business travel for a missing receipt or exceeded limit."
+        legacy_findings = uniform_checks.expense_audit(request, [register], [], texts)
+        self.assertEqual([(row[0], row[2]) for row in legacy_findings],
+                         [("limit", "Hotel"), ("receipt", "Taxi")])
+        claims = ("claim", ["Employee", "Item", "Date", "Receipt", "Quantity", "Amount (EUR)"],
+                  [["Avery", "Hotel", "2028-04-04", "EXP-81", "2 nights", 190],
+                   ["Avery", "Taxi", "2028-04-04", "EXP-83", "1 pc", 34]])
+        catalog = [{"name": "claim", "kind": "source", "source": {"path": "claim.docx"}}]
+        self.assertEqual(uniform_checks.expense_audit(request, [register, claims], catalog, texts),
+                         legacy_findings)
+
+    def test_expense_audit_does_not_replace_results_with_unresolved_units_or_period(self):
+        register = ("register", ["Employee", "Date", "Receipt", "Item", "Amount (EUR)"],
+                    [["Avery", "2028-04-01", "EXP-81", "invoice", 90]])
+        claims = ("claims", ["Employee", "Date", "Receipt", "Item", "Amount (EUR)", "Quantity"],
+                  [["Avery", "2028-04-01", "EXP-81", "Hotel", 90, "1 day"]])
+        texts = [("p", "Travel policy: hotel limit 90 EUR/night, meals 45 EUR/day, "
+                  "mileage 0.5 EUR/km with a trip log and receipt.")]
+        request = "Review business travel for missing receipts or limits exceeded."
+        self.assertIsNone(uniform_checks.expense_audit(request, [register, claims], [], texts))
+        claims[2][0][-1] = "1 night"
+        self.assertEqual(uniform_checks.expense_audit(request, [register, claims], [], texts), [])
+        self.assertIsNone(uniform_checks.expense_audit(
+            request + " In April 2027.", [register, claims], [], texts))
+        self.assertIsNone(uniform_checks.expense_audit(
+            request + " In March.", [register, claims], [], texts))
 
     def test_no_processor_matched_is_partial(self):
         contracts = ("contracts", ["Szám", "Partner"],
