@@ -628,6 +628,34 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(task_report.word_columns(report["tables"][0])[0], list(range(8)))
         self.assertTrue(task_report.render_pdf(report).startswith(b"%PDF-"))
 
+    def test_expense_audit_reads_legacy_markdown_claims_without_double_counting(self):
+        register = ("register", ["Employee", "Date", "Receipt", "Item", "Amount (EUR)"],
+                    [["Avery", "2028-04-04", "EXP-81", "invoice", 190]])
+        legacy = """| | |
+| --- | --- |
+| **Employee** | Avery |
+| **Occupation** | Inspector |
+
+| | | | | |
+| --- | --- | --- | --- | --- |
+| **Item** | **Date** | **Receipt** | **Quantity** | **Amount (EUR)** |
+| Hotel | 2028-04-04 | EXP-81 | 2 nights | 190 |
+| Taxi | 2028-04-04 | EXP-83 | 1 pc | 34 |
+"""
+        texts = [("claim.docx", legacy),
+                 ("p", "Travel policy: hotel limit 90 EUR/night, meals 45 EUR/day, "
+                  "mileage 0.5 EUR/km with a trip log and receipt.")]
+        request = "Review April 2028 business travel for a missing receipt or exceeded limit."
+        legacy_findings = uniform_checks.expense_audit(request, [register], [], texts)
+        self.assertEqual([(row[0], row[2]) for row in legacy_findings],
+                         [("limit", "Hotel"), ("receipt", "Taxi")])
+        claims = ("claim", ["Employee", "Item", "Date", "Receipt", "Quantity", "Amount (EUR)"],
+                  [["Avery", "Hotel", "2028-04-04", "EXP-81", "2 nights", 190],
+                   ["Avery", "Taxi", "2028-04-04", "EXP-83", "1 pc", 34]])
+        catalog = [{"name": "claim", "kind": "source", "source": {"path": "claim.docx"}}]
+        self.assertEqual(uniform_checks.expense_audit(request, [register, claims], catalog, texts),
+                         legacy_findings)
+
     def test_expense_audit_does_not_replace_results_with_unresolved_units_or_period(self):
         register = ("register", ["Employee", "Date", "Receipt", "Item", "Amount (EUR)"],
                     [["Avery", "2028-04-01", "EXP-81", "invoice", 90]])

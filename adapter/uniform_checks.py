@@ -45,6 +45,7 @@ import re
 import company_names
 import period_text
 import tablestore
+from unbilled_fees import markdown_tables
 import value_compare
 import window_checks
 
@@ -791,6 +792,34 @@ def _audit_rates(texts):
     return {unit: next(iter(values)) for unit, values in policies[0].items()}
 
 
+def _claim_columns(headers):
+    folded = [_fold(header) for header in headers]
+    return [next((i for i, header in enumerate(folded) if pattern.search(header)), None)
+            for pattern in (_EMPLOYEE, _RECEIPT_TYPE, _DATE, _AMOUNT, _RECEIPT_ID, _QUANTITY)]
+
+
+def _legacy_claim_tables(texts, structured_paths):
+    """Older extractors serialize Word tables in the document text, not the table list."""
+    found = []
+    for path, text in texts or ():
+        if path in structured_paths:
+            continue
+        person = _document_person(text)
+        if not person:
+            continue
+        tables = []
+        for headers, rows in markdown_tables(text):
+            if not any(headers):
+                headers, rows = rows[0], rows[1:]
+            headers = [header.strip(" *") for header in headers]
+            if rows and None not in _claim_columns(headers)[1:]:
+                tables.append((path, person, headers, rows))
+        if not tables:
+            return None
+        found.extend(tables)
+    return found
+
+
 def expense_audit(request, sources, catalog, texts):
     """Recompute a receipt/limit-only travel audit from complete structured evidence.
 
@@ -820,14 +849,24 @@ def expense_audit(request, sources, catalog, texts):
             if person:
                 people.setdefault(path, set()).add(str(person))
 
+    structured_paths = {paths.get(name, name) for name, headers, _ in sources
+                        if None not in _claim_columns(headers)[1:]}
+    legacy = _legacy_claim_tables(texts, structured_paths)
+    if legacy is None:
+        return None
+    inputs = list(sources)
+    for index, (path, person, headers, rows) in enumerate(legacy):
+        name = f"<claim text {index}>"
+        paths[name] = path
+        people.setdefault(path, set()).add(person)
+        inputs.append((name, headers, rows))
+
     register, claims = [], []
-    for name, headers, rows in sources:
+    for name, headers, rows in inputs:
         if meta.get(name, {}).get("summary_of"):
             continue
         heads = [_fold(h) for h in headers]
-        roles = [next((i for i, h in enumerate(heads) if pattern.search(h)), None)
-                 for pattern in (_EMPLOYEE, _RECEIPT_TYPE, _DATE, _AMOUNT, _RECEIPT_ID, _QUANTITY)]
-        person_at, kind_at, date_at, amount_at, proof_at, quantity_at = roles
+        person_at, kind_at, date_at, amount_at, proof_at, quantity_at = _claim_columns(headers)
         if None in (kind_at, date_at, amount_at, proof_at):
             continue
         if quantity_at is None:
