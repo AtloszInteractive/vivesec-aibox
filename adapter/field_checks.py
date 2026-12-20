@@ -72,7 +72,8 @@ _NAMED = (r"(?:szerzodes\w*|megallapodas\w*|dokumentum\w*|okirat\w*|agreement|co
 _ABSENT_COUNTERPART = re.compile(
     r"\b(?:nincs|hianyzo|hianyzik|missing|no|without|nem talalhato|kein\w*|fehlt|ohne|"
     r"ingen|mangler|uden)\s+(?:\w+\s+){0,2}?" + _NAMED + r"\b|"
-    r"\b" + _NAMED + r"\s+(?:\w+\s+)?(?:hianyzik|nincs|missing|not found|fehlt|mangler)\b"
+    r"\b" + _NAMED + r"(?:\s*[:\-–]\s*|\s+)(?:\w+\s+)?"
+    r"(?:hianyzik|nincs|missing|not found|fehlt|mangler)\b"
     r"(?!\s*:)")
 SHORT_VERDICT_WORDS = 3
 
@@ -91,9 +92,10 @@ def counterpart_absent(value, header):
     ("nincs szerződés"; "Nem" under "Van-e aláírt szerződés?"; "missing" under
     "Agreement"). "No – missing in register: bank account number" under "Data categories
     match" is about a category, not the agreement."""
-    if not uniform_checks.absent(value, header):
+    folded_value = re.sub(r"[_/]+", " ", value_compare.fold(value))
+    if not uniform_checks.absent(folded_value, header):
         return False
-    if _ABSENT_COUNTERPART.search(value_compare.fold(value)):
+    if _ABSENT_COUNTERPART.search(folded_value):
         return True
     folded = value_compare.fold(header)
     return len(str(value).split()) <= SHORT_VERDICT_WORDS and \

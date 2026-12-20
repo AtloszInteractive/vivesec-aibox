@@ -1189,6 +1189,16 @@ TEXT = {
         "afvigelse ({items})",
         "{table}: Ein mit einem übereinstimmenden Dokument gepaartes Element wird nicht als "
         "Abweichung aufgeführt ({items})"),
+    "control_record_mended": (
+        "{table}: false missing-counterpart rows were removed or replaced by the proved "
+        "field discrepancy ({removed} removed, {changed} changed, {added} added: {items})",
+        "{table}: a bizonyíthatóan téves hiány-sorokat az eltávolítás/javítás szabályával "
+        "megfeleltettük a bizonyított mezőeltérésnek ({removed} törölve, {changed} javítva: "
+        "{items})",
+        "{table}: beviseligt falske manglende-modstykker er fjernet eller erstattet med den "
+        "beviste feltforskel ({removed} fjernet, {changed} ændret, {added} tilføjet: {items})",
+        "{table}: nachweislich falsche Zeilen ohne Gegenstück wurden entfernt oder durch die "
+        "belegte Feldabweichung ersetzt ({removed} entfernt, {changed} geändert, {added} ergänzt: {items})"),
     "control_header_cells": (
         "{table}: the cells hold values, not a header or a heading ({items})",
         "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",
