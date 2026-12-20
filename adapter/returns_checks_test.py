@@ -120,6 +120,18 @@ class ReturnCategoriesTest(unittest.TestCase):
                 [claim] = returns_checks.prose_claims(text, facts, lang, 24)
                 self.assertEqual(claim["fix"], expected)
 
+    def test_aliases_and_approximation_do_not_split_a_combined_claim(self):
+        facts = {"defect": ("Gy\u00e1rt\u00e1si hiba / varr\u00e1si ok", 5),
+                 "colour": ("Sz\u00ednelt\u00e9r\u00e9s", 4), "late": ("K\u00e9s\u00e9s", 15)}
+        prefix = "A hiba / varr\u00e1si \u00e9s sz\u00ednelt\u00e9r\u00e9s egy\u00fctt a vissz\u00e1ruk "
+        for written in ("mintegy fel\u00e9t", "16,7%-\u00e1t (4 eset)"):
+            with self.subTest(written=written):
+                [claim] = returns_checks.prose_claims(prefix + written + " adja.", facts, "hu", 24)
+                self.assertEqual(claim["fix"], "37,5%-\u00e1t (9 eset)")
+        self.assertFalse(returns_checks.prose_claims(prefix + "37,5%-\u00e1t (9 eset) adja.", facts, "hu", 24))
+        self.assertFalse(returns_checks.prose_claims(
+            "Slides: (1) overview, (2) colour analysis, (3) defect analysis.", facts, "en", 24))
+
     def test_consistent_return_categories_are_left_untouched(self):
         outputs = [{"title": "Visszak\u00fcld\u00e9si okok", "table": "reason_summary"}]
         [wrong] = returns_checks.summaries(self.store, outputs, "Hungarian")

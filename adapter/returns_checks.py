@@ -402,9 +402,10 @@ def _category_pairs(line, facts, lang):
         if any(right <= comma.start() for _, right, _ in labels) and any(
                 left >= comma.end() for left, _, _ in labels):
             breaks.append(comma.span())
+    list_markers = {m.start(1) for m in re.finditer(r"(?:^|[:,])\s*\((\d+)\)\s+", line)}
     for number in numbers:
         start, end, _, value = number
-        if value in denominators:
+        if value in denominators or (len(list_markers) > 1 and start in list_markers):
             continue
         near = []
         next_word = re.match(r"\s+([^\W\d_]+)", line[end:])
@@ -473,6 +474,11 @@ _SHARE_SCOPE = re.compile(r"\b(?:first|second|third|fourth|last|erste\w*|zweite\
                           r"els[oa]|masodik|harmadik|negyedik|forste|anden|sidste)\s*$")
 _MORE_SHARE = re.compile(r"\b(?:more\s+than|over|tobb\s+mint|mehr\s+als|mere\s+end)\s*$")
 _LESS_SHARE = re.compile(r"\b(?:less\s+than|under|kevesebb\s+mint|weniger\s+als|mindre\s+end)\s*$")
+_APPROX_SHARE = re.compile(r"\b(?:about|roughly|approximately|around|mintegy|korulbelul|nagyjabol|"
+                           r"etwa|ungefahr|rund|omkring|cirka|ca\.?)\s*$")
+_SHARE_WITH_COUNT = re.compile(
+    r"(?<!\d)(?P<percent>\d{1,3}(?:[.,]\d+)?%)(?P<suffix>-\w+)?\s+"
+    r"\((?P<count>\d+)\s+(?P<unit>[^\W\d_]+)\)")
 
 
 def share_percent(count, total, lang):
@@ -482,6 +488,18 @@ def share_percent(count, total, lang):
 
 def _share_groups(line, facts):
     labels, _ = _category_labels(line, facts)
+    if "/" in line:
+        folded, offsets = _folded_positions(line)
+        aliases = {}
+        for key, (label, _) in facts.items():
+            if "/" in label:
+                for word in re.findall(r"\b[^\W\d_]{2,}\b", count_claims.fold(label)):
+                    aliases.setdefault(word, set()).add(key)
+        for match in re.finditer(r"\b[^\W\d_]{2,}\b", folded):
+            keys = aliases.get(match[0], set())
+            if len(keys) == 1 and (folded[:match.start()].rstrip().endswith("/")
+                                   or folded[match.end():].lstrip().startswith("/")):
+                labels.append((offsets[match.start()], offsets[match.end() - 1] + 1, next(iter(keys))))
     groups = []
     for start, end, key in sorted(set(labels), key=lambda item: (item[0], -item[1])):
         if groups and start < groups[-1][1]:
@@ -521,13 +539,13 @@ def _share_claims(line, facts, lang, total):
         before = folded[:match.start()]
         if _SHARE_SCOPE.search(before):
             continue
+        more, less = _MORE_SHARE.search(before), _LESS_SHARE.search(before)
+        qualifier = more or less or _APPROX_SHARE.search(before)
         tail = _SHARE_TAIL.match(folded[match.end():])
-        previous = re.search(r"\b([^\W\d_]+)\s+$", before) if lang == "hu" else None
+        previous = re.search(r"\b([^\W\d_]+)\s+$", before[:qualifier.start()] if qualifier else before)
         if tail and not _SHARE_UNIT.fullmatch(tail[1]) and not (
                 previous and _SHARE_UNIT.fullmatch(previous[1])):
             continue  # a share of money, time or something else is not a share of cases
-        more, less = _MORE_SHARE.search(before), _LESS_SHARE.search(before)
-        qualifier = more or less
         start = offsets[qualifier.start() if qualifier else match.start()]
         stop = offsets[match.end() - 1] + 1
         keys = _share_keys(line, groups, start, stop)
@@ -554,9 +572,24 @@ def _share_claims(line, facts, lang, total):
                "fix": "%s (%d %s)" % (percent, count, _share_unit(count, lang)),
                "verified_share": (share, count), "facts": []}
 
+    for match, keys, count, percent, correct in _paired_shares(line, groups, facts, lang, total):
+        if correct:
+            continue
+        noun = " + ".join(label for key, (label, _) in facts.items() if key in keys)
+        yield {"start": match.start(), "stop": match.end(), "said": match[0], "noun": noun,
+               "fix": "%s%s (%d %s)" % (percent, match["suffix"] or "", count, _share_unit(count, lang)),
+               "verified_share": (count / total, count), "facts": []}
 
-_SHARE_WITH_COUNT = re.compile(
-    r"(?<!\d)(?P<percent>\d{1,3}[.,]\d%)(?:-\w+)?\s+\((?P<count>\d+)\s+([^\W\d_]+)\)")
+
+def _paired_shares(line, groups, facts, lang, total):
+    for match in _SHARE_WITH_COUNT.finditer(line):
+        keys = _share_keys(line, groups, *match.span())
+        if not keys or not _SHARE_UNIT.fullmatch(count_claims.fold(match["unit"])):
+            continue
+        count = sum(facts[key][1] for key in keys)
+        percent = share_percent(count, total, lang)
+        same_share = match["percent"].replace(",", ".") == percent.replace(",", ".")
+        yield match, keys, count, percent, count == int(match["count"]) and same_share
 
 
 def _clauses(text):
@@ -573,16 +606,11 @@ def verified_share_spans(text, facts, lang, total):
         return []
     verified = []
     for offset, line in _clauses(text):
-        for match in _SHARE_WITH_COUNT.finditer(line):
-            written_count = int(match["count"])
-            if match[3] != _share_unit(written_count, lang):
-                continue
-            keys = _share_keys(line, _share_groups(line, facts), *match.span())
-            if keys:
-                count = sum(facts[key][1] for key in keys)
-                if (count == written_count
-                        and match["percent"] == share_percent(count, total, lang)):
-                    verified.append((offset + match.start(), offset + match.end()))
+        if any(int(a or b) != total for a, b in _DENOMINATOR.findall(count_claims.fold(line))):
+            continue
+        verified.extend((offset + match.start(), offset + match.end())
+                        for match, _, _, _, correct in _paired_shares(
+                            line, _share_groups(line, facts), facts, lang, total) if correct)
     return verified
 
 
@@ -596,8 +624,10 @@ def prose_claims(text, facts, lang, total=None):
     for offset, line in _clauses(text):
         end = offset + len(line)
         shares = list(_share_claims(line, facts, lang, total))
+        shares_spans = [(item["start"], item["stop"]) for item in shares]
+        shares_spans.extend(verified_share_spans(line, facts, lang, total))
         for (start, stop, said, value), key in _category_pairs(line, facts, lang):
-            if any(start < item["stop"] and stop > item["start"] for item in shares):
+            if any(start < right and stop > left for left, right in shares_spans):
                 continue
             label, expected = facts[key]
             if value != expected:
