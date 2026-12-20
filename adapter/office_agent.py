@@ -4178,9 +4178,33 @@ class Task:
                 if step["output"] and step["status"] == STEP_DONE and step["table"]]
 
     def _mend_return_categories(self, steps):
-        """Recompute semantic return-reason summaries from their deterministic source rules."""
+        """Correct mapped summaries; add an engine table for genuinely custom groupings."""
         found = returns_checks.summaries(self.store, self._grouped_outputs(steps), self.lang)
-        return found, returns_checks.mend(self.store, found)
+        repaired = returns_checks.mend(self.store, found)
+        for number, item in enumerate(found, 1):
+            if item.get("repairable"):
+                continue
+            name = "return_category_check_%d" % number
+            try:
+                added = returns_checks.supplemental(self.store, item, name)
+            except TableError:
+                continue
+            lang = spelling.lang_code(self.lang) or "en"
+            titles = {"hu": "Ellenőrzött visszaküldési kategóriák",
+                      "da": "Kontrollerede returkategorier",
+                      "de": "Geprüfte Rücksendekategorien",
+                      "en": "Verified return categories"}
+            steps.append({
+                "name": added["name"], "title": titles[lang],
+                "task": "Show the engine-computed return categories.", "uses": [item["source"]],
+                "output": True, "status": STEP_DONE, "table": added["name"],
+                "rows": added["row_count"], "sql": self.store.trace()[-1]["sql"],
+                "attempts": 1, "respelt": [], "percent": [], "guarded": False,
+                "regenerated": False, "restored": False, "overlooked": False,
+                "piped": False, "points": [], "repeated": False, "error": None,
+            })
+            repaired.append(dict(item, supplemental=added["name"]))
+        return found, repaired
 
     def _mend_groups(self, steps, findings):
         """52/3 (AJ3): a group of the rows with no key that the reviewer left is set right

@@ -49,6 +49,7 @@ POINT_STEMS = ("pont", "point", "punkt", "ziffer", "klausel", "klausul", "clause
 _POINT_NO = re.compile(r"^\s*(?:§\s*)?\d{1,3}(?:\.\d{1,2}){1,3}\.?\s*$")
 _NAMED_CLAIM = re.compile(r"(?<![\w.])(?P<n>\d{1,4}|[^\W\d_]{2,10})(?!\w|\.\d)", re.UNICODE)
 _COUNT_COLUMN = re.compile(r"count|number|qty|quantity|darab|\bdb\b|menny|antal|menge|tally|returns?|visszakuld|complaint")
+_ENTITY_COLUMN = re.compile(r"product|termek|customer|vevo|partner|item|tetel|order|rendeles|worker|employee|person")
 _POINT_ID = re.compile(
     r"(?<![\d.])(?:§\s*)?(?P<point>\d{1,3}(?:\.\d{1,2}){1,3})\.?(?!\d|\.\d)")
 # 54/10 (AL14): the findings a count may be of ("fünf Änderungen sind kritisch (Rot)"), folded
@@ -360,6 +361,16 @@ def named_claims(text, tables, request=""):
         if not count_columns:
             continue
         count_at = count_columns[0]
+        # Counts in a category-by-product matrix are a part of that entity.  A prose count
+        # beside only a category is checked against the global category summary, not
+        # against each product row.
+        entity_columns = [index for index, label in enumerate(columns)
+                          if index != count_at and _ENTITY_COLUMN.search(fold(label))]
+        category_columns = [index for index, label in enumerate(columns)
+                            if index != count_at and re.search(
+                                r"category|reason|kategoria|okcsoport", fold(label))]
+        if entity_columns and category_columns:
+            continue
         for row in rows:
             if count_at >= len(row):
                 continue

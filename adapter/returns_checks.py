@@ -43,6 +43,7 @@ _ENTITY_LABEL = re.compile(
     r"tetel|tetels?|codes?|kod|orders?|rendeles|employees?|workers?|persons?)"
     r"(?:\s+(?:name|id|key|code|nev|azonosito))?$")
 _OTHER = re.compile(r"^(?:egyeb|other|andre|sonstig|diverse|rest|resten)$")
+_TOTAL_LABEL = re.compile(r"^(?:total|totals|overall|osszesen|sum|gesamt|i alt)$")
 
 
 # Match complete folded words or decisive phrases, not substrings which also occur in
@@ -57,8 +58,9 @@ _RULES = {
         r"\bnaht\b.*\b(?:offen|gerissen|aufgegangen)\b|"
         r"\bbeskadiget\b|\bvirker\s+ikke\b|\bs[oø]m\b.*\b(?:revet|g[aå]et\s+op|brudt)\b"),
     "colour": re.compile(
-        r"\bszin\b.*\b(?:elter|mas|nem\s+olyan|sotetebb|vilagosabb)\b|"
-        r"\b(?:kep|foto)\b.*\b(?:szin|sotetebb|vilagosabb|mas)\b|"
+        r"\bszin\w*\b.*\b(?:elter|mas|nem\s+olyan|sotetebb|vilagosabb|vartam|eloben)\b|"
+        r"\bnem\s+tetszik.*\bszin\w*\b|"
+        r"\b(?:kep\w*|foto)\b.*\b(?:szin\w*|sotetebb|vilagosabb|mas)\b|"
         r"\b(?:colour|color)\b.*\b(?:different|differs?|mismatch|wrong)\b|"
         r"\b(?:photo|picture)\b.*\b(?:different|darker|lighter|colour|color)\b|"
         r"\b(?:farbe|farbton)\b.*\b(?:abweich|anders|dunkler|heller|stimmt\s+nicht)\b|"
@@ -93,21 +95,38 @@ _RULES = {
         r"\b(?:forsinket|for\s+sent)\b"),
 }
 
-_CATEGORY_ALIASES = {
-    "size_small": re.compile(
-        r"^(?:too small / tight|kicsi / szuk meret|for lille / stram|zu klein / eng)$"),
+_LABEL_RULES = {
     "defect": re.compile(
-        r"^(?:manufacturing defect|gyartasi hiba|fabrikationsfejl|herstellungsfehler)$"),
+        r"\bhib\w*\b|\bminoseg\w*\b|\bserul\w*\b|\bdefect\w*\b|\bquality\b|"
+        r"\bfehl(?:er|haft|funktion)\w*\b|\bmangel\w*\b|\bfejl\w*\b"),
     "colour": re.compile(
-        r"^(?:colour differs|szin elter|farven afviger|farbe weicht ab)$"),
+        r"\bszin\w*\b|\bcolor\w*\b|\bcolour\w*\b|\bappearance\b|\bfoto\w*\b|"
+        r"\bphoto\w*\b|\bfarbe\w*\b|\bfarve\w*\b"),
     "changed_mind": re.compile(
-        r"^(?:changed mind|meggondolta magat|fortrudt kob|kauf ruckgangig gemacht)$"),
+        r"\bmeggondol\w*\b|\bgondol\w*\b|\belall\w*\b|\belgadolas\w*\b|"
+        r"\bchanged\s+mind\w*\b|\bchange\s+of\s+mind\w*\b|\bno\s+longer\b|"
+        r"\bfortrud\w*\b|\banders\s+uberlegt\b"),
     "late": re.compile(
-        r"^(?:arrived late|keson erkezett|ankom for sent|zu spat angekommen)$"),
+        r"\b(?:kesve|keses|keson|erkezett|kiszallit|szallit|atvetel)\w*\b|\blate\b|"
+        r"\bdel(?:ay|ivery\s+timing)\w*\b|\bverspat\w*\b|\bforsink\w*\b|"
+        r"\bkiszallit\w*\b|\bszallit\w*\b|\batvetel\w*\b"),
     "size_large": re.compile(
-        r"^(?:too large / loose|tul nagy / bo|for stor / los|zu gross / weit)$"),
-    "other": _OTHER,
+        r"\btul\s+nagy\w*\b|\btoo\s+(?:large|wide|big)\b|\bloose\b|\bzu\s+gross\w*\b|"
+        r"\bfor\s+stor\b"),
+    "size_small": re.compile(
+        r"\bmeret\w*\b|\bkicsi\w*\b|\bsmall\b|\btight\b|\bfit\b|\bsize\w*\b|"
+        r"\bsizing\w*\b|\bgrosse\w*\b|\bstorrelse\w*\b|\bstram\w*\b"),
+    "other": re.compile(r"\begyeb\w*\b|\bother\b|\bsonstig\w*\b|\bandet\b|\bdiverse\w*\b"),
 }
+
+
+def existing_category(value):
+    """The semantic category of a model label, allowing common label stems and compounds."""
+    text = re.sub(r"[^a-z0-9]+", " ", fold(value)).strip()
+    matches = [key for key in ("defect", "colour", "changed_mind", "late", "size_large",
+                               "size_small", "other") if _LABEL_RULES[key].search(text)]
+    # A combined label is still usable only when it names one dominant category.
+    return matches[0] if matches else None
 
 
 def category(reason):
@@ -118,13 +137,6 @@ def category(reason):
         if _RULES[key].search(text):
             return key
     return None
-
-
-def existing_category(value):
-    """The semantic category of an output label, only when the label is unambiguous."""
-    text = fold(value)
-    matches = [key for key, pattern in _CATEGORY_ALIASES.items() if pattern.fullmatch(text)]
-    return matches[0] if len(matches) == 1 else None
 
 
 def _number(value):
@@ -154,8 +166,8 @@ def _detect_source(store, source):
 
 
 def summaries(store, outputs, lang="English"):
-    """Return inconsistent return-reason summaries that can be rebuilt from their sources."""
-    found = []
+    """Return inconsistent or missing return-reason summaries from their source data."""
+    found, summary_tables, fallback = [], set(), None
     language = {"Hungarian": "hu", "Danish": "da", "German": "de"}.get(lang, "en")
     for output in outputs:
         name = output.get("table")
@@ -190,6 +202,7 @@ def summaries(store, outputs, lang="English"):
                 entity_columns.append(index)
         if entity_columns:
             continue
+        summary_tables.add(name)
         source_spec = None
         for source in store.origins(name):
             source_table, source_labels, reason_at = _detect_source(store, source)
@@ -214,18 +227,17 @@ def summaries(store, outputs, lang="English"):
                     value = row[amount_at]
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
                         amounts[key] += value
-        existing, unmapped, duplicates = {}, [], []
+        existing, unmapped = {}, []
         for row in rows:
+            if _TOTAL_LABEL.fullmatch(fold(row[category_at])):
+                continue
             key = existing_category(row[category_at])
             if key is None:
                 unmapped.append(str(row[category_at]))
                 continue
-            count = _number(row[count_at])
-            if key in existing:
-                duplicates.append(key)
-            existing[key] = count
+            existing[key] = (existing.get(key) or 0) + (_number(row[count_at]) or 0)
         expected = {key: value for key, value in tally.items() if value}
-        if not unmapped and not duplicates and existing == expected:
+        if not unmapped and existing == expected:
             continue
         amount_result = next((index for index, (_, label) in enumerate(result_labels)
                               if index != count_at and
@@ -240,11 +252,101 @@ def summaries(store, outputs, lang="English"):
             "count": count_at, "amount": amount_result, "share": share_result,
             "rank": rank_result, "expected": expected, "amounts": amounts,
             "source": source, "language": language,
-            "repairable": not unmapped and not duplicates,
+            "repairable": not unmapped,
             "unmapped": unmapped,
             "unclassified": tally.get("other", 0),
         })
+    if found or summary_tables:
+        return found
+    for output in outputs:
+        for source in store.origins(output.get("table") or ""):
+            source_table, source_labels, reason_at = _detect_source(store, source)
+            if source_table is None:
+                continue
+            classified = [category(row[reason_at]) or "other" for row in source_table["rows"]]
+            if sum(key != "other" for key in classified) < 2:
+                continue
+            fallback = (source, source_table, source_labels, classified)
+            break
+        if fallback:
+            break
+    if fallback:
+        source, source_table, source_labels, classified = fallback
+        tally = {key: 0 for key in _CATEGORY_ORDER}
+        amounts = {key: 0 for key in _CATEGORY_ORDER}
+        amount_at = next((source_table["columns"].index(column)
+                          for column, label in source_labels
+                          if _AMOUNT_LABEL.search(fold(label))), None)
+        for row, key in zip(source_table["rows"], classified):
+            tally[key] += 1
+            if amount_at is not None and isinstance(row[amount_at], (int, float)):
+                amounts[key] += row[amount_at]
+        found.append({
+            "title": "Return category check", "table": None,
+            "columns": ["category", "return_count", "refunded_amount_huf"],
+            "category": 0, "count": 1, "amount": 2, "share": None, "rank": None,
+            "expected": {key: value for key, value in tally.items() if value},
+            "amounts": amounts, "source": source, "language": language,
+            "repairable": False, "unmapped": [], "unclassified": tally.get("other", 0),
+            "supplement_only": True,
+        })
     return found
+
+
+def corrected_rows(item):
+    """Localized deterministic rows of a source-based return-category summary."""
+    language = item["language"]
+    labels = dict(_LABELS.get(language, _LABELS["en"]))
+    labels["other"] = _OTHER_LABELS.get(language, "Other")
+    ordered = sorted(item["expected"], key=lambda key: (-item["expected"][key],
+                                                      _CATEGORY_ORDER.index(key)))
+    total = sum(item["expected"].values())
+    rows = []
+    for key in ordered:
+        row = [None] * len(item["columns"])
+        row[item["category"]] = labels[key]
+        row[item["count"]] = item["expected"][key]
+        if item["amount"] is not None:
+            row[item["amount"]] = item["amounts"].get(key)
+        if item["share"] is not None:
+            row[item["share"]] = item["expected"][key] / total if total else 0
+        if item["rank"] is not None:
+            row[item["rank"]] = 1 + sum(1 for other in ordered
+                                       if item["expected"][other] > item["expected"][key])
+        rows.append(row)
+    return rows
+
+
+def supplemental(store, item, name):
+    """Add a deterministic category table when the model uses an unknown grouping."""
+    language = item["language"]
+    headers = {
+        "en": ("Return category", "Number of returns", "Refunded amount (HUF)"),
+        "hu": ("Visszaküldési kategória", "Darabszám", "Visszatérített összeg (Ft)"),
+        "da": ("Returkategori", "Antal returneringer", "Refunderet beløb (HUF)"),
+        "de": ("Rücksendegrund", "Anzahl Rücksendungen", "Erstatteter Betrag (HUF)"),
+    }[language]
+    data = item["expected"]
+    labels = dict(_LABELS.get(language, _LABELS["en"]))
+    labels["other"] = _OTHER_LABELS.get(language, "Other")
+    values = sorted(data, key=lambda key: (-data[key], _CATEGORY_ORDER.index(key)))
+
+    def literal(value):
+        if value is None:
+            return "NULL"
+        if isinstance(value, (int, float)):
+            return str(value)
+        return "'%s'" % str(value).replace("'", "''")
+
+    def identifier(value):
+        return '"%s"' % str(value).replace('"', '""')
+
+    selects = ["SELECT %s AS %s, %s AS %s, %s AS %s FROM %s WHERE 0" % (
+        literal(labels[values[0]]), identifier(headers[0]), data[values[0]], identifier(headers[1]),
+        item["amounts"].get(values[0], 0), identifier(headers[2]), item["source"])]
+    selects += ["SELECT %s, %s, %s" % (
+        literal(labels[key]), data[key], item["amounts"].get(key, 0)) for key in values]
+    return store.query(" UNION ALL ".join(selects), name=name)
 
 
 def mend(store, found):
@@ -253,25 +355,7 @@ def mend(store, found):
     for item in found:
         if not item.get("repairable", False):
             continue
-        language = item["language"]
-        labels = dict(_LABELS.get(language, _LABELS["en"]))
-        labels["other"] = _OTHER_LABELS.get(language, "Other")
-        ordered = sorted(item["expected"], key=lambda key: (-item["expected"][key],
-                                                          _CATEGORY_ORDER.index(key)))
-        total = sum(item["expected"].values())
-        rows = []
-        for key in ordered:
-            row = [None] * len(item["columns"])
-            row[item["category"]] = labels[key]
-            row[item["count"]] = item["expected"][key]
-            if item["amount"] is not None:
-                row[item["amount"]] = item["amounts"].get(key)
-            if item["share"] is not None:
-                row[item["share"]] = item["expected"][key] / total if total else 0
-            if item["rank"] is not None:
-                row[item["rank"]] = 1 + sum(1 for other in ordered
-                                           if item["expected"][other] > item["expected"][key])
-            rows.append(row)
+        rows = corrected_rows(item)
         try:
             table = store.table(item["table"])
             store.delete_rows(item["table"], range(len(table["rows"])))

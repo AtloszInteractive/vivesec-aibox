@@ -168,6 +168,15 @@ class WrongTest(unittest.TestCase):
         self.assertTrue(any(item["fix"] is None for item in wrong))
         self.assertTrue(any(item["noun"] == "Gerecse softshell coat" for item in wrong))
 
+    def test_a_category_by_product_table_does_not_contradict_a_global_count(self):
+        tables = [
+            {"name": "Global reasons", "columns": ["Category", "Count"],
+             "rows": [["Quality defect", 5], ["Sizing", 8]]},
+            {"name": "Reasons by product", "columns": ["Product", "Category", "Count"],
+             "rows": [["Coat", "Quality defect", 1], ["Boot", "Quality defect", 2]]},
+        ]
+        self.assertEqual(count_claims.wrong("Quality defect 5 returns.", tables), [])
+
     def test_a_calendar_year_is_not_a_named_count(self):
         tables = [{"name": "Returns", "columns": ["Category", "Return count"],
                    "rows": [["Size", 8], ["Defect", 5]]}]

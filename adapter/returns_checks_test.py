@@ -76,19 +76,53 @@ class ReturnCategoriesTest(unittest.TestCase):
         self.assertEqual(sum(row[1] for row in rows), 4)
         self.assertEqual(sum(row[2] for row in rows), 1000)
 
+    def test_total_rows_are_ignored_and_the_category_rows_are_mended(self):
+        self.store.append_rows("reason_summary", [["TOTAL", 7, 910]])
+        before = self.store.table("reason_summary")["rows"]
+        [finding] = returns_checks.summaries(self.store, [{
+            "title": "Okok", "table": "reason_summary"}], "Hungarian")
+        self.assertTrue(finding["repairable"])
+        returns_checks.mend(self.store, [finding])
+        rows = self.store.table("reason_summary")["rows"]
+        self.assertNotEqual(rows, before)
+        self.assertNotIn("TOTAL", [row[0] for row in rows])
+        self.assertEqual(sum(row[1] for row in rows), 7)
+
     def test_custom_model_categories_are_flagged_but_not_overwritten(self):
         self.store.query(
-            "SELECT CASE WHEN termek IN ('A', 'G') THEN 'Sizing issue' "
-            "WHEN termek IN ('B', 'C', 'F') THEN 'Quality issue' ELSE 'Other' END AS category, "
+            "SELECT CASE WHEN termek IN ('A', 'G') THEN 'Fulfilment policy' "
+            "WHEN termek IN ('B', 'C', 'F') THEN 'Packaging design' "
+            "ELSE 'Operational exception' END AS category, "
             "count(*) AS count, sum(visszateritett_osszeg_ft) AS amount "
             "FROM returns_source GROUP BY category", name="custom_summary")
         outputs = [{"title": "Custom reasons", "table": "custom_summary"}]
         [finding] = returns_checks.summaries(self.store, outputs, "English")
         self.assertFalse(finding["repairable"])
-        self.assertIn("Sizing issue", finding["unmapped"])
+        self.assertIn("Fulfilment policy", finding["unmapped"])
         before = self.store.table("custom_summary")["rows"]
         self.assertEqual(returns_checks.mend(self.store, [finding]), [])
         self.assertEqual(self.store.table("custom_summary")["rows"], before)
+        added = returns_checks.supplemental(self.store, finding, "return_check")
+        self.assertEqual(added["row_count"], 6)
+        self.assertEqual(dict((row[0], row[1]) for row in added["rows"]), {
+            "Too small / tight": 2, "Manufacturing defect": 1, "Colour differs": 1,
+            "Changed mind": 1, "Arrived late": 1, "Too large / loose": 1,
+        })
+
+    def test_model_label_vocabulary_maps_common_groups_and_compounds(self):
+        labels = [
+            ("MÉRETPROBLÉMA", "size_small"), ("MINŐSÉGI HIBA", "defect"),
+            ("SZÍNELTÉRÉS", "colour"), ("SZÁNDÉKOS ELÁLLÁS", "changed_mind"),
+            ("KISZÁLLÍTÁS/ÁTVÉTEL", "late"), ("EGYÉB", "other"),
+            ("Sizing / fit", "size_small"), ("Quality / defect", "defect"),
+            ("Colour / appearance mismatch", "colour"),
+            ("Changed mind / no longer needed", "changed_mind"),
+            ("Delivery timing", "late"), ("Too large / loose", "size_large"),
+            ("Zu groß / weit", "size_large"), ("For stor / løs", "size_large"),
+        ]
+        for label, expected in labels:
+            with self.subTest(label=label):
+                self.assertEqual(returns_checks.existing_category(label), expected)
 
     def test_tight_multilingual_vocabulary_rejects_neutral_words_and_sets_priority(self):
         cases = [
@@ -110,6 +144,8 @@ class ReturnCategoriesTest(unittest.TestCase):
             ("Den kom i gavepapir", None),
             ("The admin delay code is documented", None),
             ("The product is too wide", "size_large"),
+            ("Más színt vártam a fotó alapján, élőben sokkal sötétebb.", "colour"),
+            ("Nem tetszik a színe élőben.", "colour"),
         ]
         for text, expected in cases:
             with self.subTest(text=text):
@@ -128,7 +164,13 @@ class ReturnCategoriesTest(unittest.TestCase):
             "SELECT termek AS product, 'Gyártási hiba' AS category, count(*) AS count "
             "FROM returns_source GROUP BY termek", name="product_categories")
         outputs = [{"title": "Termékenkénti okok", "table": "product_categories"}]
-        self.assertEqual(returns_checks.summaries(self.store, outputs, "Hungarian"), [])
+        [fallback] = returns_checks.summaries(self.store, outputs, "Hungarian")
+        self.assertTrue(fallback["supplement_only"])
+        self.assertFalse(fallback["repairable"])
+        self.assertEqual(fallback["expected"], {
+            "size_small": 2, "defect": 1, "colour": 1,
+            "changed_mind": 1, "late": 1, "size_large": 1,
+        })
         self.assertTrue(all(row[0] not in (None, "")
                             for row in self.store.table("product_categories")["rows"]))
 
