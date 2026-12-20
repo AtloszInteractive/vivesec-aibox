@@ -63,6 +63,17 @@ def split_question(text, mode=None):
     return [text]
 
 
+def retrieval_questions(question, alternates=(), mode=None):
+    """Full queries first, then their independently split clauses."""
+    out = []
+    for text in [question] + list(alternates or ()):
+        variants = [text] + split_question(text, mode=mode)
+        for part in variants:
+            if part and part not in out:
+                out.append(part)
+    return out or [question]
+
+
 def interleave(runs, limit):
     """Merge per-sub-question results so each half gets a fair share of the slots.
 

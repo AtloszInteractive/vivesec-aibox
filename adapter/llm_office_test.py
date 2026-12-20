@@ -197,6 +197,18 @@ class AnswerGuardTest(unittest.TestCase):
             self.assertTrue(answer.startswith("Igen, három"), answer)
             self.assertIn(llm.LANGUAGE_LABEL, backend)
 
+    def test_language_retry_rejects_a_replacement_that_stays_in_the_wrong_language(self):
+        hungarian = ("A visszaállítás öt lépésből áll, és minden lépés a forrásban szerepel "
+                     "[#1].")
+        english = "The restoration has five steps, and each step is documented [#1]."
+        answer, backend, calls = self.generate(
+            [hungarian, hungarian, english], lang="English", office=OFFICE,
+            question="How can I verify that a backup can be restored?")
+        self.assertEqual(3, len(calls))
+        self.assertIn("replacement was still written in Hungarian", calls[2])
+        self.assertEqual(answer, english)
+        self.assertIn(llm.LANGUAGE_LABEL, backend)
+
     def test_english_words_in_a_hungarian_answer_are_asked_again_once(self):
         # test 6 (V3): "how minősül", "a váltás nem occurred"
         first = "Kérdés, hogy how minősül a késés: a váltás nem occurred [#1]."

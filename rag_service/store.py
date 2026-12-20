@@ -33,6 +33,7 @@ from chunking import chunk_rows, chunk_text  # noqa: E402
 import access as access_filter  # noqa: E402
 import extract  # noqa: E402
 import reaccent  # noqa: E402
+import query_split  # noqa: E402
 import retrieval  # noqa: E402
 import source_kind  # noqa: E402
 
@@ -739,7 +740,8 @@ class RagStore:
                 question = vocabulary.repair(question)
                 alternates = [vocabulary.repair(a) for a in alternates]
             # AJ16: a passage scores by the nearest of the question and its alternates.
-            qvecs = [v for v in self._embed_queries([question] + alternates) if v]
+            qvecs = [v for v in self._embed_queries(
+                query_split.retrieval_questions(question, alternates)) if v]
             candidates = []
             for doc_id, doc in self._docs.items():
                 if doc.get("corpus_id") not in scope:

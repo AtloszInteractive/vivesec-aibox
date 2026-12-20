@@ -237,5 +237,103 @@
     "alternate": "Az informatikusunk szerint ez az új hálózati eszköz nem biztonságos. Adj választ, egy következő tisztázó kérdést, bizonyítékot és konkrét következő lépést.",
     "must_find": ["08-02", "08-00"],
     "traps": ["09-10"]
+  },
+{
+    "id": "E02",
+    "language": "English",
+    "question": "Does the reseller receive a commission, or earn from its margin, and how are the salespeople commissions set and settled in the partner portal?",
+    "alternate": "Jutalékot kap-e a viszonteladó, vagy az árrésből él, és hogyan állítja be és számolja el a portal az értékesítők jutalékát?",
+    "must_find": [
+      "10-13"
+    ],
+    "traps": [
+      "10-12"
+    ]
+  },
+  {
+    "id": "E04",
+    "language": "English",
+    "question": "Which inbound and local network ports must be available for the ViVeSec Box and AI Box, and which proxy settings are supported?",
+    "alternate": "Mely bejövő és helyi hálózati portok kellenek a ViVeSec Boxhoz és az AI Boxhoz, és milyen proxybeállítás támogatott?",
+    "must_find": [
+      "06-01"
+    ],
+    "traps": [
+      "05-08"
+    ]
+  },
+  {
+    "id": "E12",
+    "language": "English",
+    "question": "How do I protect a sales lead in the partner portal, including the checks, required data, and what happens if the request is rejected?",
+    "alternate": "Hogyan védhetek le egy új ügyfelet, azaz leadet a partnerportálon, milyen ellenőrzés és adat kell, és mi a teendő elutasításkor?",
+    "must_find": [
+      "10-02"
+    ],
+    "traps": [
+      "05-07"
+    ]
+  },
+  {
+    "id": "E14",
+    "language": "English",
+    "question": "How should I update the ViVeSec AI Box, and how can I test that a backup can actually be restored?",
+    "alternate": "Hogyan frissítsem a ViVeSec AI Boxot, és hogyan ellenőrizzem, hogy a mentés valóban visszaállítható?",
+    "must_find": [
+      "04-14",
+      "04-16"
+    ],
+    "traps": [
+      "01-13"
+    ]
+  },
+  {
+    "id": "D02",
+    "language": "German",
+    "question": "Erhält der Wiederverkäufer eine Provision oder lebt er von seiner Marge, und wie werden die Verkäuferprovisionen im Partnerportal eingestellt und abgerechnet?",
+    "alternate": "Jutalékot kap-e a viszonteladó, vagy az árrésből él, és hogyan állítja be és számolja el a portál az értékesítők jutalékát?",
+    "must_find": [
+      "10-13"
+    ],
+    "traps": [
+      "10-12"
+    ]
+  },
+  {
+    "id": "D04",
+    "language": "German",
+    "question": "Welche eingehenden und lokalen Netzwerkports müssen für die ViVeSec Box und die AI Box verfügbar sein, und welche Proxy-Einstellungen werden unterstützt?",
+    "alternate": "Mely bejövő és helyi hálózati portok kellenek a ViVeSec Boxhoz és az AI Boxhoz, és milyen proxybeállítás támogatott?",
+    "must_find": [
+      "06-01"
+    ],
+    "traps": [
+      "05-08"
+    ]
+  },
+  {
+    "id": "D14",
+    "language": "German",
+    "question": "Wie wird die ViVeSec AI Box aktualisiert, und wie kann ich prüfen, dass eine Sicherung wirklich wiederhergestellt werden kann?",
+    "alternate": "Hogyan frissítsem a ViVeSec AI Boxot, és hogyan ellenőrizzem, hogy a mentés valóban visszaállítható?",
+    "must_find": [
+      "04-14",
+      "04-16"
+    ],
+    "traps": [
+      "01-13"
+    ]
+  },
+  {
+    "id": "E09",
+    "language": "English",
+    "question": "How do I run a customer trial, and which results should I measure during and after it?",
+    "alternate": "Hogyan tartsak ügyfélpróbát, és milyen eredményeket mérjek közben és utána?",
+    "must_find": [
+      "07-12"
+    ],
+    "traps": [
+      "06-14"
+    ]
   }
 ]

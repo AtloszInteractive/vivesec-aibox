@@ -6,8 +6,8 @@ in Hungarian (7 of 14 good against 20 of 26): the RAG's vector search (bge-m3) i
 multilingual, but its keyword search is not, so an English question matched the pack by
 its vectors alone, while the English words of other folders matched it by both.
 
-When the passages of the question's first search contain another language (at least
-MIN_PASSAGES of it), the question is translated into that language
+When the passages of the question's first search contain another language
+(MIN_PASSAGES of it, or one clear passage), the question is translated into that language
 (llm.translate_query) and every search of the request sends the translations as
 alternates (the RAG's `alternates`): more vector runs and their words in the keyword
 search. At most ALTERNATES_MAX languages are tried, strongest first. Nothing is
@@ -18,6 +18,9 @@ ADAPTER_CROSS_LINGUAL=off turns it off.
 import os
 
 MIN_PASSAGES = 2
+# A single highly similar foreign passage is enough when the first pool is otherwise
+# distractor-language material. Translation adds a search alternate, not authority.
+MIN_STRONG_SCORE = 0.55
 ALTERNATES_MAX = 2
 # How much of a passage the language is told from.
 SAMPLE_CHARS = 2000
@@ -33,13 +36,23 @@ def targets(question_lang, contexts, lang_of):
     """Languages of the passages other than the question's, most frequent first."""
     if not question_lang or lang_of is None:
         return []
-    counts = {}
+    counts, strongest = {}, {}
     for context in contexts or ():
         lang = lang_of((context.get("text") or "")[:SAMPLE_CHARS])
-        if lang:
-            counts[lang] = counts.get(lang, 0) + 1
-    return [lang for lang, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-            if lang != question_lang and count >= MIN_PASSAGES][:ALTERNATES_MAX]
+        if not lang:
+            continue
+        counts[lang] = counts.get(lang, 0) + 1
+        try:
+            score = float(context.get("score") or 0.0)
+        except (TypeError, ValueError):
+            score = 0.0
+        strongest[lang] = max(strongest.get(lang, 0.0), score)
+    candidates = [lang for lang, count in counts.items()
+                  if lang != question_lang
+                  and (count >= MIN_PASSAGES
+                       or strongest.get(lang, 0.0) >= MIN_STRONG_SCORE)]
+    return sorted(candidates, key=lambda lang: (-counts[lang],
+                                                 -strongest.get(lang, 0.0), lang))[:ALTERNATES_MAX]
 
 
 def target(question_lang, contexts, lang_of):

@@ -986,7 +986,8 @@ class SqliteVecStore:
             # is the expensive step, the per-partition scan is not. 36/1: and once per
             # process, so the same question finds the same passages. AJ16: an alternate
             # (the question in the corpus's language) is one more sub-question.
-            qvecs = [v for v in self._embed_queries(queries + alternates) if v]
+            qvecs = [v for v in self._embed_queries(
+                query_split.retrieval_questions(question, alternates)) if v]
             if not qvecs:
                 return [], {"chunk_hits_count": total, "estimated_tokens": 0}
 
