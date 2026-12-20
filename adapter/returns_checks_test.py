@@ -132,6 +132,15 @@ class ReturnCategoriesTest(unittest.TestCase):
                 [claim] = returns_checks.prose_claims(text, facts, lang, 24)
                 self.assertEqual(claim["fix"], expected)
 
+    def test_symbolically_coordinated_claim_verifies_both_count_and_share(self):
+        facts = {"defect": ("Manufacturing defect", 5), "colour": ("Colour differs", 4),
+                 "late": ("Arrived late", 15)}
+        [count, share] = returns_checks.prose_claims(
+            "Defect + colour combined: 5 cases, accounting for 20.8% (5 cases).", facts, "en", 24)
+        self.assertEqual((count["fix"], share["fix"]), (9, "37.5% (9 cases)"))
+        self.assertFalse(returns_checks.prose_claims(
+            "Defect: 5 cases and colour: 4 cases.", facts, "en", 24))
+
     def test_aliases_and_approximation_do_not_split_a_combined_claim(self):
         facts = {"defect": ("Gy\u00e1rt\u00e1si hiba / varr\u00e1si ok", 5),
                  "colour": ("Sz\u00ednelt\u00e9r\u00e9s", 4), "late": ("K\u00e9s\u00e9s", 15)}

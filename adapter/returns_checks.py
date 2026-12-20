@@ -461,6 +461,7 @@ _FRACTIONS = {
            r"(?:(?:et|en)\s+)?flertal(?:let)?"),
 }
 _SHARE_VALUES = (2 / 3, 1 / 4, 1 / 2, 1 / 3, None)
+_COMBINED = re.compile(r"\b(?:combined|together|egyutt\w*|osszesen|zusammen|tilsammen|samlet)\b")
 _CATEGORY_UNITS = {"en": ("case", "cases"), "hu": ("eset", "eset"),
                    "de": ("Fall", "F\u00e4lle"), "da": ("tilf\u00e6lde", "tilf\u00e6lde")}
 
@@ -474,7 +475,7 @@ _SHARE_UNIT = re.compile(r"(?:case|return|claim|issue|item|record|incident|probl
                          r"tilfaelde|retur|returnering|sag|stk)\w*")
 _GROUP_JOIN = re.compile(
     r"(?:\s*/\s*[^\W\d_]+)?(?:\s*\(?\d+\s+" + _SHARE_UNIT.pattern + r"\)?)?"
-    r"[\s()?-]*(?:[,/]|\b(?:and|or|es|vagy|valamint|und|oder|sowie|og|eller)\b|&)"
+    r"[\s()?-]*(?:[,+/]|\b(?:and|or|es|vagy|valamint|und|oder|sowie|og|eller)\b|&)"
     r"[\s,/()?-]*(?:(?:and|or|es|vagy|und|og)\s+)?"
     r"(?:(?:the|a|az|die|der|das|den|det)\s+)?")
 _SHARE_TAIL = re.compile(r"^(?:\s+(?:of|the|all|a|az|der|aller|af|de|alle|osszes)\b)*"
@@ -674,10 +675,15 @@ def prose_claims(text, facts, lang, total=None, aliases=None):
         shares = list(_share_claims(line, facts, lang, total, aliases))
         shares_spans = [(item["start"], item["stop"]) for item in shares]
         shares_spans.extend(verified_share_spans(line, facts, lang, total))
+        groups = _share_groups(line, facts) if total else ()
         for (start, stop, said, value), key in _category_pairs(line, facts, lang):
             if any(start < right and stop > left for left, right in shares_spans):
                 continue
-            label, expected = facts[key]
+            keys = next((keys for _, end_at, keys in reversed(groups)
+                         if key in keys and len(keys) > 1 and 0 <= start - end_at <= 35
+                         and _COMBINED.search(count_claims.fold(line[end_at:start]))), {key})
+            label = " + ".join(label for k, (label, _) in facts.items() if k in keys)
+            expected = sum(facts[k][1] for k in keys)
             if value != expected:
                 found.append({"start": offset + start, "stop": offset + stop, "end": end,
                               "said": said, "noun": label, "facts": [],
