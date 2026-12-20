@@ -523,6 +523,27 @@ class DescribeTest(unittest.TestCase):
                 self.assertTrue(any(
                     item["kind"] == kind for item in report["editor"]["total_claims"]))
 
+    def test_prose_item_ids_must_agree_with_the_section_table(self):
+        result = fake_result(controls=[])
+        result["tables"].append({
+            "name": "Turesen kivuli meresi pontok", "table": "oot", "origin": "plan",
+            "step": "oot", "columns": ["Eszkoz", "Elteres", "Tures"],
+            "keys": ["eszkoz", "elteres", "tures"], "formats": None,
+            "rows": [["ME-06", "+0,09 bar", "\u00b10,06 bar"],
+                     ["ME-10", "+23 V", "\u00b120 V"]],
+        })
+        wrong = editor(sections=[{
+            "heading": "Turesen kivul", "text": "A ME-09 es a ME-10 van turesen kivul.",
+            "tables": ["t3"]}])
+        model = agent_test.ScriptedModel(wrong, wrong)
+        report = tr.describe(result, model)
+        self.assertIn("identifiers that are not rows", model.calls[1]["user"])
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("ME-09", report["editor"]["item_claims"][0]["missing"])
+        self.assertTrue(any(control.get("wording", {}).get("key") == "control_prose_item"
+                            for control in report["controls"]))
+
     def test_a_ranking_other_than_the_tables_own_is_asked_again_then_left_out(self):
         # 44/3 (AF4): the second of the table left out of "the largest decreases"
         result = fake_result(controls=[])

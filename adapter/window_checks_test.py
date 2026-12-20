@@ -34,6 +34,9 @@ class WindowTest(unittest.TestCase):
                          D(2027, 3, 31))
         self.assertEqual(w.window("Which licences expire by 31 March 2027?", TODAY)[1],
                          D(2027, 3, 31))
+        self.assertEqual(w.window(
+            "Which instruments are due by 28 February 2027?", TODAY)[1],
+            D(2027, 2, 28))
 
     def test_no_window(self):
         for request in ("Show the next 3 articles", "Összesítsd a 2026-os számlákat",

@@ -4367,6 +4367,88 @@ class Task:
                         repaired.append(point)
         return repaired
 
+    def _mend_tolerance_rows(self, steps):
+        """Fill an empty or incomplete out-of-tolerance result from measured points."""
+        points = self._tolerances()
+        if not points:
+            return []
+        outputs = []
+        for step in steps:
+            if not step["output"] or step["status"] != STEP_DONE or not step["table"]:
+                continue
+            table = self.store.table(step["table"])
+            labels = [label["label"] for label in self.store.column_labels(step["table"])]
+            headers = labels if len(labels) == len(table["columns"]) else table["columns"]
+            outputs.append({"name": step["title"] or step["name"],
+                            "keys": table["columns"], "columns": headers,
+                            "rows": table["rows"], "table": step["table"]})
+        candidates = []
+        for output in outputs:
+            folded = [latest_records.fold(header) for header in output["columns"]]
+            if (tolerance_checks._ASKED.search(latest_records.fold(output["name"])) or
+                    any(tolerance_checks._TOLERANCE.search(header) for header in folded) or
+                    any(tolerance_checks._DEVIATION.search(header) for header in folded)):
+                candidates.append(output)
+        if not candidates:
+            return []
+        missing = {point["item"]: point for point in
+                   tolerance_checks.missing(points, candidates)}
+        incomplete = {point["item"]: point for point in
+                      tolerance_checks.incomplete(points, candidates)}
+        wanted = {**incomplete, **missing}
+        if not wanted:
+            return []
+        output = candidates[-1]
+        failed = {"Hungarian": "NEM FELELT MEG", "Danish": "IKKE GODKENDT",
+                  "German": "NICHT BESTANDEN"}.get(self.lang, "FAILED")
+        folded = [latest_records.fold(header) for header in output["columns"]]
+
+        def column(pattern):
+            return next((index for index, header in enumerate(folded)
+                         if re.search(pattern, header)), None)
+
+        item_column = column(r"azonosit|eszkoz|device|instrument|id")
+        deviation_column = next((index for index, header in enumerate(folded)
+                                 if tolerance_checks._DEVIATION.search(header) and
+                                 not tolerance_checks._TOLERANCE.search(header)), None)
+        tolerance_column = next((index for index, header in enumerate(folded)
+                                if tolerance_checks._TOLERANCE.search(header)), None)
+        document_column = column(r"tanusit|certificate|jegyzokonyv|dokument|document|file|fajl")
+        status_column = column(r"eredmeny|allapot|verdict|status|stand|result")
+        repaired = []
+        for token, point in wanted.items():
+            row_index = next((index for index, row in enumerate(output["rows"])
+                              if token in latest_records._named(
+                                  " | ".join(str(value) for value in row), {token})), None)
+            values = {item_column: token, deviation_column: point["deviation"],
+                      tolerance_column: point["tolerance"],
+                      document_column: point["file"], status_column: failed}
+            if row_index is None:
+                row = [None] * len(output["columns"])
+                for index, value in values.items():
+                    if index is not None:
+                        row[index] = value
+                try:
+                    self.store.append_rows(output["table"], [row])
+                except TableError:
+                    continue
+            else:
+                row = output["rows"][row_index]
+                for index, value in values.items():
+                    if index is None or value is None:
+                        continue
+                    if index < len(row) and row[index] not in (None, ""):
+                        continue
+                    try:
+                        self.store.set_cells(output["table"], output["keys"][index],
+                                             {row_index: value})
+                    except TableError:
+                        continue
+            repaired.append(point)
+        output["rows"] = self.store.table(output["table"])["rows"]
+        return repaired
+
+
     def _item_checks(self, steps):
         """X43, X44: the engine's checks of the output rows' items (item_checks.py): a row
         that names an item expired before the reference date or expiring within the period
@@ -4379,6 +4461,7 @@ class Task:
         if self.plan is None or self._waiting():
             return
         findings = self._item_findings(steps)
+        initial_findings = list(findings)
         if findings and not self.stop:
             findings = self._item_fix(steps, findings)
         record_mended = False
@@ -4387,7 +4470,8 @@ class Task:
             if record_mended:
                 findings = self._item_findings(steps)
         repaired_due = []
-        if any(finding["name"].startswith("item_due_") for finding in findings):
+        if any(finding["name"].startswith(("item_due_", "item_superseded_"))
+               for finding in findings):
             repaired_due = self._mend_due(steps)
             if repaired_due:
                 findings = self._item_findings(steps)
@@ -4398,9 +4482,14 @@ class Task:
             if repaired_window or self._window_beyond_dropped:
                 findings = self._item_findings(steps)
         repaired_tolerance = []
+        if any(finding["name"].startswith("item_tolerance_")
+               for finding in findings):
+            repaired_tolerance = self._mend_tolerance_rows(steps)
+            if repaired_tolerance:
+                findings = self._item_findings(steps)
         if any(finding["name"].startswith("item_tolerance_pass_")
                for finding in findings):
-            repaired_tolerance = self._mend_tolerance_status(steps)
+            repaired_tolerance += self._mend_tolerance_status(steps)
             if repaired_tolerance:
                 findings = self._item_findings(steps)
         # AL8: a renewed item the reviewer left whose later record lies after the window
@@ -4410,6 +4499,18 @@ class Task:
             findings = self._item_findings(steps)
         self._mend_groups(steps, findings)
         self._mend_fields(steps, findings)
+        # Even after a deterministic repair, retain the original latest-record finding as
+        # a failed control: the run that first produced the stale row was not complete.
+        names = {finding["name"] for finding in findings}
+        if repaired_due:
+            findings.extend(finding for finding in initial_findings
+                            if finding["name"].startswith(("item_latest_", "item_superseded_"))
+                            and finding["name"] not in names)
+        if repaired_tolerance:
+            findings.extend(finding for finding in initial_findings
+                            if finding["name"].startswith(("item_tolerance_",
+                                                              "item_tolerance_detail_"))
+                            and finding["name"] not in names)
         # what remains of the content checks the reviewer got, _content_checks reports
         findings = [finding for finding in findings
                     if not finding["name"].startswith("content_")]
@@ -4479,7 +4580,8 @@ class Task:
             items = ", ".join(point["item"] for point in repaired_tolerance)
             self.controls.append({
                 "name": "item_tolerance_mended", "rule":
-                "passing verdicts were replaced from the measured tolerance: %s" % items,
+                "out-of-tolerance rows or verdicts were replaced from the measured "
+                "values: %s" % items,
                 "uses": [], "engine": True,
                 "wording": {"key": "control_tolerance_mended", "table": "Result",
                             "items": items},
@@ -5062,6 +5164,7 @@ class Task:
                 continue
             markers = [index for index, header in enumerate(output["columns"])
                        if window_checks._DUE_HEADER.search(latest_records.fold(header))]
+            delete = []
             for token in stale_items:
                 for row_index, row in enumerate(output["rows"]):
                     if token not in latest_records._named(
@@ -5077,10 +5180,22 @@ class Task:
                             except TableError:
                                 continue
                             changed = True
+                    # A due list has no useful non-due row to keep.  Its stale date is
+                    # removed even when the model omitted a yes/no marker column.
+                    if not changed:
+                        delete.append(row_index)
+                        changed = True
                     if changed:
-                        day = max(latest_records._event_dates(
-                            self._histories()[token]["current"]))
+                        day = latest_records._effective_last(
+                            self._histories()[token])[1]
                         repaired.append((token, day))
+            if delete:
+                try:
+                    self.store.delete_rows(output["table"], sorted(set(delete)))
+                    output["rows"] = self.store.table(output["table"])["rows"]
+                except TableError:
+                    repaired = [(token, day) for token, day in repaired
+                                if token not in stale_items]
         return repaired
 
     def _item_findings(self, steps):
