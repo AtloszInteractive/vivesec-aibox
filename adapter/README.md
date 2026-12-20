@@ -3143,10 +3143,11 @@ It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
 
 For receipt-and-limit travel audits, when the employee, claim rows, receipt
 register and policy rates can be resolved from the selected sources, including
-Word tables serialized in older extracts, the engine reconciles the findings before rendering the report. It matches
-referenced receipts rather than numbering gaps and compares amounts against
-quantity times the policy's unit rate. An engine-rebuilt checklist is partial;
-its report does not reuse the model's original counts or findings.
+Word tables serialized in older extracts, the engine reconciles the findings
+before rendering the report. It matches referenced receipts rather than
+numbering gaps and compares amounts against quantity times the policy's unit
+rate. The report replaces stale model findings and counts. It remains partial
+if any finding was added or removed; formatting alone does not change status.
 
 Readable file types (`workpack.READABLE_EXTENSIONS`, equal to
 `rag_service/document_extract.SUPPORTED_EXTS`): Excel, CSV/TSV, Word, PowerPoint,

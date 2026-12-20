@@ -769,6 +769,87 @@ _POLICY_RATE = re.compile(
 _POLICY = re.compile(r"szabalyzat|policy|richtlinie|politik|reglement")
 
 
+_AUDIT_PERSON = re.compile(
+    r"\b(?:munkavallalo|dolgozo|nev|employee|claimant|staff member|name|"
+    r"mitarbeiter(?:in|n)?|mitarbeitend[enr]*|medarbejder|navn)\b")
+_AUDIT_OVER_LIMIT = re.compile(
+    r"tullep|tul(?:li|i|halad)|exceed|\bexcess\b|over (?:the )?limit|uberschr(?:eit|it)|uber (?:dem|der) "
+    r"grenz|overskrid|overskred|over gr(?:ae|æ)ns")
+_AUDIT_CLEAR = re.compile(
+    r"^(?:no (?:missing|exceed|excess)|not (?:missing|exceeded)|within (?:the )?limit|"
+    r"nincs (?:hiany|tullep)|nem lep|korlaton belul|kein(?:e|en)? (?:fehl|uberschreit)|"
+    r"nicht uberschrit|keine? abweich|ingen (?:mangl|overskrid)|ikke overskred)")
+_AUDIT_FINDING = re.compile(r"^(?:finding|issue|fehlertyp|feststellung|megallapitas|hiba tipusa|fund)$")
+_AUDIT_MISSING = re.compile(
+    r"hiany|not (?:in|on) (?:the )?(?:register|list)|not listed|not found|not attached|"
+    r"nem szerepel|nem talal|nicht (?:enthalten|vorhanden|beigefugt)|ikke vedh(?:ae|æ)ftet")
+
+
+def _audit_finding_types(value, context=""):
+    text = _fold(value).replace("_", " ")
+    if not text or _AUDIT_CLEAR.search(text) or _clear(text):
+        return set()
+    found = {"limit"} if _AUDIT_OVER_LIMIT.search(text) else set()
+    if _MISSING.search(text) or _AUDIT_MISSING.search(text) or _REGISTER_ABSENCE.search(text):
+        if _TRIP_LOG.search(text):
+            found.add("trip_log")
+        elif _DOCUMENTATION.search(text):
+            found.add("receipt")
+        elif _TRIP_LOG.search(context):
+            found.add("trip_log")
+        elif _DOCUMENTATION.search(context):
+            found.add("receipt")
+    return found
+
+
+def expense_audit_matches(outputs, findings):
+    """Prove that the model already named the same person/type pairs as the audit."""
+    expected = {(_fold(person), reason) for reason, person, *_ in findings}
+    actual, checklist = set(), False
+    for output in outputs:
+        title = _fold(output.get("name"))
+        types = _audit_finding_types(title)
+        headers = [_fold(label).replace("_", " ") for label in output["columns"]]
+        person_at = next((index for index, header in enumerate(headers)
+                          if _AUDIT_PERSON.search(header)), None)
+        checklist |= bool(types) and person_at is not None
+        for row in output["rows"]:
+            person = _fold(row[person_at]) if person_at is not None else ""
+            cells, assessed = set(), set()
+            for index, (header, value) in enumerate(zip(headers, row)):
+                if index == person_at:
+                    continue
+                header_types = _audit_finding_types(header)
+                count = tablestore.norm_value(value)
+                if header_types and isinstance(count, (int, float)) and not isinstance(count, bool):
+                    assessed.update(header_types)
+                    if count > 0:
+                        cells.update(header_types)
+                    continue
+                identified = _audit_finding_types(value, header + " " + title)
+                if not identified and _AUDIT_FINDING.fullmatch(header) and value and not (
+                        _clear(value) or _AUDIT_CLEAR.search(_fold(value)) or
+                        _NOTHING.fullmatch(_fold(value))):
+                    return False
+                cells.update(identified)
+                if header_types and (said := value_compare._said(value)) in ("yes", "no"):
+                    assessed.update(header_types)
+                    if said == "yes":
+                        cells.update(header_types)
+            if not cells and not any(_clear(value) or _AUDIT_CLEAR.search(_fold(value)) for value in row):
+                cells = types - assessed
+            if not cells:
+                continue
+            if _NOTHING.fullmatch(person):
+                continue
+            if not person:
+                if types and any(_NOTHING.fullmatch(_fold(value)) for value in row):
+                    continue
+                return False
+            actual.update((person, category) for category in cells)
+    return (checklist or bool(actual)) and actual == expected
+
+
 def _measure_unit(value):
     return next((key for key, pattern in _UNIT_ALIASES.items()
                  if re.fullmatch(pattern, value)), None)

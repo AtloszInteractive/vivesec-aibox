@@ -1206,7 +1206,7 @@ TEXT = {
         "{table}: die Mitarbeitersummen stimmen mit der Summe der jeweiligen Abrechnung überein"),
     "expense_audit_title": (
         "Expense audit findings", "Költségelszámolási ellenőrzés megállapításai",
-        "Resultater af udgiftskontrollen", "Feststellungen der Reisekostenpr?fung"),
+        "Resultater af udgiftskontrollen", "Feststellungen der Reisekostenprüfung"),
     "expense_audit_headers": (
         "Finding|Employee|Expense|Date|Quantity|Claimed amount|Evidence|Source",
         "Megállapítás|Munkavállaló|Tétel|Dátum|Mennyiség|Igényelt összeg|Bizonyíték|Forrás",
@@ -1220,6 +1220,11 @@ TEXT = {
     "expense_audit_receipt": ("Missing receipt", "Hiányzó bizonylat", "Manglende bilag", "Fehlender Beleg"),
     "expense_audit_trip_log": ("Missing trip log", "Hiányzó útnyilvántartás", "Manglende kørebog", "Fehlendes Fahrtenbuch"),
     "expense_audit_limit": ("Limit exceeded", "Limittúllépés", "Overskredet grænse", "Grenzwert überschritten"),
+    "control_expense_audit_reformatted": (
+        "The findings matched the sources; only the checklist format was changed.",
+        "A megállapítások egyeztek a forrásokkal; csak a jegyzék formátuma változott.",
+        "Fundene stemte med kilderne; kun tjeklistens format blev ændret.",
+        "Die Feststellungen stimmten mit den Quellen überein; nur das Format der Checkliste wurde geändert."),
     "control_expense_audit_reconciled": (
         "The model's checklist was replaced with findings verified against the source records.",
         "A modell ellenőrzési jegyzékét a forrásadatok alapján igazolt megállapítások váltották fel.",
@@ -3659,8 +3664,6 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     lang = report_lang(lang or result.get("lang"))
     if result.get("expense_audit_rebuilt"):
         model = None
-        result = dict(result, controls=[control for control in result.get("controls", ())
-                                        if control.get("name") == "expense_audit_reconciled"])
     report = _base(result, lang)
     items, refs = _translatables(report, _technical_values(report, store, texts))
     found, translations = None, {}

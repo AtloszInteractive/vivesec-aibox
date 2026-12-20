@@ -1,5 +1,6 @@
 import json
 import unittest
+from unittest import mock
 
 import office_agent
 import task_report
@@ -583,7 +584,7 @@ class AgentTest(unittest.TestCase):
         return office_agent.run(request, store, "WORK PACK", texts, model=model,
                                 lang="Hungarian", methods=False, rules=False)
 
-    def test_expense_audit_replaces_wrong_details_and_dependent_summary(self):
+    def _expense_audit_fixture(self):
         store = TableStore()
         self.addCleanup(store.close)
         store.load("receipts", ["Employee", "Date", "Receipt number", "Type", "Amount (EUR)"], [
@@ -606,6 +607,10 @@ class AgentTest(unittest.TestCase):
         texts = [("policy.pdf", "Travel policy: expense limits. Hotel 90 EUR per night; "
                   "meal 45 EUR per day; mileage 0.5 EUR/km with a trip log. Receipts are required.")]
         request = "Review April 2028 business travel expense claims for a missing receipt or exceeded limit."
+        return store, texts, request
+
+    def test_expense_audit_replaces_wrong_details_and_dependent_summary(self):
+        store, texts, request = self._expense_audit_fixture()
         model = ScriptedModel(plan(
             step("details", "exception list", uses=["receipts"], output=True, title="Missing receipts"),
             step("summary", "summarize the findings", uses=["details"], output=True, title="Audit summary")),
@@ -627,6 +632,60 @@ class AgentTest(unittest.TestCase):
         self.assertIn("verified against the source", report["controls"][0]["rule"])
         self.assertEqual(task_report.word_columns(report["tables"][0])[0], list(range(8)))
         self.assertTrue(task_report.render_pdf(report).startswith(b"%PDF-"))
+
+    def test_expense_audit_reformats_exact_findings_without_incomplete_stop(self):
+        store, texts, request = self._expense_audit_fixture()
+        model = ScriptedModel(plan(
+            step("receipt_gaps", "list missing receipts", uses=["lines"], output=True,
+                 title="Missing receipts"),
+            step("violations", "list remaining findings", uses=["lines"], output=True,
+                 title="Audit findings"),
+            not_covered=["International claims were outside the sample."]),
+            sql("SELECT 'Avery' AS Employee, 'EXP-83' AS Receipt"),
+            sql("SELECT ' AVERY ' AS Employee, 'Limit exceeded' AS Finding "
+                "UNION ALL SELECT 'Blake', 'Missing trip log'"))
+        source_check = {"name": "source_coverage", "rule": "Source coverage was checked",
+                        "uses": ["sheet"], "engine": True, "status": "passed"}
+        independent = {"name": "language_check", "rule": "Output language was checked",
+                       "engine": True, "status": "passed"}
+        stale = {"name": "detail_check", "rule": "Old receipt rows were checked",
+                 "uses": ["receipt_gaps"], "status": "passed"}
+
+        def file_totals(task):
+            task.controls.extend([source_check, independent, stale])
+            result = task.store.query('SELECT * FROM "violations" WHERE 0', "computed_check")
+            task.controls.append({"name": "computations", "rule": "Old result totals were checked",
+                                  "table": result["name"], "engine": True, "status": "passed"})
+
+        with mock.patch.object(office_agent.Task, "_file_totals", file_totals):
+            result = office_agent.run(request, store, "WORK PACK", texts, model=model,
+                                      lang="English", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.DONE)
+        self.assertIsNone(result["error"])
+        self.assertEqual(len(result["tables"][0]["rows"]), 3)
+        report = task_report.describe(result, store=store, texts=texts)
+        self.assertEqual({(c["rule"], c["status"]) for c in report["controls"]}, {
+            ("Source coverage was checked", "passed"), ("Output language was checked", "passed"),
+            ("The findings matched the sources; only the checklist format was changed.", "passed")})
+        self.assertEqual(report["not_covered"], ["International claims were outside the sample."])
+
+    def test_expense_audit_finding_set_rejects_missing_or_extra_pairs(self):
+        findings = [("receipt", "Léna Martin"), ("trip_log", "Eli Brown"), ("limit", "Léna Martin")]
+        rows = [["LENA MARTIN", "Fehlender Beleg"], ["Eli Brown", "Fehlendes Fahrtenbuch"],
+                ["Lena Martin", "Grenzwert überschritten"]]
+        table = {"name": "Prüfcheckliste", "columns": ["Mitarbeiter", "Feststellung"], "rows": rows}
+        self.assertTrue(uniform_checks.expense_audit_matches([table], findings))
+        self.assertFalse(uniform_checks.expense_audit_matches([dict(table, rows=rows[:-1])], findings))
+        self.assertFalse(uniform_checks.expense_audit_matches(
+            [dict(table, rows=rows + [["Eli Brown", "Fehlender Beleg"]])], findings))
+        self.assertFalse(uniform_checks.expense_audit_matches(
+            [dict(table, rows=rows + [["Eli Brown", "Verspätete Einreichung"]])], findings))
+        limits = {"name": "Over grænsen", "columns": ["Medarbejder", "Overskridelse"],
+                  "rows": [["Lena Martin", 15], ["Eli Brown", 0]]}
+        self.assertTrue(uniform_checks.expense_audit_matches(
+            [dict(table, rows=rows[:-1]), limits], findings))
+        self.assertEqual(task_report.phrase("expense_audit_title", "de"),
+                         "Feststellungen der Reisekostenprüfung")
 
     def test_expense_audit_reads_legacy_markdown_claims_without_double_counting(self):
         register = ("register", ["Employee", "Date", "Receipt", "Item", "Amount (EUR)"],

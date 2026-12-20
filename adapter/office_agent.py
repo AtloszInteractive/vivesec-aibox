@@ -3983,7 +3983,7 @@ class Task:
             self._mend_missing_receipts(steps)
             self._mend_missing_limits(steps)
             self._content_checks(steps)
-            self._content_gate()
+        self._content_gate()
         return self.result(steps)
 
     def _reconcile_expense_audit(self, steps):
@@ -3996,6 +3996,12 @@ class Task:
             self.store.catalog(), self.sources)
         if findings is None:
             return False
+        outputs = [table for table in self._output_tables(steps) if not table.get("working")]
+        reformatted = uniform_checks.expense_audit_matches(outputs, findings)
+        replaced = {value for step in steps if step["output"]
+                    for value in (step.get("name"), step.get("title"), step.get("table")) if value}
+        replaced.update(value for table in outputs for value in
+                        (table.get("name"), table.get("table")) if value)
         lang = spelling.lang_code(self.lang) or "en"
         title = task_report.phrase("expense_audit_title", lang)
         headers = task_report.phrase("expense_audit_headers", lang).split("|")
@@ -4021,11 +4027,20 @@ class Task:
         steps.append({"name": "expense_audit_findings", "title": title, "task": title,
                       "uses": [], "output": True, "status": STEP_DONE, "table": made["name"],
                       "rows": len(rows), "attempts": 1, "sql": None, "percent": [], "error": None})
-        self.plan.update(summary="", assumptions=[], not_covered=[])
+        self.plan.update(summary="", assumptions=[])
+        for entry in self.store.catalog():
+            if replaced.intersection(entry.get("sources") or ()):
+                replaced.add(entry["name"])
+        self.controls[:] = [control for control in self.controls
+                            if not replaced.intersection(
+                                [control.get("table"), (control.get("wording") or {}).get("table"),
+                                 *(control.get("uses") or ())])]
+        wording = "control_expense_audit_reformatted" if reformatted else "control_expense_audit_reconciled"
         self.controls.append({"name": "expense_audit_reconciled", "rule": title, "engine": True,
-                              "wording": {"key": "control_expense_audit_reconciled"},
-                              "rows": len(rows), "status": CHECK_FAILED})
-        self.stop = {"code": "incomplete", "message": "expense audit rebuilt from source records"}
+                              "wording": {"key": wording}, "rows": len(rows),
+                              "status": CHECK_PASSED if reformatted else CHECK_FAILED})
+        if not reformatted and not self.stop:
+            self.stop = {"code": "incomplete", "message": "expense audit rebuilt from source records"}
         self._expense_audit_rebuilt = True
         return True
 
