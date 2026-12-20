@@ -37,6 +37,12 @@ class CueTest(unittest.TestCase):
                       "Summarize the meeting notes"):
             self.assertEqual(s.cues(query), [], query)
 
+    def test_a_requested_excel_list_is_a_task_cue(self):
+        for query in ("Please give me the list in Excel, sorted by expiry date.",
+                      "Kérem a listát Excelben, lejárat szerint rendezve."):
+            self.assertIn("deliverable", s.cues(query), query)
+        self.assertEqual(s.cues("Who wrote the figures in this Excel file?"), [])
+
 
 class RecognizeTest(unittest.TestCase):
     def test_no_cue_is_a_question_without_a_model_call(self):
@@ -267,6 +273,24 @@ class ProposeTest(unittest.TestCase):
         # "rendezve" (sorted) is not "Rendelésszám" (order number): two words
         self.assertFalse(s._same_word("rendezve", "rendelesszam"))
         self.assertTrue(s._same_word("kerdoiv", "kerdoivkerdeshez"))
+
+    def test_subject_search_words_beat_a_nearer_false_generic_folder(self):
+        drivers = self.DRIVERS
+        sheets = [drivers + "/adatlap_%02d.docx" % i for i in range(1, 4)]
+        uc23 = ROOT + "/08_Sales_IT/UC23"
+        sales = [uc23 + "/%s" % name for name in (
+            "kiadasi_naplo.md", "koltseg_parameterek.md", "ticketexport.csv",
+            "visszateritesek.csv")]
+        files = sheets + sales
+        shared = ("A jogosítvány, GKI-kártya és orvosi alkalmassági igazolás okmánya "
+                  "lejárata szerepel a listában.")
+        query = ("Kinek jár le a jogosítványa, GKI-kártyája vagy orvosi "
+                 "alkalmassági igazolása? Kérem a listát Excelben.")
+        out = s.propose(query, [ROOT], files, content_paths=sales,
+                        content_scores=[0.62, 0.61, 0.60, 0.59],
+                        content_texts=[shared] * 4,
+                        subject_passages=[(sheets[0], shared, 0.58)])
+        self.assertEqual(out["files"], sorted(sheets))
 
     def test_the_copy_in_the_request_s_language_comes_first(self):
         # "Whose licence or medical certificate expires soon?" on a drive with the

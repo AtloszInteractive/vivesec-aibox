@@ -184,7 +184,40 @@ class AgentTest(unittest.TestCase):
                      if (c["wording"] or {}).get("key") == "control_item_renewed_dropped"]
         self.assertEqual(control["status"], office_agent.CHECK_PASSED)
 
-    def test_an_empty_window_list_is_given_to_the_model_but_never_repaired_by_engine(self):
+    def test_a_failed_output_step_is_recovered_from_the_source_records(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        texts = load(store)
+        task = office_agent.Task(
+            "Kinek jár le valamelyik okmánya 2027. március 15-ig", store,
+            "WORK PACK", texts, lang="Hungarian", today=D(2026, 12, 15))
+        steps = [{"name": "list", "title": "Lejáró okmányok", "output": True,
+                  "status": office_agent.STEP_FAILED, "table": None}]
+        repaired = task._mend_window_rows(steps)
+        self.assertTrue(repaired)
+        self.assertEqual(steps[0]["status"], office_agent.STEP_DONE)
+        self.assertEqual([row[4] for row in store.table(steps[0]["table"])["rows"]],
+                         ["2027-01-20"])
+
+    def test_an_undated_output_is_replaced_with_the_source_window(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        texts = load(store)
+        wrong = store.query(
+            "SELECT 'adatlap.docx' AS Dokumentum, 'TF-0102' AS Torzsszam",
+            "wrong_output")
+        task = office_agent.Task(
+            "Kinek jár le valamelyik okmánya 2027. március 15-ig?", store,
+            "WORK PACK", texts, lang="Hungarian", today=D(2026, 12, 15))
+        steps = [{"name": "list", "title": "Lejáró okmányok", "output": True,
+                  "status": office_agent.STEP_DONE, "table": wrong["name"]}]
+        repaired = task._mend_window_rows(steps)
+        self.assertTrue(repaired)
+        rows = store.table(steps[0]["table"])["rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("2027-01-20", rows[0])
+
+    def test_an_empty_window_list_is_repaired_from_complete_source_records(self):
         store = TableStore()
         self.addCleanup(store.close)
         common = (
@@ -233,12 +266,19 @@ class AgentTest(unittest.TestCase):
             self.assertIn(holder, fix_prompt)
             self.assertIn(document, fix_prompt)
             self.assertIn(day.replace(". ", "-").rstrip("."), fix_prompt)
-        self.assertEqual(table["rows"], [])
+        self.assertEqual([(row[0], row[5]) for row in table["rows"]], [
+            ("Csonka Imre", "2027-01-14"),
+            ("Farkas Zoltán", "2027-02-03"),
+            ("Illés Norbert", "2027-02-26"),
+            ("Farkas Zoltán", "2027-03-17"),
+            ("Lukács Dénes", "2027-03-28"),
+        ])
+        self.assertNotIn("Gulyás Attila", [row[0] for row in table["rows"]])
         self.assertEqual(result["status"], office_agent.PARTIAL)
         failed = [control for control in result["controls"]
                   if control["status"] == office_agent.CHECK_FAILED]
         self.assertTrue(any((control.get("wording") or {}).get("key") ==
-                            "control_window_missing" for control in failed))
+                            "control_window_mended" for control in failed))
 
 
 if __name__ == "__main__":
