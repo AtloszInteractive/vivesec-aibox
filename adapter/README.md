@@ -4451,7 +4451,9 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
   (`llm.translate_query`, ADAPTER_TRANSLATE_TIMEOUT) and every search of the
   request sends it to the RAG as `alternates` (one more vector run, its words in
   the keyword search, which cannot match across languages); the first search is
-  made again with it. The weighed focus is checked (`uncertain`, `weak`) with the
+  made again with it. The RAG searches a compound question both whole and
+  clause by clause, and can split its translation too. A translation of a
+  single question cannot add independent clause searches. The weighed focus is checked (`uncertain`, `weak`) with the
   question's terms and, apart, with the translation's: a focus doubtful in either
   gives way. A failed or untrusted translation (empty, unchanged, far longer)
   leaves the search as it was. `office_focus.cross_lingual` says `{lang,

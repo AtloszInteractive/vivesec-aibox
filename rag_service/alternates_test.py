@@ -87,6 +87,13 @@ class JsonStoreTest(unittest.TestCase):
                                       source_paths=[ROOT + "/gyik.txt", ROOT + "/hr.txt"])
         self.assertEqual(spread.call_args.args[2], 0.0)
 
+    def test_dense_search_uses_scoped_spelling_repair(self):
+        typed = "beallitas"
+        with mock.patch.object(self.store, "_embed_queries",
+                               wraps=self.store._embed_queries) as embed:
+            self.store.search_context(CORPUS, typed, top_k=2)
+        self.assertEqual(["be\u00e1ll\u00edt\u00e1s"], embed.call_args.args[0])
+
     def test_empty_alternates_change_nothing(self):
         before, _ = self.store.search_context(CORPUS, QUESTION, top_k=2)
         after, debug = self.store.search_context(CORPUS, QUESTION, top_k=2, alternates=["", " "])

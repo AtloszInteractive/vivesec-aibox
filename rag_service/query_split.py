@@ -63,15 +63,20 @@ def split_question(text, mode=None):
     return [text]
 
 
-def retrieval_questions(question, alternates=(), mode=None):
-    """Full queries first, then their independently split clauses."""
-    out = []
-    for text in [question] + list(alternates or ()):
-        variants = [text] + split_question(text, mode=mode)
-        for part in variants:
-            if part and part not in out:
-                out.append(part)
-    return out or [question]
+def retrieval_questions(question, alternates=(), mode=None, repair=None):
+    """Plan dense runs from the source clauses and their translations.
+
+    A translation may add a generic follow-up or split a paraphrase differently.
+    Give translated clauses their own runs only when the original also splits.
+    Repair spelling after splitting, so repair cannot change the clause boundaries.
+    """
+    parts = split_question(question, mode=mode)
+    out = [question] + parts
+    for text in alternates or ():
+        out.append(text)
+        if len(parts) > 1:
+            out.extend(split_question(text, mode=mode))
+    return list(dict.fromkeys(repair(text) if repair else text for text in out if text)) or [question]
 
 
 def interleave(runs, limit):

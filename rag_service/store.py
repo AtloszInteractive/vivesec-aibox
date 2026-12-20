@@ -762,13 +762,13 @@ class RagStore:
             for cid in scope:
                 self._corpus_embedding_guard(cid, self._corpora.get(cid, {}).get("tenant_id", "default"))
             typed = question
-            if question and REACCENT_ACTIVE:
-                vocabulary = self._vocabulary(scope, access)
-                question = vocabulary.repair(question)
-                alternates = [vocabulary.repair(a) for a in alternates]
+            repair = self._vocabulary(scope, access).repair if REACCENT_ACTIVE else None
             # AJ16: a passage scores by the nearest of the question and its alternates.
             qvecs = [v for v in self._embed_queries(
-                query_split.retrieval_questions(question, alternates)) if v]
+                query_split.retrieval_questions(question, alternates, repair=repair)) if v]
+            if repair:
+                question = repair(question)
+                alternates = [repair(a) for a in alternates]
             candidates = []
             for doc_id, doc in self._docs.items():
                 if doc.get("corpus_id") not in scope:
