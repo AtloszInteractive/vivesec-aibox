@@ -100,6 +100,7 @@ class ReturnCategoriesTest(unittest.TestCase):
         for lang, text in (
                 ("en", "Seven of those are sizing-related, with no aggregate breakdown."),
                 ("en", "Sizing is the #1 return cause."),
+                ("en", "Two suppliers each show 1 return attributed to manufacturing defect."),
                 ("hu", "A 17 visszak\u00fcld\u00e9s k\u00f6z\u00fcl a m\u00e9retprobl\u00e9ma a leggyakoribb ok."),
                 ("hu", "A h\u00e1rom ok-kateg\u00f3ria k\u00f6z\u00fcl a m\u00e9ret volt az els\u0151."),
                 ("hu", "Az M m\u00e9ret ott 96\u2013100 cm mellb\u0151s\u00e9gnek felel meg.")):

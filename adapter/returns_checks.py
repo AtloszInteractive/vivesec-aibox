@@ -343,6 +343,7 @@ _NON_AGGREGATE_COUNT = re.compile(
     r"\s+(?:(?:reason\s+)?categor\w*|(?:ok[-\s]*|grund|arsags)?kategor\w*|"
     r"of\s+(?:those|them|these)|"
     r"(?:eze|azo)kbol|kozuluk|davon|heraf)\b")
+_PER_MEMBER = re.compile(r"\b(?:each|jeweils|hver|egyenkent|darabonkent)\b(?:\s+[^\W\d_]+){0,3}\s+$")
 _SCOPE = re.compile(r"\b(?:overall|in\s+total|based\s+on|osszesen|alapjan|insgesamt|"
                     r"auf\s+grundlage|i\s+alt|pa\s+grundlag)\b")
 _RESPECTIVELY = re.compile(r"\b(?:respectively|beziehungsweise|henholdsvis|sorrendben)\b")
@@ -381,7 +382,8 @@ def _category_numbers(line, lang):
             continue
         start, end = match.span("n")
         before, after = line[:start], count_claims.fold(line[end:])
-        if (re.search(r"(?:#\s*|\bnumber\s+)$", count_claims.fold(before))
+        folded_before = count_claims.fold(before)
+        if (_PER_MEMBER.search(folded_before) or re.search(r"(?:#\s*|\bnumber\s+)$", folded_before)
                 or re.search(r"\d(?:[., ]|\s*[-\u2013\u2014]\s*)$", before)
                 or re.match(r"[.,]\d| +\d{3}\b|\s*[-\u2013\u2014]\s*\d", after)
                 or _COUNT_UNIT.match(after) or _NON_AGGREGATE_COUNT.match(after)):
