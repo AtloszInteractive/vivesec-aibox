@@ -129,6 +129,9 @@ class ReturnCategoriesTest(unittest.TestCase):
                 [claim] = returns_checks.prose_claims(prefix + written + " adja.", facts, "hu", 24)
                 self.assertEqual(claim["fix"], "37,5%-\u00e1t (9 eset)")
         self.assertFalse(returns_checks.prose_claims(prefix + "37,5%-\u00e1t (9 eset) adja.", facts, "hu", 24))
+        self.assertFalse(returns_checks.prose_claims(prefix + "negyede felett van.", facts, "hu", 24))
+        [claim] = returns_checks.prose_claims(prefix + "fele felett van.", facts, "hu", 24)
+        self.assertEqual((claim["said"], claim["fix"]), ("fele felett", "37,5%-a (9 eset)"))
         self.assertFalse(returns_checks.prose_claims(
             "A hiba/varrsi 5 db \u00e9s sz\u00ednelt\u00e9r\u00e9s 4 db egy\u00fctt a vissz\u00e1ruk t\u00f6bb mint harmad\u00e1t adja.",
             facts, "hu", 24))

@@ -476,6 +476,8 @@ _SHARE_SCOPE = re.compile(r"\b(?:first|second|third|fourth|last|erste\w*|zweite\
                           r"els[oa]|masodik|harmadik|negyedik|forste|anden|sidste)\s*$")
 _MORE_SHARE = re.compile(r"\b(?:more\s+than|over|tobb\s+mint|mehr\s+als|mere\s+end)\s*$")
 _LESS_SHARE = re.compile(r"\b(?:less\s+than|under|kevesebb\s+mint|weniger\s+als|mindre\s+end)\s*$")
+_HU_MORE_SHARE = re.compile(r"^\s+(?:felett|folott)\b")
+_HU_LESS_SHARE = re.compile(r"^\s+alatt\b")
 _APPROX_SHARE = re.compile(r"\b(?:about|roughly|approximately|around|mintegy|korulbelul|nagyjabol|"
                            r"etwa|ungefahr|rund|omkring|cirka|ca\.?)\s*$")
 _SHARE_WITH_COUNT = re.compile(
@@ -543,13 +545,19 @@ def _share_claims(line, facts, lang, total):
             continue
         more, less = _MORE_SHARE.search(before), _LESS_SHARE.search(before)
         qualifier = more or less or _APPROX_SHARE.search(before)
-        tail = _SHARE_TAIL.match(folded[match.end():])
+        after = folded[match.end():]
+        suffix = None
+        if lang == "hu" and not (more or less):
+            more, less = _HU_MORE_SHARE.match(after), _HU_LESS_SHARE.match(after)
+            suffix = more or less
+        span_end = match.end() + (suffix.end() if suffix else 0)
+        tail = _SHARE_TAIL.match(after) if not suffix else None
         previous = re.search(r"\b([^\W\d_]+)\s+$", before[:qualifier.start()] if qualifier else before)
         if tail and not _SHARE_UNIT.fullmatch(tail[1]) and not (
                 previous and _SHARE_UNIT.fullmatch(previous[1])):
             continue  # a share of money, time or something else is not a share of cases
         start = offsets[qualifier.start() if qualifier else match.start()]
-        stop = offsets[match.end() - 1] + 1
+        stop = offsets[span_end - 1] + 1
         keys = _share_keys(line, groups, start, stop)
         if not keys:
             continue
