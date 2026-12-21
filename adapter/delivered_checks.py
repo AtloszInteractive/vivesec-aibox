@@ -236,6 +236,21 @@ def _acronyms(text):
     return {fold(word) for word in re.findall(r"\b[A-Z]{2,}\b", text)}
 
 
+def _note_text(text):
+    """Normalize the reading layer's Markdown headings and two-cell metadata rows."""
+    lines = []
+    for line in text.splitlines():
+        line = re.sub(r"^\s*#{1,6}\s+", "", line)
+        line = re.sub(r"^\s*\*\*(.+?)\*\*", r"\1", line)
+        stripped = line.strip()
+        if stripped.startswith("|") and stripped.endswith("|"):
+            cells = [cell.strip().strip("*_ ") for cell in stripped[1:-1].split("|")]
+            if len(cells) == 2 and all(cells) and not re.fullmatch(r"[:-]+", cells[0]):
+                line = ": ".join(cells)
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def _observation_sections(text):
     block = None
     for line in text.splitlines():
@@ -283,9 +298,10 @@ def _observation_gaps(request, lang, tables, sources, extraction, store):
     for item in extraction:
         if item.get("subject") and _RECOMMENDATION.search(fold(item.get("quote"))):
             by_document[item.get("document")].append(item)
-    metadata = _note_metadata(store, {path for path, text in sources if _OBSERVATION.search(fold(text))})
     notes = {}
-    for path, original in sources:
+    source_notes = [(path, _note_text(text)) for path, text in sources]
+    metadata = _note_metadata(store, {path for path, text in source_notes if _OBSERVATION.search(fold(text))})
+    for path, original in source_notes:
         body = fold(original)
         sections = list(_observation_sections(original))
         # A note's signature/header date, not a due date embedded in the recommendation.

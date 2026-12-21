@@ -75,8 +75,10 @@ class DeliveredChecksTest(unittest.TestCase):
     def test_latest_notes_require_concrete_coverage_for_the_right_subject(self):
         sources = [
             ("older.txt", "Employee: Dana Rios\nDate: 2030-07-12\nObservations\nOutdated modeling skills."),
-            ("latest.txt", "Employee: Dana Rios\nDate: 2030-08-14\nObservations\nExcellent SQL skills; "
-                           "reports delays after deadlines.\nRecommendation: Continue."),
+            ("latest.txt", "# Weekly note\n| | |\n| --- | --- |\n"
+                           "| **Employee** | Dana Rios |\n| **Date** | 2030-08-14 |\n"
+                           "**Observations**\nExcellent SQL skills; reports delays after deadlines.\n"
+                           "## Recommendation: Continue."),
             ("another.txt", "Employee: Sam Lee\nDate: 2030-08-15\nObservations\nThorough documentation.")]
         question = "Write an evaluation summary based on the mentors' notes."
         wrong = result(question, ["Employee", "Evaluation"], [
