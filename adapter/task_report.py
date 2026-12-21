@@ -3025,7 +3025,8 @@ def editor_prompt(report, result, items):
     if wants_management_summary(report["request"]):
         lines += ["Deliver the requested management summary in the JSON summary field, even "
                   "for a partial result. State the key computed figures as shown in the "
-                  "final tables and what they mean. Do not invent causes or claim that "
+                  "final tables, without rounding away currency decimals, and what they "
+                  "mean. Do not invent causes or claim that "
                   "failed controls passed.", ""]
     lines.append("STATUS: %s" % report["status"])
     if report["stopped"] or report.get("stop_code"):

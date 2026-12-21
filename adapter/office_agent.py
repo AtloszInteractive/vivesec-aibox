@@ -3352,6 +3352,12 @@ class Task:
 
     def _run_step(self, step, done):
         system = ANALYST.replace("{lang}", self.lang).replace("{functions}", FUNCTION_HELP)
+        if task_report.wants_management_summary(self.request):
+            system += ("\nFor the report's summary, keep the exact compared source amounts "
+                       "and their difference, including fractional currency units, unless the "
+                       "request explicitly asks to round them. Do not round a copied amount "
+                       "to whole currency units. Show a relative change through the percent "
+                       "format, not by changing the precision of the amounts.")
         if llm.strict():
             system += STRICT_LABEL_RULE.replace("{lang}", self.lang)
         user = self._analyst_prompt(step, done)
