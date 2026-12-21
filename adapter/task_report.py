@@ -1205,6 +1205,21 @@ TEXT = {
         "{table}: a munkavállalói összegek megegyeznek az elszámolások saját összesítőjével",
         "{table}: medarbejdernes totaler stemmer med hver opgørelses egen total",
         "{table}: die Mitarbeitersummen stimmen mit der Summe der jeweiligen Abrechnung überein"),
+    "publication_corrections_title": (
+        "Verified publication corrections", "Forrásból igazolt javítások",
+        "Verificerede rettelser i publikationer", "Belegte Korrekturen in Publikationen"),
+    "publication_corrections_headers": (
+        "Correction|Service|Published value|Reference value|Document to correct|Reference document",
+        "Javítás|Szolgáltatás|Közzétett érték|Irányadó érték|Javítandó dokumentum|Irányadó dokumentum",
+        "Rettelse|Ydelse|Offentliggjort værdi|Referenceværdi|Dokument til rettelse|Referencedokument",
+        "Korrektur|Leistung|Veröffentlichter Wert|Referenzwert|Zu korrigierendes Dokument|Referenzdokument"),
+    "publication_correction_price": ("Price", "Ár", "Pris", "Preis"),
+    "publication_correction_hours": ("Opening hours", "Rendelési idő", "Åbningstider", "Öffnungszeiten"),
+    "control_publication_corrections": (
+        "The engine rebuilt the correction list from verified source values; other changes are not ruled out.",
+        "A rendszer forrásból igazolt értékekből állította helyre a javítási listát; további eltérések nem zárhatók ki.",
+        "Systemet gendannede rettelseslisten fra verificerede kildeværdier; andre ændringer kan ikke udelukkes.",
+        "Die Korrekturliste wurde aus belegten Quellenwerten erstellt; weitere Änderungen sind nicht ausgeschlossen."),
     "expense_audit_title": (
         "Expense audit findings", "Költségelszámolási ellenőrzés megállapításai",
         "Resultater af udgiftskontrollen", "Feststellungen der Reisekostenprüfung"),

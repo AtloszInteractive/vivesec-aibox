@@ -166,6 +166,7 @@ import group_checks
 import identifier_forms
 import item_checks
 import latest_records
+import publication_checks
 import tolerance_checks
 import llm
 import office_extract
@@ -3977,7 +3978,7 @@ class Task:
                          "request needs, computed without them: %s" % "; ".join(self.missing)}
         self._file_totals()
         self._restore_checklist(steps)
-        if not self._reconcile_expense_audit(steps):
+        if not (self._reconcile_publications(steps) or self._reconcile_expense_audit(steps)):
             self._item_checks(steps)
             self._trim_clear_rows(steps)
             self._mend_missing_receipts(steps)
@@ -3985,6 +3986,39 @@ class Task:
             self._content_checks(steps)
         self._content_gate()
         return self.result(steps)
+
+    def _reconcile_publications(self, steps):
+        """Publish only source-proven corrections, not speculative comparisons."""
+        if self.plan is None or self._waiting() or self.sample or self.before or \
+                self._recipe_outputs() or self.cancel.is_set() or not publication_checks.asked(self.request):
+            return False
+        findings = publication_checks.findings(self._reference_sources(), self.sources)
+        if not findings:
+            return False
+        lang = spelling.lang_code(self.lang) or "en"
+        title = task_report.phrase("publication_corrections_title", lang)
+        headers = task_report.phrase("publication_corrections_headers", lang).split("|")
+        rows = [[task_report.phrase("publication_correction_" + kind, lang), service,
+                 old, new, _file_name(path), _file_name(reference)]
+                for kind, service, old, new, path, reference in findings]
+        sql = "SELECT " + ", ".join('NULL AS "%s"' % header for header in headers) + " WHERE 0"
+        try:
+            made = self.store.query(sql, "publication_corrections")
+            self.store.append_rows(made["name"], rows)
+        except TableError:
+            return False
+        for step in steps:
+            step["output"] = False
+        steps.append({"name": made["name"], "title": title, "task": title, "uses": [],
+                      "output": True, "status": STEP_DONE, "table": made["name"],
+                      "rows": len(rows), "attempts": 1, "sql": None, "percent": [], "error": None})
+        self.plan.update(summary="", assumptions=[], not_covered=[])
+        self.controls[:] = [{"name": "publication_corrections", "rule": title, "engine": True,
+                             "wording": {"key": "control_publication_corrections"},
+                             "rows": len(rows), "status": CHECK_PASSED}]
+        if not self.stop or self.stop["code"] == "check_failed":
+            self.stop = {"code": "incomplete", "message": "correction list rebuilt from source records"}
+        return True
 
     def _reconcile_expense_audit(self, steps):
         """Keep the checklist and its derived summaries on the same verified evidence."""
