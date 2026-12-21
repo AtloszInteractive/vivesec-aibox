@@ -216,6 +216,75 @@ class DeterministicResultTest(StoreCase):
         self.assertEqual(tables["Measurements outside tolerance"], [["MM-310", "+23 V", "±2 V"]])
         self.assertEqual(tables["Instrument status"], [["MM-310", "+23 V", "±2 V", "Yes"]])
 
+    def test_mend_sparse_exception_list_without_adding_rows_to_due_overview(self):
+        texts = TEXTS + [pdf("MM-311", "JK-0360", "±0.5 °C", ["-0.9 °C"])]
+        model = ScriptedModel(
+            plan(step("exceptions", "find exceptions", uses=["nyilvantartas"],
+                      output=True, title="Tűrésen kívüli eltérésű eszközök"),
+                 step("overview", "show due instruments", uses=["nyilvantartas"],
+                      output=True, title="Lejáró kalibrációk tűrésen kívüli jelöléssel")),
+            sql('''SELECT 'MM-310' AS "Eszköz azonosító", 'NEM FELELT MEG' AS "Eredmény",
+                   'JK-0355_MM-310.pdf' AS "Tanúsítvány forrása"'''),
+            sql('''SELECT azonosito AS "Eszköz ID", 'MEGFELELT' AS "Tanúsítványi eredmény"
+                   FROM nyilvantartas WHERE azonosito = 'MM-306' '''),
+            json.dumps({"cause": "no SQL correction", "fixes": []}))
+        result = office_agent.run("Melyik eszköz van tűrésen kívül?",
+                                  self.store, "WORK PACK", texts, model=model,
+                                  lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        details, overview = result["tables"]
+        self.assertEqual(details["columns"][-1], "Mért eltérés")
+        self.assertEqual(details["rows"], [
+            ["MM-310", "NEM FELELT MEG", "JK-0355_MM-310.pdf", "+23 V / ±2 V"],
+            ["MM-311", "NEM FELELT MEG", "JK-0360_MM-311.pdf", "-0.9 °C / ±0.5 °C"]])
+        self.assertEqual(overview["rows"], [["MM-306", "MEGFELELT"]])
+        self.assertIn("item_tolerance_mended", [c["name"] for c in result["controls"]])
+
+    def test_combined_overview_separates_exception_question_and_deviation(self):
+        model = ScriptedModel(
+            plan(step("overview", "show due calibration and exceptions", uses=["nyilvantartas"],
+                      output=True, title="Lejáró kalibrációk tűrésen kívüli jelöléssel")),
+            sql('''SELECT azonosito AS "Eszköz ID", 'Nem' AS "Tűrésen kívüli eltérés?",
+                   NULL AS "Tűrésen kívüli eltérés leírása"
+                   FROM nyilvantartas WHERE azonosito = 'MM-306' '''),
+            json.dumps({"cause": "no SQL correction", "fixes": []}))
+        result = office_agent.run("Melyik eszköz van tűrésen kívül?", self.store, "WORK PACK",
+                                  TEXTS, model=model, lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["tables"][0]["rows"], [
+            ["MM-306", "Nem", None], ["MM-310", "Igen", "+23 V / ±2 V"]])
+
+    def test_combined_overview_uses_boolean_values_and_distinguishes_certificate_verdict(self):
+        model = ScriptedModel(
+            plan(step("overview", "show due calibration and exceptions", uses=["nyilvantartas"],
+                      output=True, title="Kalibrálási esedékesség és eltérés áttekintése")),
+            sql('''SELECT azonosito AS "Eszköz ID", 'MEGFELELT' AS Tanusitvany_eredmenye,
+                   'Nem' AS Turesen_kivuli_elteres, NULL AS Elteres_ertek,
+                   NULL AS Megengedett_eltures
+                   FROM nyilvantartas WHERE azonosito = 'MM-306' '''),
+            json.dumps({"cause": "no SQL correction", "fixes": []}))
+        result = office_agent.run("Melyik eszköz van tűrésen kívül?", self.store, "WORK PACK",
+                                  TEXTS, model=model, lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual(result["tables"][0]["rows"], [
+            ["MM-306", "MEGFELELT", "Nem", None, None],
+            ["MM-310", "NEM FELELT MEG", "Igen", "+23 V", "±2 V"]])
+
+    def test_blank_verdict_is_corrected_even_when_both_figures_are_present(self):
+        model = ScriptedModel(
+            plan(step("exceptions", "find exceptions", uses=["nyilvantartas"],
+                      output=True, title="Measurements outside tolerance")),
+            sql('''SELECT 'MM-310' AS "Instrument ID", '+23 V' AS "Deviation",
+                   '±2 V' AS "Tolerance", NULL AS "Calibration Result"
+                   UNION ALL SELECT 'MM-306', '+0.04 mm', '±0.05 mm', NULL'''),
+            json.dumps({"cause": "no SQL correction", "fixes": []}))
+        result = office_agent.run("Which instruments are out of tolerance?",
+                                  self.store, "WORK PACK", TEXTS, model=model,
+                                  lang="English", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertEqual([row[-1] for row in result["tables"][0]["rows"]], ["FAILED", None])
+        self.assertIn("item_tolerance_mended", [c["name"] for c in result["controls"]])
+
     def test_an_empty_tolerance_table_is_rebuilt_from_measured_values(self):
         model = ScriptedModel(
             plan(step("out", "devices out of tolerance", uses=["nyilvantartas"],

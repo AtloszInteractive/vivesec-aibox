@@ -33,7 +33,7 @@ MAX_ITEMS = 20
 
 # A label of a tolerance (folded, four languages).
 _TOLERANCE = re.compile(
-    r"\btures|toleran|megengedett (?:elteres|hiba)|hibahatar|permissible|"
+    r"\b(?:el)?tures|toleran|megengedett (?:elteres|hiba)|hibahatar|permissible|"
     r"maximum (?:permissible )?error|\bmpe\b|accuracy|fehlergrenze|zulassige abweichung|"
     r"tilladt afvigelse|maksimal fejl|noyagtighed")
 # A label of a deviation column.
@@ -51,7 +51,14 @@ _OUTSIDE = re.compile(
     r"\bout of tolerance\b|\boutside (?:the )?tolerance\b|"
     r"\btures(?:en)? kivul\w*\b|\bausserhalb der toleranz\b|"
     r"\buden for tolerance\w*\b")
+# A mixed overview can mention exceptions in its title without being their list.
+_OVERVIEW = re.compile(
+    r"\b(?:attekintes\w*|overview|ubersicht\w*|oversigt\w*|jelolessel|markering\w*|"
+    r"kennzeichnung\w*|flag(?:s|ged)?|combined)\b|\blejaro\b|\bdue\b|\bfallig\w*\b")
+_VERDICT = re.compile(
+    r"\b(?:eredmeny\w*|minosites\w*|verdict|result|outcome|ergebnis|resultat|vurdering)\b")
 _NO = re.compile(r"^(?:no|nem|nein|nej|false|0)$")
+_YES = re.compile(r"^(?:yes|igen|ja|true|1)$")
 _PASS = re.compile(r"\b(?:megfelelt|megfelel|passed?|ok|valid|bestanden|godkendt)\b")
 _FAIL = re.compile(r"\b(?:nem felelt|nem megfelel|failed?|fail|not passed|nicht bestanden|"
                    r"ikke godkendt)\b")
@@ -298,13 +305,19 @@ def points(store, texts, skip=(), earlier=()):
     return sorted(found, key=lambda point: point["item"])[:MAX_ITEMS]
 
 
+def _flag_values(output, index):
+    values = {latest_records.fold(str(row[index])).strip() for row in output.get("rows") or ()
+              if index < len(row) and row[index] not in (None, "")}
+    return bool(values and all(_YES.fullmatch(value) or _NO.fullmatch(value) for value in values))
+
+
 def result_columns(output):
     """The deviation, tolerance and exception flag columns, where identifiable."""
     deviation, tolerance, flag = None, None, None
     for index, value in enumerate(output.get("columns", ())):
-        header = latest_records.fold(value).replace("-", " ")
+        header = re.sub(r"[-_]", " ", latest_records.fold(value)).strip()
         rest = _OUTSIDE.sub("", header).strip()
-        if not rest and header.strip():
+        if rest != header and (not rest or header.endswith("?") or _flag_values(output, index)):
             flag = index
         elif _TOLERANCE.search(rest):
             tolerance = index if tolerance is None else tolerance
@@ -315,21 +328,26 @@ def result_columns(output):
 
 def detail_tables(outputs):
     """Prefer explicit exception lists to broader overviews with a yes/no flag."""
-    details, candidates = [], []
+    details, overviews, candidates = [], [], []
     for output in outputs:
         deviation, tolerance, flag = result_columns(output)
-        title = latest_records.fold(output["name"]).replace("-", " ")
+        title = re.sub(r"[-_]", " ", latest_records.fold(output["name"]))
         if (deviation is not None and tolerance is not None and flag is None) or (
                 _OUTSIDE.search(title) and flag is None):
-            details.append(output)
+            (overviews if _OVERVIEW.search(title) else details).append(output)
         if _ASKED.search(title) or any(i is not None for i in (deviation, tolerance, flag)):
             candidates.append(output)
-    return details or candidates[-1:]
+    return details or overviews or candidates[-1:]
+
+
+def verdict_column(output):
+    """An explicit result column, not an instrument's general status."""
+    return next((i for i, label in enumerate(output.get("columns", ()))
+                 if _VERDICT.search(latest_records.fold(label).replace("_", " "))), None)
 
 
 def false_flag(value):
     return value in (None, "") or _NO.fullmatch(latest_records.fold(str(value)).strip()) is not None
-
 
 
 def missing(found, outputs):
@@ -372,18 +390,24 @@ def incomplete(found, outputs):
 
 
 def false_pass(found, outputs):
-    """Points whose row passes or denies the computed tolerance error."""
+    """Points whose row passes or leaves an explicit tolerance verdict unfilled."""
     out = []
-    tables = [(output, result_columns(output)[2]) for output in outputs or ()]
+    details = detail_tables(outputs or ())
+    tables = []
+    for output in outputs or ():
+        flag = result_columns(output)[2]
+        verdict = verdict_column(output) if flag is not None or output in details else None
+        tables.append((output, flag, verdict))
     for point in found or ():
-        for output, flag in tables:
+        for output, flag, verdict in tables:
             for row in output.get("rows") or ():
                 if point["item"] not in latest_records._named(
                         " | ".join(str(value) for value in row), {point["item"]}):
                     continue
                 cells = [item_checks.fold(value) for value in row
                          if value not in (None, "")]
-                if (flag is not None and flag < len(row) and false_flag(row[flag])) or any(
+                if (flag is not None and flag < len(row) and false_flag(row[flag])) or (
+                        verdict is not None and verdict < len(row) and row[verdict] in (None, "")) or any(
                         _PASS.search(cell) and not _FAIL.search(cell) for cell in cells):
                     out.append(point)
                     break

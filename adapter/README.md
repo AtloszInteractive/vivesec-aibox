@@ -3642,8 +3642,10 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   certificate's or the item's register row's "±2 V", the same unit; a superseded
   certificate left out; a deviation equal to the tolerance is within it), and a result
   that omits such an item fails (`control_tolerance_missing`). A dedicated exception
-  table is checked independently of any overview: the engine can add the missing
-  measured values and correct negative exception flags in existing overview rows.
+  table is checked independently of any overview: the engine can restore missing
+  exception rows and, if needed, add a column for the measured deviation and limit.
+  It also corrects inconsistent flags and fills blank calibration verdicts for
+  verified exceptions.
   Results repaired this way remain partial.
   AL8 (test 22, O1: a renewed licence under a new number;
   `renewed_items.py`): a row's date tied to its source record (a validity column's

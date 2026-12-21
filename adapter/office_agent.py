@@ -4457,9 +4457,12 @@ class Task:
                   "German": "NICHT BESTANDEN"}.get(self.lang, "FAILED")
         yes = {"Hungarian": "Igen", "Danish": "Ja", "German": "Ja"}.get(self.lang, "Yes")
         repaired = []
+        details = tolerance_checks.detail_tables(outputs)
         for point in bad:
             for output in outputs:
                 _, _, flag = tolerance_checks.result_columns(output)
+                verdict = tolerance_checks.verdict_column(output) if flag is not None or \
+                    output in details else None
                 for row_index, row in enumerate(output["rows"]):
                     if point["item"] not in latest_records._named(
                             " | ".join(str(value) for value in row), {point["item"]}):
@@ -4468,6 +4471,8 @@ class Task:
                         folded = item_checks.fold(value)
                         if column == flag and tolerance_checks.false_flag(value):
                             replacement = yes
+                        elif column == verdict and value in (None, ""):
+                            replacement = failed
                         elif tolerance_checks._PASS.search(folded) and not \
                                 tolerance_checks._FAIL.search(folded):
                             replacement = failed
@@ -4513,16 +4518,32 @@ class Task:
         yes = {"Hungarian": "Igen", "Danish": "Ja", "German": "Ja"}.get(self.lang, "Yes")
         folded = [latest_records.fold(header) for header in output["columns"]]
 
-        def column(pattern):
+        def column(pattern, except_index=None):
             return next((index for index, header in enumerate(folded)
-                         if re.search(pattern, header)), None)
+                         if index != except_index and re.search(pattern, header)), None)
 
         item_column = column(r"\b(?:id|identifier|kennung)\b|azonosit")
         if item_column is None:
             item_column = column(r"eszkoz|device|instrument")
         deviation_column, tolerance_column, flag = tolerance_checks.result_columns(output)
-        document_column = column(r"tanusit|certificate|jegyzokonyv|dokument|document|file|fajl")
-        status_column = column(r"eredmeny|allapot|verdict|status|stand|result")
+        if points and item_column is not None and deviation_column is None:
+            label = {"Hungarian": "Mért eltérés", "Danish": "Målt afvigelse",
+                     "German": "Gemessene Abweichung"}.get(self.lang, "Measured deviation")
+            try:
+                key = self.store.append_result_column(output["table"], label)
+            except TableError:
+                pass
+            else:
+                deviation_column = len(output["columns"])
+                output["columns"].append(label)
+                output["keys"].append(key)
+                for row in output["rows"]:
+                    row.append(None)
+        status_column = tolerance_checks.verdict_column(output)
+        if status_column is None:
+            status_column = column(r"allapot|status|stand")
+        document_column = column(r"tanusit|certificate|jegyzokonyv|dokument|document|file|fajl",
+                                 except_index=status_column)
         repaired = []
         for point in points:
             token = point["item"]
@@ -5650,7 +5671,7 @@ class Task:
                 point["item"], point["deviation"], point["tolerance"])
                 for point in false_pass)
             add("item_tolerance_pass_" + title, "control_tolerance_pass",
-                "%s: out-of-tolerance rows carry a passing verdict: %s" % (
+                "%s: out-of-tolerance rows have a missing or inconsistent verdict: %s" % (
                     title, items), len(false_pass), table=title, items=items)
             findings[-1]["hint"] = \
                 "A measured deviation outside the tolerance is a failed result even when " \
