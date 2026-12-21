@@ -3944,6 +3944,16 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TEMPLATE_MAX_ROWS` | `5000` | Rows one data range of a filled sample workbook may get (1..100000); a longer engine table falls back to the own report (`too_many_rows`). |
 | `ADAPTER_PPTX_MAX_SLIDES` | `30` | Slides of one presentation the adapter writes (1..200; E32 S5): a saved chat answer, or a task's result as PPTX; a longer deck is cut (the cover and the sources slide stay; the continuation slides of a long table go first, the notice `rows_cut` says how many rows are not shown, `slides_cut` how many slides went). |
 
+### Publication corrections
+
+For tasks asking which documents still publish outdated prices or opening hours,
+the adapter can rebuild a correction list from an unambiguous price list and dated
+schedule in the work pack. It pairs exact service headings with explicit prices in
+the same currency and checks published hours against the explicitly superseded
+schedule. The list retains both document references and the published value.
+A rebuilt list is partial: unrecognized document layouts or ambiguous references
+are not evidence that there are no other corrections.
+
 ### Scheduled tasks (F2, R-M12)
 
 A finished and **approved** task can run again by itself (`recurrence.py`,
