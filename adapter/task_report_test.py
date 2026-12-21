@@ -91,6 +91,63 @@ def table_headers(document):
     return headers
 
 
+class ManagementSummaryTest(unittest.TestCase):
+    def result(self, **extra):
+        data = fake_result(lang="English", request="Compare turnover. Write a management summary.",
+                           controls=[], steps=[], methods=[], recipes=[], parameters=[], tables=[
+            {"name": "Turnover", "columns": ["Current HUF", "Prior HUF", "Change %"],
+             "formats": [None, None, "percent:1"], "rows": [[516.27, 1000, -0.48373]]},
+        ])
+        data.update(extra)
+        return data
+
+    def test_missing_editor_summary_uses_displayed_figures_and_is_partial(self):
+        result = self.result()
+        report = tr.describe(result)
+        self.assertIn("Current HUF: 516.27", report["summary"])
+        self.assertIn("Prior HUF: 1,000", report["summary"])
+        self.assertIn("Change %: -48.4%", report["summary"])
+        self.assertEqual(report["tables"][0]["rows"][0][-1], -0.48373)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(report["stop_code"], "report_summary")
+
+    def test_editor_summary_survives_and_resolves_obsolete_planning_note(self):
+        result = self.result(plan={"not_covered": ["The management summary is not a SQL step.",
+                                                    "The source lacks weekly data."]})
+        summary = "Turnover fell from 1,000 HUF to 516.27 HUF (-48.4%)."
+        calls = []
+
+        def model(system, user, **kwargs):
+            calls.append(user)
+            return editor(title="Turnover", summary=summary, sections=[])
+
+        report = tr.describe(result, model)
+        self.assertIn("requested management summary in the JSON summary field", calls[0])
+        self.assertEqual(report["summary"], summary)
+        self.assertEqual(report["not_covered"], ["The source lacks weekly data."])
+        self.assertEqual(result["status"], "done")
+
+    def test_recovery_keeps_failed_control_and_does_not_summarize_working_rows(self):
+        error = {"code": "check_failed", "message": "Control failed"}
+        result = self.result(status="partial", error=error)
+        self.assertEqual(tr.describe(result)["stop_code"], "check_failed")
+        self.assertEqual(result["error"], error)
+        result["tables"][0]["working"] = True
+        self.assertEqual(tr.describe(result)["summary"], "")
+
+    def test_explicit_summary_requests_are_recognized_in_each_language(self):
+        for request in ("Write an executive summary.", "Írj vezetői összefoglalót.",
+                        "Skriv et ledelsesresumé.",
+                        "Eine Zusammenfassung für die Geschäftsleitung, bitte."):
+            with self.subTest(request=request):
+                self.assertTrue(tr.wants_management_summary(request))
+
+    def test_requests_without_a_management_summary_keep_existing_behavior(self):
+        result = self.result(request="Compare turnover.")
+        self.assertEqual(tr.describe(result)["summary"], "")
+        self.assertEqual(result["status"], "done")
+
+
 class NumberTest(unittest.TestCase):
     def test_numbers_are_found_with_identifiers_dates_and_suffixes_left_out(self):
         found = [(written, body, scale) for _, _, written, body, scale in tr.numbers_in(

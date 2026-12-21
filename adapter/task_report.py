@@ -129,7 +129,7 @@ FULL, EXTRACT, WORKBOOK, EMPTY = "full", "extract", "workbook", "empty"
 ROLE_DETAIL = "detail"
 
 DONE, PARTIAL, FAILED, QUESTION = "done", "partial", "failed", "question"
-STOP_CODES = ("prose_total", "model_error", "model_timeout", "model_context", "cancelled", "model_call_limit",
+STOP_CODES = ("report_summary", "prose_total", "model_error", "model_timeout", "model_context", "cancelled", "model_call_limit",
               "time_limit",
               "data_missing", "plan_invalid", "check_failed", "incomplete", "unverified",
               "refine_unverified", "refine_dropped", "no_text", "assumed", "letter_template")
@@ -148,6 +148,14 @@ class ReportError(Exception):
 # -- the fixed texts ---------------------------------------------------------------
 
 TEXT = {
+    "summary_from_tables": ("The calculated figures show: {figures}.",
+                            "A számítás eredménye: {figures}.",
+                            "De beregnede tal viser: {figures}.",
+                            "Die Berechnung ergibt: {figures}."),
+    "stop_report_summary": ("The requested management summary was not written by the editor.",
+                            "A szerkesztő nem írta meg a kért vezetői összefoglalót.",
+                            "Redaktøren skrev ikke det ønskede ledelsesresumé.",
+                            "Die gewünschte Zusammenfassung für die Leitung wurde nicht verfasst."),
     "task_result": ("Task result", "A feladat eredménye", "Opgavens resultat",
                     "Ergebnis der Aufgabe"),
     "status_done": ("Every step of the task was computed.",
@@ -2997,6 +3005,16 @@ def distinct_counts(table, max_columns=6):
     return out[:max_columns]
 
 
+_MANAGEMENT_SUMMARY = re.compile(
+    r"\b(?:(?:executive|management)[ -]+summary|vezetői\s+összefoglaló\w*|"
+    r"ledelsesresum[ée]\w*|(?:management|executive)[ -]?zusammenfassung\w*|"
+    r"zusammenfassung\s+für\s+die\s+(?:geschäfts)?leitung)\b", re.I)
+
+
+def wants_management_summary(request):
+    return bool(_MANAGEMENT_SUMMARY.search(str(request or "")))
+
+
 def editor_prompt(report, result, items):
     lang = report["lang"]
     lines = ["REQUEST:", str(report["request"] or ""), ""]
@@ -3004,6 +3022,12 @@ def editor_prompt(report, result, items):
         # W5: the result answers the original request with the REQUEST's change
         lines += ["ORIGINAL REQUEST (the REQUEST refines its result; the text covers the "
                   "whole result, not only the change):", str(result["refines_request"]), ""]
+    if wants_management_summary(report["request"]):
+        lines += ["Deliver the requested management summary in the JSON summary field, even "
+                  "for a partial result. State the key computed figures as shown in the "
+                  "final tables, without rounding away currency decimals, and what they "
+                  "mean. Do not invent causes or claim that "
+                  "failed controls passed.", ""]
     lines.append("STATUS: %s" % report["status"])
     if report["stopped"] or report.get("stop_code"):
         lines.append("STOPPED: %s" % phrase(
@@ -3772,6 +3796,45 @@ def _settle_identifier_claims(report, result, found):
     return wrong
 
 
+def _management_summary(report, result):
+    if report["status"] not in (DONE, PARTIAL) or not wants_management_summary(report["request"]):
+        return
+    lang = report["lang"]
+    if not report["summary"]:
+        # A compact result can be summarized verbatim. Never sample a detail list or
+        # infer trends, totals or units from an intermediate table.
+        for table in report["tables"]:
+            if table["working"] or not 1 <= len(table["rows"]) <= 3 or len(table["columns"]) > 12:
+                continue
+            formats = column_formats(table)
+            if not any(fmt.startswith(("percent:", "points:")) for fmt in formats):
+                continue
+            figures = []
+            for row in table["rows"]:
+                parts = [f"{label}: {display(value, fmt, lang)}"
+                         for label, value, fmt in zip(table["columns"], row, formats)
+                         if _is_number(value) and label]
+                if parts:
+                    label = row[0] if isinstance(row[0], str) else ""
+                    figures.append((label + " – " if label else "") + ", ".join(parts))
+            joined = "; ".join(figures)
+            if joined and len(joined) <= 600:
+                report["summary"] = phrase("summary_from_tables", lang, figures=joined)
+                report["editor"]["summary_from_tables"] = True
+                break
+        result["status"] = PARTIAL
+        report.update(status=PARTIAL, status_line=phrase("status_partial", lang))
+        if not result.get("error"):
+            message = phrase("stop_report_summary", lang)
+            result["error"] = {"code": "report_summary", "message": message}
+            report.update(stop_code="report_summary", stopped=message)
+    if report["summary"]:
+        report["not_covered"] = [note for note in report["not_covered"]
+                                 if not (wants_management_summary(note) and
+                                         re.search(r"\b(?:sql|pro[sz][ae]|steps?|lépés\w*)\b",
+                                                   note, re.I))]
+
+
 def describe(result, model=None, lang=None, store=None, texts=(), background=""):
     """The report description of an office agent result (see the module doc).
     `store` (the task's tablestore) and `texts` ([(path, text)] of the documents) widen
@@ -3889,6 +3952,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     _spell(report, result, model, store, texts, labels=list(edited) + planned)
     _mark_scripts(report, result, store, texts, engine=True)
     _mark_instructions(report, result, store, texts)
+    _management_summary(report, result)
     _screen_texts(report)
     return report
 
