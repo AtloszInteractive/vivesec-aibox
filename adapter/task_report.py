@@ -149,13 +149,13 @@ class ReportError(Exception):
 
 TEXT = {
     "summary_from_tables": ("The calculated figures show: {figures}.",
-                            "A sz?m?t?s eredm?nye: {figures}.",
+                            "A számítás eredménye: {figures}.",
                             "De beregnede tal viser: {figures}.",
                             "Die Berechnung ergibt: {figures}."),
     "stop_report_summary": ("The requested management summary was not written by the editor.",
-                            "A szerkeszt? nem ?rta meg a k?rt vezet?i ?sszefoglal?t.",
-                            "Redakt?ren skrev ikke det ?nskede ledelsesresum?.",
-                            "Die gew?nschte Zusammenfassung f?r die Leitung wurde nicht verfasst."),
+                            "A szerkesztő nem írta meg a kért vezetői összefoglalót.",
+                            "Redaktøren skrev ikke det ønskede ledelsesresumé.",
+                            "Die gew?nschte Zusammenfassung für die Leitung wurde nicht verfasst."),
     "task_result": ("Task result", "A feladat eredménye", "Opgavens resultat",
                     "Ergebnis der Aufgabe"),
     "status_done": ("Every step of the task was computed.",
@@ -3006,9 +3006,9 @@ def distinct_counts(table, max_columns=6):
 
 
 _MANAGEMENT_SUMMARY = re.compile(
-    r"\b(?:(?:executive|management)[ -]+summary|vezet?i\s+?sszefoglal?\w*|"
-    r"ledelsesresum[?e]\w*|(?:management|executive)[ -]?zusammenfassung\w*|"
-    r"zusammenfassung\s+f?r\s+die\s+(?:gesch?fts)?leitung)\b", re.I)
+    r"\b(?:(?:executive|management)[ -]+summary|vezetői\s+összefoglaló\w*|"
+    r"ledelsesresum[ée]\w*|(?:management|executive)[ -]?zusammenfassung\w*|"
+    r"zusammenfassung\s+für\s+die\s+(?:geschäfts)?leitung)\b", re.I)
 
 
 def wants_management_summary(request):
@@ -3830,7 +3830,7 @@ def _management_summary(report, result):
     if report["summary"]:
         report["not_covered"] = [note for note in report["not_covered"]
                                  if not (wants_management_summary(note) and
-                                         re.search(r"\b(?:sql|pro[sz][ae]|steps?|l?p?s\w*)\b",
+                                         re.search(r"\b(?:sql|pro[sz][ae]|steps?|lépés\w*)\b",
                                                    note, re.I))]
 
 

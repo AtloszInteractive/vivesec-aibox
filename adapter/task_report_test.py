@@ -135,6 +135,13 @@ class ManagementSummaryTest(unittest.TestCase):
         result["tables"][0]["working"] = True
         self.assertEqual(tr.describe(result)["summary"], "")
 
+    def test_explicit_summary_requests_are_recognized_in_each_language(self):
+        for request in ("Write an executive summary.", "Írj vezetői összefoglalót.",
+                        "Skriv et ledelsesresumé.",
+                        "Eine Zusammenfassung für die Geschäftsleitung, bitte."):
+            with self.subTest(request=request):
+                self.assertTrue(tr.wants_management_summary(request))
+
     def test_requests_without_a_management_summary_keep_existing_behavior(self):
         result = self.result(request="Compare turnover.")
         self.assertEqual(tr.describe(result)["summary"], "")
