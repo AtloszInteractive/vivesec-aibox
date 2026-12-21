@@ -3283,6 +3283,10 @@ controls passed and whose content the engine's own checks (`task_checks.py`, no
 model) found complete; anything else is `partial`, with the reason in the report's
 control list and stop line, worded by the code in EN, HU, DA and DE:
 
+- An explicitly requested management summary is written in the report from the final tables,
+  not planned as SQL prose or omitted just because a control failed. If the editor leaves it
+  empty, the report can show the displayed figures of a compact percentage comparison as a
+  fallback. This does not clear an existing stop or mark the result done.
 - the delivered-result gate (`delivered_checks.py`) also inspects the final tables rather
   than accepting a successful aggregate or count as proof of the detail. For priced
   rows from a numbered log it checks source entry references against the matching log

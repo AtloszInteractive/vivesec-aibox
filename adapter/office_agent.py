@@ -2734,6 +2734,12 @@ class Task:
                   .replace("{max_steps}", str(self.limits.max_steps)))
         if self.prose:
             system += PLANNER_PROSE_RULE
+        if task_report.wants_management_summary(self.request):
+            system += ("\nThe report editor writes the requested management summary from the "
+                       "final tables. Keep its figures in output steps and do not list the "
+                       "summary under not_covered or write it in SQL. For relative change, "
+                       "plan a control reconciling the two amounts and the ratio "
+                       "(new minus prior, divided by prior); percentage display is separate.")
         if llm.strict():
             system += STRICT_LABEL_RULE.replace("{lang}", self.lang)
         return system + ("\n\n" + self.background if self.background else "")
