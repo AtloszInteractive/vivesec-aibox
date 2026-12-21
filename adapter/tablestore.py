@@ -1278,6 +1278,22 @@ class TableStore:
             self._order.remove(name)
             self._total_rows -= entry["rows"]
 
+    def append_result_column(self, name, label):
+        """Append an empty, engine-owned column to a result table and return its key."""
+        with self._lock:
+            entry = self._tables.get(name)
+            if entry is None or entry["kind"] != "result":
+                raise TableError("only a result table can be extended: %s" % name)
+            if len(entry["columns"]) >= self.max_columns:
+                raise TableError("too many result columns (limit %d)" % self.max_columns)
+            taken = {column["name"] for column in entry["columns"]} | {"rowid", "_rowid_", "oid"}
+            key = _unique(clean_name(label), taken)
+            self._con.set_authorizer(None)
+            self._con.execute("ALTER TABLE %s ADD COLUMN %s" % (name, key))
+            entry["columns"].append({"name": key, "original": label, "type": "text",
+                                     "engine": True})
+            return key
+
     def set_cells(self, name, column, values):
         """Overwrites cells of one column of a result table: {row index: value}, the
         index in the table's stored order (table()). The engine's own correction of a
@@ -1464,7 +1480,7 @@ class TableStore:
         upstream = [self._labels(source, seen) for source in entry["sources"]]
         for column in entry["columns"]:
             match = next((label for labels in upstream for label in labels
-                          if label["name"] == column["name"] and label["sourced"]), None)
+                          if not column.get("engine") and label["name"] == column["name"] and label["sourced"]), None)
             found.append(dict(match, name=column["name"]) if match else
                          {"name": column["name"], "label": column["original"] or column["name"],
                           "sourced": False})
