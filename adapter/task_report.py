@@ -155,7 +155,7 @@ TEXT = {
     "stop_report_summary": ("The requested management summary was not written by the editor.",
                             "A szerkesztő nem írta meg a kért vezetői összefoglalót.",
                             "Redaktøren skrev ikke det ønskede ledelsesresumé.",
-                            "Die gew?nschte Zusammenfassung für die Leitung wurde nicht verfasst."),
+                            "Die gewünschte Zusammenfassung für die Leitung wurde nicht verfasst."),
     "task_result": ("Task result", "A feladat eredménye", "Opgavens resultat",
                     "Ergebnis der Aufgabe"),
     "status_done": ("Every step of the task was computed.",
@@ -3816,7 +3816,7 @@ def _management_summary(report, result):
                          if _is_number(value) and label]
                 if parts:
                     label = row[0] if isinstance(row[0], str) else ""
-                    figures.append((label + " ? " if label else "") + ", ".join(parts))
+                    figures.append((label + " – " if label else "") + ", ".join(parts))
             joined = "; ".join(figures)
             if joined and len(joined) <= 600:
                 report["summary"] = phrase("summary_from_tables", lang, figures=joined)
