@@ -1,16 +1,17 @@
 #!/bin/bash
-# Matrix AI on a DGX Spark from a USB stick (E07), or from a copy of the stick the
-# deploy tool (deploy.py) uploaded. pack_usb.py puts the stick together.
+# The ViVeSec AI Box (Office AI, Matrix AI) on a DGX Spark from a USB stick (E07), or from a
+# copy of the stick the deploy tool (deploy.py) uploaded. pack_usb.py puts the stick together.
 #
-# The stick (exFAT or ext4) holds this script, usb_report.py, usb_models.py, matrix.conf, one
-# matrix-kit-<version>.tgz (a release kit, pack_release.py), the OS hardening (vivesec-hardening.sh),
+# The stick (exFAT or ext4) holds this script, usb_report.py, usb_models.py, aibox.conf (the box's
+# matrix.conf), one aibox-kit-<version>.tgz (a release kit, pack_release.py), the OS hardening
+# (vivesec-hardening.sh),
 # the data sheet (vivesec-adatlap.py, adatlap-sablon.docx, adatlap.conf) and, optionally:
-#   matrix-models/    the models that kit pins; what it lacks, install downloads onto the stick first
+#   models/           the models that kit pins; what it lacks, install downloads onto the stick first
 #                     (MATRIX_MODEL_SOURCE, registry by default; usb_models.py, which also fills it on
 #                     a PC), so the next box copies them from the stick. Each file is checked against the pins
-#   matrix-offline/   the release's signed metadata and images (and .deb packages): an
+#   offline/          the release's signed metadata and images (and .deb packages): an
 #                     installation without internet; without it the images come from the channel
-#   sudo bash /media/<user>/<stick>/matrix-usb.sh install    everything: tools, models, installation, admin,
+#   sudo bash /media/<user>/<stick>/aibox-usb.sh install     everything: tools, models, installation, admin,
 #                                                            hardening, new OS password, data sheet, power-off
 #        [--yes]                  overwrite an installed version without asking
 #        [--keep-os-password]     leave the OS user's password (else: a new one, in the report)
@@ -18,17 +19,17 @@
 #        [--report-dir DIR]       where the log and the report go (else /var/log/vivesec-matrix-usb/install-<time>)
 #        [--no-hardening]         skip the OS hardening (vivesec-hardening.sh, run after a successful install)
 #        [--no-poweroff]          stay on at the end (else: power off once everything is on the stick)
-#   sudo bash .../matrix-usb.sh models                       only the models (stick or download; then: Updates tab)
-#   sudo bash .../matrix-usb.sh own-ollama                   switch an installed box to its own Ollama
-#   sudo bash .../matrix-usb.sh admin                        local administrator (web page) of the Matrix AI and
+#   sudo bash .../aibox-usb.sh models                        only the models (stick or download; then: Updates tab)
+#   sudo bash .../aibox-usb.sh own-ollama                    switch an installed box to its own Ollama
+#   sudo bash .../aibox-usb.sh admin                         local administrator (web page) of the Matrix AI and
 #                                                            the other instances (Office AI), temporary password
-#   sudo bash .../matrix-usb.sh os-password                  a new password for the user who ran sudo (after an
+#   sudo bash .../aibox-usb.sh os-password                   a new password for the user who ran sudo (after an
 #                                                            installation that kept it), in <MAC>/RESULT.txt and
 #                                                            passwords.txt on the stick, set once it is there
-#   sudo bash .../matrix-usb.sh ids                          ViVeSecBox users the box knows, and refused ones
-#   sudo bash .../matrix-usb.sh admin-vvs <VVS-User>         that ViVeSecBox user administers the box
-#   sudo bash .../matrix-usb.sh map <VVS-User> <user>        let a ViVeSecBox user in as an existing <user>
-#   sudo bash .../matrix-usb.sh status
+#   sudo bash .../aibox-usb.sh ids                           ViVeSecBox users the box knows, and refused ones
+#   sudo bash .../aibox-usb.sh admin-vvs <VVS-User>          that ViVeSecBox user administers the box
+#   sudo bash .../aibox-usb.sh map <VVS-User> <user>         let a ViVeSecBox user in as an existing <user>
+#   sudo bash .../aibox-usb.sh status
 # A ViVeSecBox user's first visit creates its own analyst in the default rooms
 # (MATRIX_TUNNEL_AUTOCREATE, MATRIX_TUNNEL_DEFAULT_DRIVES). The owner of the
 # ViVeSecBox becomes the administrator on its own visit (MATRIX_TUNNEL_OWNER_ADMIN);
@@ -50,7 +51,7 @@ CONF=/etc/vivesec-matrix/matrix.conf
 KIT_DIR=/opt/vivesec-matrix-kit
 OLLAMA_DIR=/var/lib/vivesec-matrix-ollama
 INCOMING=/var/lib/vivesec-matrix-ollama.incoming
-OFFLINE_DIR="$HERE/matrix-offline"
+OFFLINE_DIR="$HERE/offline"
 ADMIN_FILE=/root/matrix-admin-password.txt
 MANAGE=(docker exec vivesec-auth python /app/auth_service/manage.py)
 LOG=
@@ -102,7 +103,7 @@ ensure_tools() {
   systemctl mask nginx.service
   if offline; then
     debs=("$OFFLINE_DIR"/debs/*.deb)
-    [ -f "${debs[0]}" ] || die "${packages[*]} missing and no internet: the stick brings no matrix-offline/debs/ (pack_usb.py --debs)"
+    [ -f "${debs[0]}" ] || die "${packages[*]} missing and no internet: the stick brings no offline/debs/ (pack_usb.py --debs)"
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-download "${debs[@]}"
     return
   fi
@@ -115,7 +116,7 @@ blob_size() { stat -c %s "$1" 2>/dev/null || echo -1; }
 stage_models() {
   # The stick's models onto the disk, where the installer checks each file against the
   # signed kit (sha256) before Ollama sees it. Blobs the box holds already are skipped.
-  local src="$HERE/matrix-models" blob name size need=0 free done_=0
+  local src="$HERE/models" blob name size need=0 free done_=0
   [ -d "$src/manifests" ] && [ -d "$src/blobs" ] || return 1
   echo "== models: $src -> $INCOMING"
   mkdir -p "$INCOMING/blobs"
@@ -148,7 +149,7 @@ stage_models() {
 }
 
 models_present() {
-  [ -d "$HERE/matrix-models/manifests" ] || [ -d "$INCOMING/manifests" ] \
+  [ -d "$HERE/models/manifests" ] || [ -d "$INCOMING/manifests" ] \
     || [ -d "$OLLAMA_DIR/manifests/registry.ollama.ai" ]
 }
 
@@ -179,13 +180,13 @@ stick_models() {
   local source
   source=$(conf_value MATRIX_MODEL_SOURCE)
   source=${source:-registry}
-  python3 -B "$HERE/usb_models.py" --kit "$1" --out "$HERE/matrix-models" --check && return 0
+  python3 -B "$HERE/usb_models.py" --kit "$1" --out "$HERE/models" --check && return 0
   if [ "$source" = off ]; then
     STICK_MODELS=incomplete
     return 0
   fi
-  echo "== models: downloading what the stick lacks onto the stick ($HERE/matrix-models)"
-  if python3 -B "$HERE/usb_models.py" --kit "$1" --out "$HERE/matrix-models" --source "$source"; then
+  echo "== models: downloading what the stick lacks onto the stick ($HERE/models)"
+  if python3 -B "$HERE/usb_models.py" --kit "$1" --out "$HERE/models" --source "$source"; then
     MODELS=stick-download
   else
     STICK_MODELS=incomplete
@@ -224,7 +225,7 @@ own_ollama() {
   # A rollback reinstalls the previous version with this file: switch only with the models
   # at hand (or downloadable), so the release that brings them can start the own Ollama.
   models_present || [ "$(conf_value MATRIX_MODEL_SOURCE)" != off ] \
-    || die "no models on the stick (matrix-models/) nor on the box, and MATRIX_MODEL_SOURCE=off"
+    || die "no models on the stick (models/) nor on the box, and MATRIX_MODEL_SOURCE=off"
   cp -p "$CONF" "$CONF.bak-$(date +%Y%m%d-%H%M%S)"
   set_conf MATRIX_OLLAMA own
   set_conf MATRIX_OLLAMA_URL http://127.0.0.1:11435
@@ -243,7 +244,7 @@ confirm_overwrite() {
   PREVIOUS=$(kit_label "$KIT_DIR/KIT.json")
   local new message answer
   new=$(kit_label "$WORK/KIT.json")
-  message="Matrix AI $PREVIOUS is installed on this box; the stick brings $new"
+  message="AI Box $PREVIOUS is installed on this box; the stick brings $new"
   if [ "$PREVIOUS" != "$new" ] && [ "$(printf '%s\n%s\n' "$PREVIOUS" "$new" | sort -V | tail -1)" = "$PREVIOUS" ]; then
     message="$message, AN OLDER VERSION (it may not read the data the newer one wrote)"
   fi
@@ -493,12 +494,12 @@ install_all() {
   exec > >(tee -a "$LOG") 2>&1
   TEE_PID=$!
   trap 'finish $?' EXIT
-  echo "Matrix AI installation on $(hostname), $(date '+%Y-%m-%d %H:%M:%S'); log: $LOG"
+  echo "ViVeSec AI Box installation on $(hostname), $(date '+%Y-%m-%d %H:%M:%S'); log: $LOG"
 
   step "the stick"
   stick_dir
-  local kits=("$HERE"/matrix-kit-*.tgz)
-  [ ${#kits[@]} -eq 1 ] && [ -f "${kits[0]}" ] || die "exactly one matrix-kit-<version>.tgz must be next to this script"
+  local kits=("$HERE"/aibox-kit-*.tgz)
+  [ ${#kits[@]} -eq 1 ] && [ -f "${kits[0]}" ] || die "exactly one aibox-kit-<version>.tgz must be next to this script"
   docker info >/dev/null 2>&1 || die "docker does not answer"
   unpack_kit "${kits[0]}"
   KIT_LABEL=$(kit_label "$WORK/KIT.json")
@@ -512,8 +513,10 @@ install_all() {
   if [ -f "$CONF" ]; then
     echo "$CONF exists, kept"
   else
-    [ -f "$HERE/matrix.conf" ] || die "matrix.conf missing next to this script"
-    install -D -m 600 "$HERE/matrix.conf" "$CONF"
+    local stick_conf="$HERE/aibox.conf"
+    [ -f "$stick_conf" ] || stick_conf="$HERE/matrix.conf"
+    [ -f "$stick_conf" ] || die "aibox.conf missing next to this script"
+    install -D -m 600 "$stick_conf" "$CONF"
     NEW_CONF=1
     echo "$CONF installed from the stick"
   fi
@@ -666,14 +669,14 @@ case "${1:-}" in
   models)
     log_to models
     trap 'copy_log; rm -rf "${WORK:-/nonexistent}"' EXIT
-    kits=("$HERE"/matrix-kit-*.tgz)
+    kits=("$HERE"/aibox-kit-*.tgz)
     if [ -f "$CONF" ] && [ ${#kits[@]} -eq 1 ] && [ -f "${kits[0]}" ]; then
       unpack_kit "${kits[0]}"
       MODELS=none
       models_step "${kits[0]}"
     else
       stage_models \
-        || die "no matrix-models/, and $CONF missing (install first) or not exactly one matrix-kit-<version>.tgz (whose models to download) next to this script"
+        || die "no models/, and $CONF missing (install first) or not exactly one aibox-kit-<version>.tgz (whose models to download) next to this script"
     fi
     echo "Next: approve the release on the Updates tab (or: sudo bash $0 install)"
     ;;

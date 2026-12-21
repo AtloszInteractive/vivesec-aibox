@@ -41,7 +41,7 @@ class UsbModelsTest(unittest.TestCase):
         pin = {"name": "tiny:1b", "manifest": "registry.ollama.ai/library/tiny/1b",
                "sha256": hashlib.sha256(manifest.encode()).hexdigest(),
                "bytes": len(self.layer) + len(self.config), "manifest_json": manifest}
-        self.kit = self.tmp / "matrix-kit-26.10.1.99.tgz"
+        self.kit = self.tmp / "aibox-kit-26.10.1.99.tgz"
         with tarfile.open(self.kit, "w:gz") as archive:
             def add(name, data):
                 info = tarfile.TarInfo(name)
@@ -56,7 +56,7 @@ class UsbModelsTest(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.source = "http://127.0.0.1:%d" % server.server_address[1]
-        self.out = self.tmp / "stick" / "matrix-models"
+        self.out = self.tmp / "stick" / "models"
 
     def run_models(self, *extra):
         with contextlib.redirect_stdout(io.StringIO()) as shown:

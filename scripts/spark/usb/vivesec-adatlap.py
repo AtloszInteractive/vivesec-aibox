@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ViVeSec AI Box - installation data sheet from the result of an installation (matrix-usb.sh install, at the end).
+"""ViVeSec AI Box - installation data sheet from the result of an installation (aibox-usb.sh install, at the end).
 
     python3 vivesec-adatlap.py --result result.json --template adatlap-sablon.docx --out DATASHEET.docx
                                [--conf adatlap.conf] [--hardening-dir DIR] [--append RESULT.txt]

@@ -60,7 +60,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(len(ur.web_addresses(FACTS, "")), 1)  # no web front: the loopback only
 
     def test_the_stick_passes_values_that_begin_with_a_dash(self):
-        # As matrix-usb.sh's write_report: --name=value, the note of a deploy is "--keep-os-password".
+        # As aibox-usb.sh's write_report: --name=value, the note of a deploy is "--keep-os-password".
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(ur, "box_facts", return_value=FACTS), mock.patch.object(ur, "read", return_value=""), \
                 mock.patch.object(ur, "installed_version", return_value="26.12.1.1"), \

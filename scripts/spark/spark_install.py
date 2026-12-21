@@ -32,7 +32,7 @@ MATRIX_OLLAMA=shared (default) it uses that Ollama read-only (MATRIX_OLLAMA_URL)
 it neither pulls nor deletes a model. With MATRIX_OLLAMA=own it runs an Ollama of
 its own (vivesec-ollama, loopback, another port) with its models in
 /var/lib/vivesec-matrix-ollama. A release kit pins its models in KIT.json: they come
-from the release's USB stick (pack_models.py, matrix-usb.sh models) or, when neither
+from the release's USB stick (pack_models.py, aibox-usb.sh models) or, when neither
 the stick nor the box holds them, are downloaded (MATRIX_MODEL_SOURCE: the model's
 registry by default, a copy of the stick's folder on a web server, or off); either
 way each file is checked against the pin. A build kit pulls what is missing.
@@ -165,13 +165,13 @@ PARTNER_ADAPTER_UNIT = "vivetech-vivesec-adapter.service"
 OLLAMA_CONTAINER = "vivesec-ollama"
 # Outside the encrypted volume: public model weights, and the Ollama may start before the volume opens.
 OLLAMA_DIR = Path("/var/lib/vivesec-matrix-ollama")
-# A release's models, copied from its USB stick by matrix-usb.sh (same disk as OLLAMA_DIR):
+# A release's models, copied from its USB stick by aibox-usb.sh (same disk as OLLAMA_DIR):
 # nothing in it is trusted until the ollama phase checked it against the signed kit.
 OLLAMA_INCOMING = Path("/var/lib/vivesec-matrix-ollama.incoming")
 OLLAMA_PULL_TIMEOUT = 6 * 3600
 # MATRIX_MODEL_SOURCE: where a release's pinned models come from when neither the box nor its stick
 # holds them. registry: the registry the model is named after (registry.ollama.ai); an http(s):// URL:
-# a copy of a stick's matrix-models/ folder on a web server; off: the stick only. Whatever the source,
+# a copy of a stick's models/ folder on a web server; off: the stick only. Whatever the source,
 # every file is checked against the signed kit's pins before Ollama sees it.
 MODEL_SOURCE_REGISTRY = "registry"
 MODEL_SOURCE_URL = re.compile(r"^https?://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/%-]*)?$")
@@ -656,7 +656,7 @@ def settings(conf_text="", env=None, read_instance=None):
     else:
         # The files are checked against the pins anyway; an unclear source would only fail later.
         raise InstallError("MATRIX_MODEL_SOURCE must be registry, off or an http(s):// URL of a copy of a "
-                           "stick's matrix-models/ folder, not %r" % source)
+                           "stick's models/ folder, not %r" % source)
     values["MATRIX_MODEL_SOURCE"] = source
     if values["MATRIX_PARTNER"] == "absent":
         # Fail closed: both would follow a product that is gone (and might come back with another model).
@@ -1231,7 +1231,7 @@ def pinned_manifest(pin, source):
         if hashlib.sha256(data).hexdigest() == pin["sha256"]:
             return data
     raise InstallError("%s at %s is not the release's model (the tag has moved on): copy the models from the "
-                       "release's USB stick (sudo bash matrix-usb.sh models)" % (pin["name"], url))
+                       "release's USB stick (sudo bash aibox-usb.sh models)" % (pin["name"], url))
 
 
 def connect_in_turn(address, timeout=None, source_address=None, *args, **kwargs):
@@ -1334,7 +1334,7 @@ def fetch_model(pin, source, target=None, installed=None):
     target, installed = Path(target or OLLAMA_INCOMING), Path(installed or OLLAMA_DIR)
     if source == "off":
         raise InstallError("%s (%d GB) of this release is not on the box and MATRIX_MODEL_SOURCE=off: copy the "
-                           "models from the release's USB stick (sudo bash matrix-usb.sh models)"
+                           "models from the release's USB stick (sudo bash aibox-usb.sh models)"
                            % (pin["name"], pin["bytes"] >> 30))
     with connections_in_turn():
         return _fetch_model(pin, source, target, installed)
@@ -1385,7 +1385,7 @@ def model_staged(pin, folder=None):
 
 def fetch_release_models(conf, kit_tgz=None):
     """`models`: a release kit's pinned models into OLLAMA_INCOMING ahead of its installation: from
-    matrix-usb.sh when its stick holds none, from the updater's check (`--kit`, the downloaded new
+    aibox-usb.sh when its stick holds none, from the updater's check (`--kit`, the downloaded new
     release kit) before a release is offered. The ollama phase then only checks and moves them."""
     if kit_tgz:
         try:
@@ -1467,7 +1467,7 @@ def phase_preflight(conf):
     absent = [pin for pin in pins if not model_in_place(OLLAMA_DIR, pin) and not model_staged(pin)]
     if absent and conf["MATRIX_MODEL_SOURCE"] == "off":
         problems.append("this release's models %s are not on the box: copy them from its USB stick "
-                        "(sudo bash matrix-usb.sh models), or set MATRIX_MODEL_SOURCE=registry"
+                        "(sudo bash aibox-usb.sh models), or set MATRIX_MODEL_SOURCE=registry"
                         % ", ".join(pin["name"] for pin in absent))
     elif absent:
         need = sum(pin["bytes"] for pin in absent)
@@ -1696,7 +1696,7 @@ def ollama_pull(url, model):
 
 
 def place_release_models(pins, source):
-    """The models a release pins, from the box, from what matrix-usb.sh brought from the stick (or
+    """The models a release pins, from the box, from what aibox-usb.sh brought from the stick (or
     downloaded), else downloaded now from MATRIX_MODEL_SOURCE."""
     for pin in pins:
         if model_in_place(OLLAMA_DIR, pin):

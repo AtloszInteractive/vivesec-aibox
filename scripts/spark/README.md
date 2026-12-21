@@ -824,36 +824,36 @@ Either kit is installed three ways, all ending with the same log and report:
 1. **From a laptop, many boxes at once** (`deploy.py`, below): no login, no screen.
 2. **Stick + screen**: plugged into the Spark's desktop, GNOME offers to start
    `autorun.sh`; a terminal asks for the user's password and installs.
-3. **Stick + terminal**: `sudo bash /media/<user>/<stick>/matrix-usb.sh install`.
+3. **Stick + terminal**: `sudo bash /media/<user>/<stick>/aibox-usb.sh install`.
 
 ### Making the kit (`pack_usb.py`)
 
 The stick is exFAT or ext4 (FAT32 holds no file over 4 GB, and the generation model is one
 file of over 30 GB): 64 GB or more, as the models end up on it (below).
-`pack_usb.py` checks what goes on it: a release kit, a `matrix.conf` that passes the
+`pack_usb.py` checks what goes on it: a release kit, a `matrix.conf` (`aibox.conf` on the stick) that passes the
 installer's checks (from `usb/matrix.conf.bv-pilot` or `matrix.conf.example`; online:
 `MATRIX_UPDATE=on` and the channel URL), every model file against the kit's pins.
-An `--out` ending in `.zip` writes one zip (unpacked to `matrix-usb-<version>/`, with a
+An `--out` ending in `.zip` writes one zip (unpacked to `aibox-usb-<version>/`, with a
 Hungarian and English `README.txt`); anything else is a folder, e.g. the stick itself.
 
 ```bash
 # online, the downloadable kit: the box downloads images and models
 python3 pack_usb.py --kit /var/tmp/matrix-26.11.1.1/matrix-kit.tgz --conf my-box.conf \
-  --out matrix-usb-26.11.1.1.zip
+  --out aibox-usb-26.11.1.1.zip
 # online, models on the stick (build Spark, after pack_release.py)
 sudo python3 pack_usb.py --kit /var/tmp/matrix-26.11.1.1/matrix-kit.tgz --conf my-box.conf \
   --models /var/lib/vivesec-matrix-ollama --out /media/<user>/<stick>
 # offline: the release from a copy of the update repository (newest of the conf's channel,
 # or --release), the models and the packages a bare DGX OS may lack
 python3 pack_usb.py --offline --repo <repo> --conf my-box.conf \
-  --models <ollama models folder> --debs <arm64 debs> --out matrix-usb-26.11.1.1-offline.zip
+  --models <ollama models folder> --debs <arm64 debs> --out aibox-usb-26.11.1.1-offline.zip
 ```
 
 `--debs`: `nginx-core`, `nftables` and their dependencies for arm64 (on a Spark:
 `apt-get download nginx-core nginx-common libnginx-mod-* nftables libnftables1 ...`);
 only needed when a box lacks them. An offline kit's models must be on it, unless
 `MATRIX_MODEL_SOURCE` names a mirror the boxes reach. `pack_models.py` still writes
-only `matrix-models/` onto a stick.
+only `models/` onto a stick.
 
 A `matrix.conf` that names further instances (`MATRIX_INSTANCES`) takes their files
 along: `--instance <name>.conf` (repeatable), checked with it and installed under
@@ -866,7 +866,7 @@ already installed the administrator switches it in the company profile). Packed 
 
 ```bash
 python3 pack_usb.py --kit <release kit> --conf my-box.conf \
-  --instance usb/standalone/instances/office.conf --out matrix-usb-26.11.1.1.zip
+  --instance usb/standalone/instances/office.conf --out aibox-usb-26.11.1.1.zip
 ```
 
 ### From a laptop (`deploy.py`)
@@ -878,7 +878,7 @@ Every fresh box has the same factory user and password (set at first boot). Once
 ```powershell
 python scripts/spark/deploy.py discover                    # what answers on this laptop's /24; changes nothing
 python scripts/spark/deploy.py discover --user vvs         # signs in: DGX OS, installed version
-python scripts/spark/deploy.py install --kit matrix-usb-26.11.1.1.zip --user vvs 192.168.0.223 192.168.0.224
+python scripts/spark/deploy.py install --kit aibox-usb-26.11.1.1.zip --user vvs 192.168.0.223 192.168.0.224
 python scripts/spark/deploy.py install --kit ... --user vvs --overwrite 192.168.0.161   # replace a version
 ```
 
@@ -886,7 +886,7 @@ For each box, `--parallel 4` at a time: sign in (a box's host key is remembered 
 `deployments/known_hosts` the first time; another key later is refused), check that it
 is a Spark (`aarch64`, `/etc/dgx-release`) and what is installed (an installed version
 only with `--overwrite`), upload the kit to `/var/tmp/matrix-usb-<version>/` (a second
-run sends only what is missing), and start `matrix-usb.sh install` as the systemd unit
+run sends only what is missing), and start `aibox-usb.sh install` as the systemd unit
 `vivesec-matrix-usb-install`: a broken connection does not stop the installation, the
 laptop reconnects and goes on reading the log where it stood. Its steps, the model
 download progress and errors show on the console; the whole log goes to
@@ -900,11 +900,11 @@ lists every box. **The `deployments` folder holds passwords: keep it safe.**
 ### From the stick
 
 ```bash
-sudo bash /media/<user>/<stick>/matrix-usb.sh install   # tools, settings, models, installation, admin,
+sudo bash /media/<user>/<stick>/aibox-usb.sh install    # tools, settings, models, installation, admin,
                                                         # hardening, OS password, data sheet, power-off
-sudo bash /media/<user>/<stick>/matrix-usb.sh admin     # first administrator, if install did not make it
-sudo bash /media/<user>/<stick>/matrix-usb.sh ids       # ViVeSecBox users the tunnel refused
-sudo bash /media/<user>/<stick>/matrix-usb.sh map <VVS-User> <user>
+sudo bash /media/<user>/<stick>/aibox-usb.sh admin      # first administrator, if install did not make it
+sudo bash /media/<user>/<stick>/aibox-usb.sh ids        # ViVeSecBox users the tunnel refused
+sudo bash /media/<user>/<stick>/aibox-usb.sh map <VVS-User> <user>
 ```
 
 `autorun.sh` runs the first line in a terminal when GNOME offers it (the desktop's
@@ -920,14 +920,14 @@ merged into one folder:
                     Installation_data_sheet_<host>_<date>.docx; a rerun on the box overwrites them
 passwords.txt       one tab-separated line per box (CRLF): MAC, host, serial, user, new OS password, time
 ai_passwords.txt    MAC, host, serial, admin, its temporary password, "Office AI + Matrix AI", temporary, time
-matrix-models/      the kit's models (usb_models.py)
+models/             the kit's models (usb_models.py)
 ```
 
 The MAC is the box's physical, wired interface (the default route's first, then not the
 ConnectX-7, `usb_report.py mac`). Lines of a rerun that are already there are not written again.
 
 The models come from the stick: with `MATRIX_OLLAMA=own`, `install` first downloads what
-`matrix-models/` lacks onto the stick (`usb_models.py`: from `MATRIX_MODEL_SOURCE`, each blob
+`models/` lacks onto the stick (`usb_models.py`: from `MATRIX_MODEL_SOURCE`, each blob
 checked by its sha256, the manifest last, an interrupted download continues), then copies them
 to the box; the next box with that stick copies only. A stick that cannot take them
 (read-only, full, FAT32) leaves the box downloading the rest itself. The folder can be filled
@@ -944,12 +944,12 @@ Each step is logged with its time (`== [10:00:05] models`):
    (it may not read the data the newer one wrote). There is no data copy or way back
    here: the Updates tab has both.
 2. **tools**: nginx (binary only) and nftables when missing: from the Ubuntu mirror,
-   offline from `matrix-offline/debs/`.
-3. **settings**: `/etc/vivesec-matrix/matrix.conf` from the stick unless the box has one. A
+   offline from `offline/debs/`.
+3. **settings**: `/etc/vivesec-matrix/matrix.conf` from the stick's `aibox.conf` unless the box has one. A
    new `matrix.conf` without `MATRIX_TIMEZONE` makes `install` ask for the box's time zone on
    a terminal (Enter keeps the host's); `install --timezone Europe/Berlin` names it without
    asking (`deploy.py` runs without a terminal: name it there or in the conf).
-4. **models**: own Ollama: what the stick's `matrix-models/` lacks downloaded onto the stick
+4. **models**: own Ollama: what the stick's `models/` lacks downloaded onto the stick
    (above), then copied to `/var/lib/vivesec-matrix-ollama.incoming` (blobs the box holds are
    skipped); what still lacks (the stick took nothing) downloaded there (`spark_install.py
    models`, `MATRIX_MODEL_SOURCE`), before anything on the box
@@ -957,7 +957,7 @@ Each step is logged with its time (`== [10:00:05] models`):
 5. **installation**: `updater.py bootstrap` from a scratch copy of the kit trusts the
    root in the kit and checks that the stick's kit is byte for byte the signed release
    kit. Online it downloads the release's images from the channel (TUF); offline it
-   checks `matrix-offline/targets.json` against the kit's root (its signatures; an
+   checks `offline/targets.json` against the kit's root (its signatures; an
    expired one is only reported: an older stick), `release.json` against that metadata
    and every image file against `release.json` before `docker load`. A loaded image is tagged
    `<name>:id-<config digest>`: Docker's containerd image store (a fresh Docker 29 install) gives
@@ -978,7 +978,7 @@ Each step is logged with its time (`== [10:00:05] models`):
    (pam_pwquality), set only once the report holding it is on the stick
    (copied without owner and mode, which FAT/exFAT does not keep, and compared); a
    read-only stick leaves the password as it was (`--keep-os-password` too). Later, from
-   a writable stick: `sudo bash matrix-usb.sh os-password` (the same rule; its
+   a writable stick: `sudo bash aibox-usb.sh os-password` (the same rule; its
    `RESULT.txt` goes to `<MAC4>/`, the line to `passwords.txt`). Kits up to 26.10.1.23 copied with
    `cp -p`, which fails on exFAT, so they always kept the password.
 9. **report**: `RESULT.txt` (Hungarian: success or the failed step with the log's last
@@ -1004,7 +1004,7 @@ the release is offered (below).
 `MATRIX_MODEL_SOURCE` (own Ollama only) says where missing release models come from:
 `registry` (default) fetches the blobs the pinned manifest names, by hash, from the
 registry the model is named after (`registry.ollama.ai`); an `http(s)://` URL fetches
-from a copy of a stick's `matrix-models/` folder on a web server (a company mirror,
+from a copy of a stick's `models/` folder on a web server (a company mirror,
 `<url>/manifests/...`, `<url>/blobs/sha256-<hex>`); `off` takes them only from a stick.
 Every blob is checked by its sha256 and the manifest by the kit's pin, so plain HTTP
 is acceptable for a mirror. Release kits from 26.12 carry the manifest text in their
@@ -1012,7 +1012,7 @@ pins; for an older kit the manifest comes from the source and is accepted only w
 is the pinned one (a registry tag that moved on since the release is refused: use the stick).
 
 An installed box on the Dokumentum AI's Ollama switches to its own with the
-release that brings the models: `matrix-usb.sh own-ollama` (keeps a copy of
+release that brings the models: `aibox-usb.sh own-ollama` (keeps a copy of
 `matrix.conf`, sets `MATRIX_OLLAMA=own` and `MATRIX_OLLAMA_URL=http://127.0.0.1:11435`;
 refused while neither the stick nor the box has models and `MATRIX_MODEL_SOURCE=off`), then `install`.
 
@@ -1321,7 +1321,7 @@ build Spark; its `MATRIX_UPDATE_URL` points at the `-dev` prefix):
    `sudo docker exec vivesec-ollama ollama rm qwen3.6:35b` on own-Ollama boxes (22 GB).
    Never on the shared Ollama.
 
-The USB stick needs nothing extra: `pack_usb.py --models` and `matrix-usb.sh` take the
+The USB stick needs nothing extra: `pack_usb.py --models` and `aibox-usb.sh` take the
 models the release kit pins.
 
 Check on the dev Spark before a release that brings Ollama 0.40.21+:

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""The result of a Matrix AI installation from a stick (matrix-usb.sh install), for the person who ran it.
+"""The result of an AI Box installation from a stick (aibox-usb.sh install), for the person who ran it.
 
     python3 usb_report.py write --dir DIR --result ok|failed [--step STEP] ...   RESULT.txt + result.json in DIR
     python3 usb_report.py password                                            a new random password
     python3 usb_report.py os-password --dir DIR --user USER --state pending|changed|unchanged
-                                       the report of matrix-usb.sh os-password (a new OS password only)
+                                       the report of aibox-usb.sh os-password (a new OS password only)
     python3 usb_report.py mac                                                 "<MAC> <folder>": the box's MAC
                                        address and its stick folder (the MAC's last 4 hex digits)
     python3 usb_report.py passwords --result result.json --stick DIR          the passwords of result.json
@@ -211,7 +211,7 @@ def build(args, facts, conf_text, now=None):
 
 
 def os_password_report(user, state, note, facts, now=None):
-    """matrix-usb.sh os-password: a new OS password on a box installed already."""
+    """aibox-usb.sh os-password: a new OS password on a box installed already."""
     password = os.environ.get("REPORT_OS_PASSWORD", "")
     return {"format": 1, "kind": "os-password", "box": facts,
             "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now or time.time())),
@@ -244,7 +244,7 @@ def text(report):
     lines = []
     row = lambda label, value: lines.append("%-16s %s" % (label + ":", value))  # noqa: E731
     if report.get("kind") == "os-password":
-        lines += ["Matrix AI - az OS-felhasználó új jelszava", "=" * 52, ""]
+        lines += ["ViVeSec AI Box - az OS-felhasználó új jelszava", "=" * 52, ""]
         box_rows(row, report["box"])
         row("Időpont", report["finished"][:19].replace("T", " "))
         lines.append("")
@@ -255,7 +255,7 @@ def text(report):
         return "\n".join(lines) + "\n"
     ok = report["result"] == "ok"
     version = report["version"]
-    lines += ["Matrix AI telepítés - EREDMÉNY: %s" % ("SIKERES" if ok else "SIKERTELEN"), "=" * 52, ""]
+    lines += ["ViVeSec AI Box telepítés - EREDMÉNY: %s" % ("SIKERES" if ok else "SIKERTELEN"), "=" * 52, ""]
     box_rows(row, report["box"])
     row("Verzió", "%s (előtte: %s)" % (version["installed"] or version["kit"] or "?", version["previous"] or "nem volt"))
     row("Mód", MODES.get(report["mode"], report["mode"]))

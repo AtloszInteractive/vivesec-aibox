@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""The models of the stick's release kit onto the stick (matrix-models/), so every box installs them from
+"""The models of the stick's release kit onto the stick (models/), so every box installs them from
 the stick instead of downloading them again.
 
-    python3 usb_models.py [--kit matrix-kit-<version>.tgz] [--out DIR] [--source registry|URL] [--check]
+    python3 usb_models.py [--kit aibox-kit-<version>.tgz] [--out DIR] [--source registry|URL] [--check]
 
---kit   the release kit whose pinned models are needed (default: the one matrix-kit-*.tgz next to this script)
---out   the stick's Ollama models folder (default: matrix-models/ next to this script)
+--kit   the release kit whose pinned models are needed (default: the one aibox-kit-*.tgz next to this script)
+--out   the stick's Ollama models folder (default: models/ next to this script)
 --source where they come from (MATRIX_MODEL_SOURCE; default: registry, the Ollama registry)
 --check only tell whether the folder holds them all (exit 0) or not (exit 1)
 
-matrix-usb.sh install runs it on the box when the stick lacks a model. It runs on Windows too: put the
-stick's files on a PC, run `python usb_models.py`, then copy matrix-models/ to the other sticks.
+aibox-usb.sh install runs it on the box when the stick lacks a model. It runs on Windows too: put the
+stick's files on a PC, run `python usb_models.py`, then copy models/ to the other sticks.
 Every blob is checked by its sha256 after the download, the manifest is written last, and an interrupted
 run continues where it stopped. The installer checks every file against the signed kit again before
 Ollama sees it. The stick must be exFAT or ext4: a model file can be larger than FAT32's 4 GB limit.
@@ -39,9 +39,9 @@ def say(message):
 def the_kit(kit):
     if kit:
         return Path(kit)
-    kits = sorted(HERE.glob("matrix-kit-*.tgz"))
+    kits = sorted(HERE.glob("aibox-kit-*.tgz"))
     if len(kits) != 1:
-        raise SystemExit("ERROR: exactly one matrix-kit-<version>.tgz must be next to this script (or: --kit)")
+        raise SystemExit("ERROR: exactly one aibox-kit-<version>.tgz must be next to this script (or: --kit)")
     return kits[0]
 
 
@@ -142,7 +142,7 @@ def fill(si, pins, out, source):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--kit", default="")
-    parser.add_argument("--out", default=str(HERE / "matrix-models"))
+    parser.add_argument("--out", default=str(HERE / "models"))
     parser.add_argument("--source", default="registry")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
