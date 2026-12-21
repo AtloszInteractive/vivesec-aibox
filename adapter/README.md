@@ -3283,6 +3283,15 @@ controls passed and whose content the engine's own checks (`task_checks.py`, no
 model) found complete; anything else is `partial`, with the reason in the report's
 control list and stop line, worded by the code in EN, HU, DA and DE:
 
+- the delivered-result gate (`delivered_checks.py`) also inspects the final tables rather
+  than accepting a successful aggregate or count as proof of the detail. For priced
+  rows from a numbered log it checks source entry references against the matching log
+  record and disallows currency as the measured unit. It checks generated text for
+  clear language mismatches without translating quotes, and flags identifiable latest
+  note summaries when concrete, same-language per-subject observations cannot be
+  confirmed. These checks do not replace evidence or modify the computed cells; a
+  failed check leaves the result partial. Note coverage is conservative lexical
+  verification, not a complete assessment of paraphrases or translations.
 - a plan control passes only on the rows its query tested: when the rule names a
   column of a result table that is empty in some rows (SQL compares an empty value
   to nothing, so "every row's code is in the dictionary" passed on rows without a

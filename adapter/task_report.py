@@ -879,6 +879,31 @@ TEXT = {
         "kan gentage den anden: {items})",
         "{table}: kein Posten steht doppelt ({n} Zeilen sind derselbe Posten in zwei "
         "Dateien, die eine kann die andere wiederholen: {items})"),
+    "control_record_reference": (
+        "{table}: could not verify the source entry number for {n} row(s).",
+        "{table}: {n} sor forrásbeli bejegyzésszáma nem igazolható.",
+        "{table}: kildens postnummer kunne ikke bekræftes for {n} række(r).",
+        "{table}: Bei {n} Zeile(n) ließ sich die Eintragsnummer der Quelle nicht bestätigen."),
+    "control_measure_unit": (
+        "{table}: {n} row(s) show a currency instead of the source's unit of measure.",
+        "{table}: {n} sorban a forrás mértékegysége helyett pénznem szerepel.",
+        "{table}: {n} række(r) viser en valuta i stedet for kildens måleenhed.",
+        "{table}: In {n} Zeile(n) steht eine Währung statt der Maßeinheit aus der Quelle."),
+    "control_description_key": (
+        "{table}: {n} row(s) show an internal key instead of a description.",
+        "{table}: {n} sorban leírás helyett belső kulcs szerepel.",
+        "{table}: {n} række(r) viser en intern nøgle i stedet for en beskrivelse.",
+        "{table}: In {n} Zeile(n) steht ein interner Schlüssel statt einer Beschreibung."),
+    "control_answer_language": (
+        "Some of the result appears to be written in a language other than the requested one.",
+        "Az eredmény egy része a kérttől eltérő nyelvűnek tűnik.",
+        "En del af resultatet ser ud til at være skrevet på et andet sprog end det ønskede.",
+        "Ein Teil des Ergebnisses scheint nicht in der gewünschten Sprache verfasst zu sein."),
+    "control_observation_coverage": (
+        "The summary may omit concrete observations from the latest notes for {n} subject(s).",
+        "Az összefoglalóból {n} érintettnél hiányozhatnak a legfrissebb jegyzet konkrét megállapításai.",
+        "Resuméet kan mangle konkrete observationer fra de seneste notater for {n} person(er).",
+        "In der Zusammenfassung könnten bei {n} Person(en) konkrete Beobachtungen aus den neuesten Notizen fehlen."),
     "control_source_gaps": (
         "{table}: every row of the column \u201c{column}\u201d names its source ({n} of {of} "
         "rows are empty)",
