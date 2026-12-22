@@ -379,6 +379,13 @@ class RecordAccessTest(SaltedTest):
         self.assertEqual([], self.box.find("NY-1001", access("bv-intezet-99/x")))
         self.assertEqual(1, len(self.box.find("NY-1001", NATIONAL)))
 
+    def test_records_are_not_listed_among_the_file_documents(self):
+        # The adapter drops a listed document whose file is gone; a record has none.
+        self.box.load_samples()
+        self.assertTrue(self.box.state.store.documents)
+        self.assertEqual({"documents": []},
+                         service.handle_post(self.box.state, "/graph/document/list", {}))
+
     def test_the_folder_rule_applies_too_and_follows_its_changes(self):
         analysts = {"restricted": True, "allow": ["group:elemzok"], "deny": [], "classification": 0}
         header, rows = samples.exports()["fonix_base"]

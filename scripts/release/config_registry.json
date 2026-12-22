@@ -3723,6 +3723,23 @@
       "internal": false
     },
     {
+      "name": "ADAPTER_GRAPH_CATCHUP",
+      "component": "adapter",
+      "category": "files",
+      "type": "enum",
+      "default": "on",
+      "allowed": "on | off",
+      "values": [
+        "on",
+        "off"
+      ],
+      "fail_safe": "Only an explicit off disables it. A document is dropped only when its file is gone from the disk and the mirror; never while the storage is locked or looks empty.",
+      "impact": "Once after start-up the files of the box's own rooms are compared with the graph: missing and changed ones are sent, documents of deleted files dropped.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "ADAPTER_GRAPH_CHAT",
       "component": "adapter",
       "category": "chat",

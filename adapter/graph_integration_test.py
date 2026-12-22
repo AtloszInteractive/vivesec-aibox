@@ -1394,6 +1394,40 @@ class GraphIntegrationTest(unittest.TestCase):
         self.assertIn("Titkos Tamás", self.people("hanna", "Titkos"))
         self.assertEqual(set(), self.people("lars", "Titkos"))
 
+    def test_a_restart_makes_up_for_what_the_graph_never_got(self):
+        import drivestore
+        service = self.service
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = drivestore.DriveStore(temp.name, prefix="/storage/drives")
+        store.make_dirs(DRIVE + "/reports")
+        store.make_dirs(DRIVE + "/hr")
+        for path, text in DOCS.items():
+            with open(os.path.join(temp.name, "rooms", path[len("/storage/drives/"):]), "w",
+                      encoding="utf-8", newline="") as handle:
+                handle.write(text)
+        client = graph.GraphClient(self.graph_url)
+        # Lost with the queue: a file, and the delete of another.
+        client.post("/graph/document/drop_tree", {
+            "corpus_id": service.corpus.corpus_id_of_path(HIDDEN), "path": HIDDEN})
+        gone = DRIVE + "/reports/gone.txt"
+        self.sync_file(gone, "Nagy Éva és Kovács János találkozott.")
+        self.settle()
+        self.mirror.drop_tree(gone)
+        with patch.object(service, "STORE", store), patch.object(service, "META_PATH", ""), \
+                patch.object(service, "INTEGRATION", service.integration.MODE_STANDALONE):
+            catchup = service._graph_catchup()
+            catchup.idle_wait = 0.05
+            counts = catchup.run()
+        self.assertEqual((1, 0, 1), (counts["missing"], counts["changed"], counts["deleted"]))
+        self.settle()
+        listed = {p for _, p, _ in client.post("/graph/document/list", {})["documents"]}
+        self.assertIn(HIDDEN, listed)
+        self.assertNotIn(gone, listed)
+        # It came back with its own rule.
+        self.assertIn("Titkos Tamás", self.people("hanna", "Titkos"))
+        self.assertEqual(set(), self.people("lars", "Titkos"))
+
     def test_unreadable_documents_are_listed_within_the_callers_view(self):
         for path in (DRIVE + "/reports/diagram.vsd", DRIVE + "/hr/org.vsd"):
             status, _ = self.call("/api/v1/index/upsert/file/check",
