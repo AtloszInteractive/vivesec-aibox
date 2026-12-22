@@ -12,6 +12,8 @@ request and sends it with every query (corpus_ids + access).
            caller's scope)  /profile/suggest/apply (accepted items -> next version, unsaved)
   ingest   POST /graph/document/put  /graph/document/drop  /graph/document/acl
            POST /graph/document/drop_tree  /graph/acl/update (by path, as the RAG)
+           POST /graph/document/list (path and content hash of every file document, for
+           the adapter's own comparison with the files; never for a user's answer)
            POST /graph/entity/merge
            POST /import/records  /import/status  /import/sources (structured exports, E28)
            POST /import/rag/list  /import/rag/get (the RAG copy of open records, E29)
@@ -810,6 +812,13 @@ def handle_post(state: State, path: str, body: dict) -> dict:
             raise HttpError(400, str(e))
     if path == "/graph/document/drop":
         return {"dropped": state.store.drop_document(_id(body, "doc_id"))}
+    if path == "/graph/document/list":
+        store = getattr(state.store, "mirror", state.store)
+        if not hasattr(store, "documents"):
+            raise HttpError(404, "needs the memory store or the read cache")
+        with store._lock:
+            return {"documents": [[d.corpus_id, d.source_path, d.content_sha256 or ""]
+                                  for d in store.documents.values() if d.kind != RECORD_KIND]}
     if path == "/graph/document/drop_tree":
         if state.worker is not None:
             state.worker.forget(_id(body, "corpus_id"), _id(body, "path"))

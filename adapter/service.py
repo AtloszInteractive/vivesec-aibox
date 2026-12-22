@@ -265,6 +265,7 @@ import feedback  # noqa: E402
 import filestore  # noqa: E402
 import full_review  # noqa: E402
 import graph  # noqa: E402
+import graph_catchup  # noqa: E402
 import graph_context  # noqa: E402
 import gpu_gate  # noqa: E402
 import identity  # noqa: E402
@@ -4604,6 +4605,20 @@ def _own_outputs_sweep():
             rag_post_json("/index/drop/tree", {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
                                                "path": path, "keep_exact": False})
     return len(paths)
+
+
+# Files and deletes that were waiting for the graph when the adapter stopped are made
+# up for from the box's own files (graph_catchup.py); only an explicit off disables it.
+GRAPH_CATCHUP = (os.environ.get("ADAPTER_GRAPH_CATCHUP", "on").strip().lower() != "off")
+
+
+def _graph_catchup():
+    return graph_catchup.CatchUp(
+        GRAPH, GRAPH_FORWARD, STORE, MIRROR, _store_holds, corpus.corpus_id_of_path,
+        lambda corpus_id, path: corpus.doc_id_of(TENANT_ID, corpus_id, path),
+        locked=lambda: STORAGE.is_locked() or _PRESENCE_LOST[0],
+        state_path=os.path.join(os.path.dirname(META_PATH), "graph_catchup.json")
+        if META_PATH else None)
 
 
 def _own_outputs_loop(sleep=time.sleep):
@@ -14612,6 +14627,9 @@ def main():
     threading.Thread(target=_schedule_loop, name="task-schedule", daemon=True).start()
     threading.Thread(target=_acl_loop, daemon=True).start()
     threading.Thread(target=_own_outputs_loop, name="own-outputs", daemon=True).start()
+    if GRAPH.enabled and STORE.enabled and GRAPH_CATCHUP:
+        threading.Thread(target=graph_catchup.loop, args=(_graph_catchup(),),
+                         name="graph-catchup", daemon=True).start()
     if POWER.enabled:
         threading.Thread(target=_power_loop, name="box-power", daemon=True).start()
     print("  Power       :", "shutdown from the admin page via %s" % POWER.directory

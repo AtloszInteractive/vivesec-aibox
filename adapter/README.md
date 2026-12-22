@@ -1758,6 +1758,16 @@ Off unless `GRAPH_URL` points at the internal `graph_service`. Then:
   Learnt table layouts are not offered yet (they cannot be tied to the
   caller's scope). Tests: graph `profile_suggest_test`, adapter
   `graph_integration_test` (`test_profile_suggestions_are_for_graph_administrators`).
+- **Catch-up after a restart** (`graph_catchup.py`): what waits for the graph waits
+  in memory, so a minute after start-up the adapter compares the files of the
+  box's own rooms with the graph's documents (by content hash), sends the missing
+  and changed ones one at a time, and drops the documents of deleted files. It
+  drops only what is gone from the disk and from the mirror, never while the
+  storage is locked or either of them is empty; imported records are left alone.
+  The same content is tried three times over the restarts (`graph_catchup.json`
+  next to the mirror: document ids and hashes). One log line sums it up.
+  `ADAPTER_GRAPH_CATCHUP=off` disables it. Drives the ViVeSecBox syncs are not
+  covered (the box does not hold their files). Tests: `graph_catchup_test`.
 - **Reprocessing after a profile change** (`reprocess.py`): the graph records
   the profile and extractor revision each document was extracted with (`bv@3/e2`:
   a software update that changes extraction raises the revision, so its documents
