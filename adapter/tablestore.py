@@ -689,6 +689,18 @@ def list_missing(a, b):
     return "; ".join(dict.fromkeys(missing)) or None
 
 
+def split_part(text, separator, n):
+    """The n-th (1-based) part of text split at separator, trimmed; NULL when there is none."""
+    if text is None or not separator or n is None:
+        return None
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return None
+    parts = str(text).split(str(separator))
+    return parts[n - 1].strip() if 1 <= n <= len(parts) else None
+
+
 def same_list(a, b):
     """1 when two lists hold the same items (list_items: order, separators, case and
     accents aside), else 0; NULL when either is NULL."""
@@ -861,6 +873,7 @@ FUNCTIONS = {
     "same_value": [(2, same_value)],
     "same_list": [(2, same_list)],
     "list_missing": [(2, list_missing)],
+    "split_part": [(3, split_part)],
     "checked_cast": [(2, checked_cast), (3, checked_cast)],
 }
 

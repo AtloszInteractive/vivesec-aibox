@@ -348,18 +348,12 @@ def _observation_gaps(request, lang, tables, sources, extraction, store):
                for person, (_, aspects) in notes.items())
 
 
-def prompt_lines(request, sources):
-    lines = []
-    if _log_entries(request, sources):
-        lines.append("For each priced detail row taken from a numbered log, put the log's own entry "
-                     "number in a separate log-entry column; a contract item ID or extraction row "
-                     "number is not that reference. Use the measured quantity unit, not the price "
-                     "currency, and use readable descriptions, not extraction keys.")
+def prompt_lines(request):
     if _EVALUATION.search(fold(request)) and _NOTES.search(fold(request)):
-        lines.append("For each subject, summarize the concrete strengths and issues in the latest "
-                     "applicable note separately from its recommendation. Keep named tools, "
-                     "skills and specific concerns; a generic assessment or verdict is not enough.")
-    return lines
+        return ["For each subject, summarize the concrete strengths and issues in the latest "
+                "applicable note separately from its recommendation. Keep named tools, "
+                "skills and specific concerns; a generic assessment or verdict is not enough."]
+    return []
 
 
 def apply(result, sources, store=None):

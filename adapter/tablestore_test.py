@@ -32,6 +32,11 @@ class TableStoreTest(unittest.TestCase):
         self.assertEqual(rows, [[1, None, None],
                                 [0, "egészségügyi adatok (vizsgálat, eredmény)", None]])
 
+    def test_split_part_reads_one_part_of_a_delimited_text(self):
+        rows = self.store.query("SELECT split_part('2026-03-02 | 2026-06-01 | x', '|', 2), "
+                                "split_part('a|b', '|', 3), instr('a|b', '|')")["rows"]
+        self.assertEqual(rows, [["2026-06-01", None, 2]])
+
     def test_load_cleans_names_types_values_and_keeps_source_rows(self):
         self.assertEqual(self.entry["name"], "szamlaexport_2026_10")
         self.assertEqual([(c["name"], c["original"], c["type"]) for c in self.entry["columns"]], [

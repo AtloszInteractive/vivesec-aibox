@@ -1774,7 +1774,7 @@ class Task:
         self.unread_sources = [path for path, text in texts
                                if path and not (text or "").strip()]
         self.sources = [(path, text) for path, text in texts if (text or "").strip()]
-        self.delivery_lines = delivered_checks.prompt_lines(self.request, self.sources)
+        self.delivery_lines = delivered_checks.prompt_lines(self.request)
         self.texts = texts_block(self.sources)
         self.plan_texts = texts_block(self.sources, PLAN_TEXT_FILE_CHARS, PLAN_TEXT_TOTAL_CHARS)
         self.plan_texts_cut = None
@@ -3039,6 +3039,9 @@ class Task:
         syntax = sql_repair.syntax_hint(sql, error)
         if syntax:
             lines.append(syntax)
+        arity = sql_repair.arity_hint(error)
+        if arity:
+            lines.append(arity)
         return "\n".join(lines)
 
     @staticmethod

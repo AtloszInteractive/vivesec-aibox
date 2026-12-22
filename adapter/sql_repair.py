@@ -368,6 +368,23 @@ def repair(sql):
     return fixed, seen
 
 
+_ARITY_HELP = {
+    "instr": "instr(text, search) takes exactly two arguments: it finds only the first "
+             "occurrence. For the n-th part of a delimited text use split_part(text, "
+             "separator, n), e.g. split_part(quote, '|', 2).",
+    "substr": "substr(text, start[, length]) takes two or three arguments.",
+}
+
+
+def arity_hint(error):
+    """What a call with the wrong number of arguments should be, or ""."""
+    found = re.search(r"wrong number of arguments to function (\w+)\(\)", str(error))
+    if not found:
+        return ""
+    name = found.group(1).lower()
+    return _ARITY_HELP.get(name, "%s() was called with the wrong number of arguments." % name)
+
+
 def syntax_hint(sql, error):
     """Where a syntax error SQLite names only by its token is: the text before each
     place the token stands (outside string literals), or "" when it is not one."""

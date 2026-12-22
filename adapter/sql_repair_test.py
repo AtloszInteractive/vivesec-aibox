@@ -104,5 +104,12 @@ class SyntaxHintTest(unittest.TestCase):
         self.assertEqual(sql_repair.syntax_hint(sql, "no such column: b"), "")
 
 
+class ArityHintTest(unittest.TestCase):
+    def test_a_three_argument_instr_points_to_split_part(self):
+        hint = sql_repair.arity_hint("wrong number of arguments to function instr()")
+        self.assertIn("split_part(text, separator, n)", hint)
+        self.assertEqual(sql_repair.arity_hint("no such column: b"), "")
+
+
 if __name__ == "__main__":
     unittest.main()
