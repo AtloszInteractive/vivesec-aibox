@@ -1477,6 +1477,18 @@ class ForwarderTest(unittest.TestCase):
                          [p for p, _ in self.client.calls])
         self.assertTrue(self.client.calls[0][1]["acl"]["restricted"])
 
+    def test_a_long_acl_push_goes_in_parts_the_graph_accepts(self):
+        f = self.make()
+        entries = [{"path": "/d/%d.txt" % i, "acl": self.acl} for i in range(6001)]
+        f.acl("c", entries)
+        self.client.fail = [429]
+        self.assertFalse(f.deliver_one())
+        while f.deliver_one():
+            pass
+        sent = [body["entries"] for path, body in self.client.calls]
+        self.assertLessEqual(max(map(len, sent)), 5000)
+        self.assertEqual(entries, [e for part in sent for e in part])
+
     def test_delete_cancels_waiting_files_and_limits_hold(self):
         f = self.make()
         f.file("/d/x/a.txt", "c", "a", b"12")

@@ -158,6 +158,42 @@ class IngestWorkerTest(unittest.TestCase):
         self.assertEqual(1, out["dropped"])
         self.assertEqual(["d2"], sorted(store.documents))
 
+    def test_a_second_acl_update_waits_for_the_running_one(self):
+        # Dev Spark, 2026-12: a push longer than the adapter's timeout was sent
+        # again and again, each pass on top of the ones still running.
+        import threading
+        self.ingest_both()
+        store = self.state.store
+        old = {"restricted": False, "allow": [], "deny": ["user:u9"], "classification": 0}
+        new = {"restricted": True, "allow": ["user:u1"], "deny": [], "classification": 0}
+        body = {"corpus_id": "c1", "entries": [{"path": "/c1/d1.txt", "acl": old}]}
+        entered, go = threading.Event(), threading.Event()
+        real = store.set_acls
+
+        def slow(doc_ids, acl):
+            entered.set()
+            go.wait(5)
+            return real(doc_ids, acl)
+
+        with mock.patch.object(store, "set_acls", slow):
+            first = threading.Thread(target=self.post, args=("/graph/acl/update", body))
+            first.start()
+            self.assertTrue(entered.wait(5))
+            with self.assertRaises(service.HttpError) as ctx:
+                self.post("/graph/acl/update", {
+                    "corpus_id": "c1", "entries": [{"path": "/c1/d1.txt", "acl": new}]})
+            self.assertEqual(429, ctx.exception.status)
+            go.set()
+            first.join(5)
+        self.assertEqual(["user:u9"], store.documents["d1"].acl["deny"])
+        # Finished (also after a failure): the next one runs.
+        with mock.patch.object(store, "set_acls", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.post("/graph/acl/update", body)
+        body["entries"].append({"path": "/c1/d1.txt", "acl": new})
+        self.assertEqual({"updated": 1}, self.post("/graph/acl/update", body))
+        self.assertEqual(["user:u1"], store.documents["d1"].acl["allow"])  # the last entry wins
+
     def test_the_same_file_again_is_not_extracted_again(self):
         self.ingest_both()
         llm = self.state.worker.llm

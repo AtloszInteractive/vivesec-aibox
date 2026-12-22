@@ -63,6 +63,10 @@ def compact_picture(res, above=None):
     return dict(res, edges=edges, compact=True)
 
 
+# Paths in one ACL update; the graph refuses more than 5000.
+ACL_BATCH = 1000
+
+
 class GraphError(Exception):
     def __init__(self, status, body):
         super().__init__("graph %s: %s" % (status, body.get("error") if isinstance(body, dict)
@@ -188,8 +192,11 @@ class Forwarder:
     def acl(self, corpus_id, entries):
         if not self.client.enabled or not entries:
             return
+        entries = list(entries)
         with self.cond:
-            self.queue.append({"kind": "acl", "corpus_id": corpus_id, "entries": list(entries)})
+            for start in range(0, len(entries), ACL_BATCH):
+                self.queue.append({"kind": "acl", "corpus_id": corpus_id,
+                                   "entries": entries[start:start + ACL_BATCH]})
             self.cond.notify()
 
     def _remove(self, match):

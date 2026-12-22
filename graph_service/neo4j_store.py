@@ -16,10 +16,14 @@ in Cypher, so both stores apply the identical rule.
 from __future__ import annotations
 
 import json
+import threading
 
 from graph_store import GraphView, StoreError, _rel_key, with_subtype_attribute
 from model import (RECORD_KIND, AttributeValue, Document, Entity, Evidence, Mention,
                    Relation)
+
+# Documents whose ACL is written in one transaction.
+ACL_BATCH = 5000
 
 SCHEMA = [
     "CREATE CONSTRAINT graph_doc_id IF NOT EXISTS FOR (d:Document) REQUIRE d.doc_id IS UNIQUE",
@@ -232,10 +236,21 @@ class Neo4jGraphStore:
         return True
 
     def set_acl(self, doc_id: str, acl: dict | None) -> bool:
+        return bool(self.set_acls([doc_id], acl))
+
+    def set_acls(self, doc_ids: list[str], acl: dict | None) -> int:
+        """Give every listed document this ACL; returns how many of them exist.
+        One that has it already is not written."""
+        raw = json.dumps(acl) if acl is not None else None
+        found = 0
         with self._session() as s:
-            row = s.run("MATCH (d:Document {doc_id: $id}) SET d.acl_json = $acl RETURN d.doc_id",
-                        id=doc_id, acl=json.dumps(acl) if acl is not None else None).single()
-        return row is not None
+            for start in range(0, len(doc_ids), ACL_BATCH):
+                found += s.run(
+                    "UNWIND $ids AS id MATCH (d:Document {doc_id: id}) "
+                    "FOREACH (_ IN CASE WHEN coalesce(d.acl_json, '') = coalesce($acl, '') "
+                    "THEN [] ELSE [1] END | SET d.acl_json = $acl) RETURN count(d) AS n",
+                    ids=doc_ids[start:start + ACL_BATCH], acl=raw).single()["n"]
+        return found
 
     def merge_entities(self, keep: str, drop: str) -> None:
         with self._session() as s:
@@ -339,13 +354,16 @@ class CachedNeo4jStore:
 
     Every write goes to Neo4j first (which validates and commits atomically) and
     is then replayed on the mirror with the same memory-store code; any mismatch
-    reloads the mirror from Neo4j, so a read never sees uncommitted data."""
+    reloads the mirror from Neo4j, so a read never sees uncommitted data. The two
+    steps run under one lock: writes reach both in the same order, so comparing
+    with the mirror tells what Neo4j holds."""
 
     def __init__(self, persistent: Neo4jGraphStore):
         from graph_store import MemoryGraphStore
 
         self.db = persistent
         self.mirror = MemoryGraphStore()
+        self._write_lock = threading.RLock()
         self.reload()
 
     def reload(self) -> None:
@@ -358,27 +376,43 @@ class CachedNeo4jStore:
             self.reload()
 
     def put_document(self, doc, entities, mentions, relations) -> dict:
-        out = self.db.put_document(doc, entities, mentions, relations)
-        self._replay("put_document", doc, entities, mentions, relations)
+        with self._write_lock:
+            out = self.db.put_document(doc, entities, mentions, relations)
+            self._replay("put_document", doc, entities, mentions, relations)
         return out
 
     def drop_document(self, doc_id: str) -> bool:
-        out = self.db.drop_document(doc_id)
-        self._replay("drop_document", doc_id)
+        with self._write_lock:
+            out = self.db.drop_document(doc_id)
+            self._replay("drop_document", doc_id)
         return out
 
     def set_acl(self, doc_id: str, acl) -> bool:
-        out = self.db.set_acl(doc_id, acl)
-        self._replay("set_acl", doc_id, acl)
-        return out
+        return bool(self.set_acls([doc_id], acl))
+
+    def set_acls(self, doc_ids: list[str], acl) -> int:
+        found = 0
+        for start in range(0, len(doc_ids), ACL_BATCH):
+            with self._write_lock:
+                with self.mirror._lock:
+                    docs = [self.mirror.documents[d] for d in doc_ids[start:start + ACL_BATCH]
+                            if d in self.mirror.documents]
+                    changed = [doc.doc_id for doc in docs if doc.acl != acl]
+                if changed:
+                    self.db.set_acls(changed, acl)
+                    self._replay("set_acls", changed, acl)
+                found += len(docs)
+        return found
 
     def merge_entities(self, keep: str, drop: str) -> None:
-        self.db.merge_entities(keep, drop)
-        self._replay("merge_entities", keep, drop)
+        with self._write_lock:
+            self.db.merge_entities(keep, drop)
+            self._replay("merge_entities", keep, drop)
 
     def revive_entity(self, eid: str) -> None:
-        self.db.revive_entity(eid)
-        self._replay("revive_entity", eid)
+        with self._write_lock:
+            self.db.revive_entity(eid)
+            self._replay("revive_entity", eid)
 
     def view(self, scope, include_weak: bool = False):
         return self.mirror.view(scope, include_weak)
