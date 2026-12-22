@@ -221,3 +221,10 @@ Fix rounds after a customer test run on an integration branch (`fix/<name>-N`, e
 - A finished sub-branch goes back with `git merge --no-ff`; run the full tests on a `git archive`
   snapshot of the result.
 - The integration branch goes to `main` with `git merge --squash`, like an epic.
+
+## Agent & Model Delegation Rules
+- NEVER use Opus or Sonnet for repository search, log inspection, or batch calibration tasks.
+- Delegate all file searches, grep tasks, and initial error analysis to the `worker` subagent (MAI Code 2 Flash) or the local `Qwen 4 (DGX Spark)` model.
+- Use `coder` (GPT-6.1 Terra) for implementing harness changes and test scripts.
+- Reserve Opus 5.5 strictly for high-level architectural planning and final evaluation of ambiguous edge cases.
+
