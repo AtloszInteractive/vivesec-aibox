@@ -92,6 +92,16 @@ class VisibilityTest(unittest.TestCase):
         self.s.set_acl("d2", None)
         self.assertIsNotNone(self.view(BELA).node("Z"))
 
+    def test_acls_of_many_documents_at_once(self):
+        self.assertEqual(2, self.s.set_acls(["d1", "missing", "d2"], SECRET))
+        self.assertIsNone(self.view(BELA).node("X"))
+        self.assertIsNotNone(self.view(ANNA).node("X"))
+        before = getattr(self.s, "revision", None)
+        self.assertEqual(2, self.s.set_acls(["d1", "d2"], dict(SECRET)))
+        self.assertEqual(before, getattr(self.s, "revision", None))  # nothing written
+        self.assertEqual(2, self.s.set_acls(["d1", "d2"], None))
+        self.assertIsNotNone(self.view(BELA).node("Z"))
+
     def test_merge_moves_mentions_and_edges(self):
         self.s.put_document(Document("d3", "c1", "/a/d3.pdf"), [person("Y2", "Nagy Bela")],
                             [Mention("m5", "d3", "Y2", "Nagy Bela")], [])

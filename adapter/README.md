@@ -1664,7 +1664,9 @@ Off unless `GRAPH_URL` points at the internal `graph_service`. Then:
   forwarder (`graph.py`) that hands them to the graph's extraction queue; a
   delete (`/index/drop/tree`) and an ACL push follow in the same FIFO order. The
   document ACL is computed when the file is sent, so it is never older than a
-  change made while it waited. A busy (429) or unreachable graph is retried; a
+  change made while it waited. An ACL push goes in parts of 1000 paths; the graph
+  writes only the ACLs that differ and runs one update at a time (429 meanwhile).
+  A busy (429) or unreachable graph is retried; a
   full forward queue (`ADAPTER_GRAPH_QUEUE_MB`) or a file over
   `ADAPTER_GRAPH_MAX_FILE_MB` is dropped and counted (re-sync to fill the gap).
   Queued bytes stay in memory.
