@@ -348,6 +348,14 @@ def _observation_gaps(request, lang, tables, sources, extraction, store):
                for person, (_, aspects) in notes.items())
 
 
+def prompt_lines(request):
+    if _EVALUATION.search(fold(request)) and _NOTES.search(fold(request)):
+        return ["For each subject, summarize the concrete strengths and issues in the latest "
+                "applicable note separately from its recommendation. Keep named tools, "
+                "skills and specific concerns; a generic assessment or verdict is not enough."]
+    return []
+
+
 def apply(result, sources, store=None):
     """Record independent failures without replacing an earlier stop or altering evidence."""
     if result.get("status") not in ("done", "partial"):
