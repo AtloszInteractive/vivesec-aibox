@@ -499,7 +499,7 @@ export function isMatrixEmbed(): boolean {
 // the browser network stack — every call in this module goes through here. On a
 // standalone box the login gate wants its CSRF token on state-changing calls and
 // signals an expired session, which sends the browser to the login page.
-function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+export function apiFetch(input: string, init?: RequestInit): Promise<Response> {
   const asksNumber = typeof init?.body === "string" && init.body.includes('"case_mode":"new"');
   const sent = sendFetch(input, init);
   return asksNumber ? sent.then(noteIssuedCaseRef) : sent;
@@ -1216,7 +1216,7 @@ function noteIssuedCaseRef(res: Response): Response {
     .catch(() => undefined);
   return res;
 }
-function purposeFields() {
+export function purposeFields() {
   const asksNumber = requestPurpose.caseMode === "new";
   return {
     case_ref: asksNumber ? undefined : requestPurpose.caseRef || undefined,
@@ -2459,6 +2459,12 @@ export type StoreInfo = {
   scan: string;
   scanner: { ok: boolean } | null;
   rooms: string[];
+  video: {
+    maxBytes: number;
+    maxSeconds: number;
+    extensions: string[];
+    transcript: boolean;
+  } | null;
 };
 
 export type StoreEntry = {
@@ -2550,6 +2556,10 @@ export async function storeInfo(drive: string): Promise<StoreInfo | null> {
   if (isEmbedded() && !isMatrixEmbed()) return null;
   try {
     const j = await storeCall(drive, "info");
+    const video =
+      !isEmbedded() && j.video && typeof j.video === "object"
+        ? (j.video as Record<string, unknown>)
+        : null;
     return {
       writable: Boolean(j.writable),
       maxBytes: Number(j.max_bytes) || 0,
@@ -2557,6 +2567,21 @@ export async function storeInfo(drive: string): Promise<StoreInfo | null> {
       scan: String(j.scan ?? ""),
       scanner: (j.scanner as { ok: boolean } | null) ?? null,
       rooms: Array.isArray(j.rooms) ? (j.rooms as string[]) : [],
+      video:
+        video &&
+        typeof video.max_bytes === "number" &&
+        video.max_bytes > 0 &&
+        typeof video.max_seconds === "number" &&
+        video.max_seconds > 0 &&
+        Array.isArray(video.extensions) &&
+        video.extensions.every((ext) => typeof ext === "string")
+          ? {
+              maxBytes: video.max_bytes,
+              maxSeconds: video.max_seconds,
+              extensions: video.extensions,
+              transcript: video.transcript === true,
+            }
+          : null,
     };
   } catch (err) {
     if (err instanceof StoreError && (err.status === 404 || err.status === 503)) return null;

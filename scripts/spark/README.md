@@ -439,7 +439,7 @@ sudo python3 spark_install.py            # --resume after a failure, --only PHAS
 sudo python3 spark_install.py status
 ```
 
-Phases: `preflight firewall vault ollama gate dirs images clamav render auth graph core tunnel web updater verify` (`--list`). The
+Phases: `preflight firewall vault ollama gate dirs images clamav render video auth graph core tunnel web updater power verify` (`--list`). The
 image phase builds on the Spark and needs Docker Hub and the package mirrors;
 offline images come with the signed kit (M2). A failed container start brings
 the previous container back.
@@ -459,6 +459,49 @@ kit brings the image (built and tested by `pack_release.py`); a source kit build
 it on the Spark (Debian packages) and runs its tests and a real render inside the
 image first. `off` removes the container; the decks are then written as before,
 without pictures.
+
+### Video analysis (`MATRIX_VIDEO`)
+
+`MATRIX_VIDEO=off` is the default. Set it to one configured instance ID, such as
+`main` or `office`, to give that instance the video service; an unknown ID stops
+the installation. `MATRIX_VIDEO_PORT` defaults to 8087 and must be a unique
+loopback port. `MATRIX_VIDEO_THREADS` defaults to 10 and accepts 1–256; it limits
+both the analysis threads and the container's CPUs. The instance may set
+`ADAPTER_VIDEO_TRANSCRIPT`, `ADAPTER_VIDEO_LANGUAGE`, `ADAPTER_VIDEO_MAX_BYTES`
+and `ADAPTER_VIDEO_MAX_SECONDS` as behaviour settings. The installer owns the
+other video adapter settings and passes the same byte and duration limits to the
+service. Transcript is off by default. `AIBOX_CLAMAV_MAX_MB` must cover the video
+byte limit, or preflight stops.
+
+The service runs as UID 65534 with a read-only root, a private `/tmp`, no
+capabilities, no-new-privileges, a 10 GiB memory limit and a 512-process limit.
+Docker's `network none` provides no host, LAN or internet route. A separate
+root-owned host proxy listens only on `127.0.0.1:MATRIX_VIDEO_PORT`; for each
+connection it enters the container's network namespace, drops its
+rights and connects to the container's loopback. There is no Docker-published port or added firewall rule. The proxy
+unit starts with Docker and, with the vault enabled, after the vault. `verify`
+checks the live namespace, container restrictions, loopback listener and
+outbound connection probes.
+
+The index is at `/var/lib/vivesec-matrix/video` for `main`, or
+`/var/lib/vivesec-matrix/instances/<id>/video` for another instance, inside
+the vault when enabled. The directory is private to the container user and
+root. The key is generated once in the instance's `secrets/`, root-only; it is
+shared with the adapter as a read-only file and with Docker through a root-only
+environment file. Turning video off removes the service and wiring but keeps
+the data and key; the installer logs the retained path and its removal command.
+The updater's data copy excludes the rebuildable video index. On rollback to an
+older kit without video, the proxy detects the older installed kit and schedules
+cleanup of the video service while retaining its data and key.
+
+A source kit contains the video sources; building the image requires internet
+and at least 16 GiB free in Docker's storage. A release kit contains no video
+image unless explicitly packed with `--video-image`; enabling video with a
+release kit without that image fails preflight. The updater's video image disk
+check currently supports a local classic Docker `overlay2` store and fails
+closed for other stores. Only `/api/v1/ui/store/upload` gets the video byte
+limit plus 1 MiB; other routes retain 64 MiB. Uploads are streamed, and video
+playback has a longer proxy timeout.
 
 ### Time zone (`MATRIX_TIMEZONE`)
 
@@ -1050,8 +1093,14 @@ images, retags `:latest` of adapter, rag and ui there):
 
 ```bash
 sudo python3 pack_release.py --version 26.11.1.1 --out /var/tmp/matrix-26.11.1.1 \
-  --notes-hu "..." --notes-en "..." [--min-from 26.10.1] [--security] [--data-copy] [--reindex]
+  --notes-hu "..." --notes-en "..." [--min-from 26.10.1] [--security] [--data-copy] [--reindex] [--video-image]
 ```
+
+For a video-enabled release, build and test `vivesec-video:latest` first, then
+pass `--video-image`. The large optional image is downloaded only by releases
+that include it; a release without the switch does not include the image or its
+build sources. Check the image download size and available disk before rollout.
+The updater's existing check and installer time limits still apply.
 
 `YY.MM.N` is a release (stable channel) and needs a kit built at the release
 tag; `YY.MM.N.B` is a pilot or labor build. The build Spark runs its own Ollama

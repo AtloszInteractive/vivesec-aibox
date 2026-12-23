@@ -11,6 +11,8 @@ import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts" / "release"))
@@ -73,6 +75,9 @@ class FakeHost:
     def image_id(self, ref):
         return self.images.get(ref)
 
+    def video_storage_paths(self):
+        return [Path(tempfile.gettempdir())]
+
 
 class Handler(SimpleHTTPRequestHandler):
     agents = []
@@ -121,8 +126,11 @@ class UpdateChainTest(unittest.TestCase):
         (kit_src / "src" / "matrix_updater").mkdir(parents=True, exist_ok=True)
         (kit_src / "src" / "matrix_updater" / "trusted_root.json").write_bytes(
             (self.repo / "trusted_root.json").read_bytes())
-        (kit_src / "KIT.json").write_text(json.dumps({"label": version, "images": [
-            {"name": name, "id": image_id} for name, image_id in images], "models": list(models)}))
+        kit = {"label": version, "images": [
+            {"name": name, "id": image_id} for name, image_id in images], "models": list(models)}
+        if any(name == "vivesec-video" for name, _ in images):
+            kit.update({"video_image": True, "video_image_bytes": 100})
+        (kit_src / "KIT.json").write_text(json.dumps(kit))
         with tarfile.open(out / "matrix-kit.tgz", "w:gz") as archive:
             archive.add(kit_src / "KIT.json", "KIT.json")
             archive.add(kit_src / "src", "src")
@@ -213,6 +221,44 @@ class UpdateChainTest(unittest.TestCase):
                          (OLD_ADAPTER, OLD_GRAPH))
         self.assertEqual(state["installed"], "26.10.1-dev+4d28a33")
         self.assertEqual(state["available"]["version"], "26.11.1")  # may be approved again
+
+    def test_video_load_and_rollback_to_old_installer_keeps_unsnapshotted_data(self):
+        video_id = "sha256:" + "c" * 64
+        self.release("26.11.1", images=(("vivesec-video", video_id),), snapshot=True)
+        settings = self.settings(MATRIX_INSTANCES="office")
+        for folder in ("video", "instances/office/video", "adapter"):
+            path = settings.root / folder
+            path.mkdir(parents=True)
+            (path / "state").write_text("before")
+        old_video = "sha256:" + "e" * 64
+        host = FakeHost({"vivesec-video:latest": old_video}, codes=[1, 0])
+
+        def partial_install():
+            host.images["vivesec-video:latest"] = video_id
+            (settings.root / "video" / "state").write_text("requeued")
+        host.on_install = partial_install
+        self.assertEqual(up.check(settings, has_image=lambda _: False)["status"], "ready")
+        state = self.request(settings, host, action="install", version="26.11.1")
+        self.assertEqual(state["status"], "failed", state.get("error"))
+        self.assertEqual(host.installers, ["26.11.1", "26.10.1-dev+4d28a33"])
+        self.assertTrue(any(c[:2] == ["docker", "load"] for c in host.commands))
+        self.assertEqual(host.images["vivesec-video:latest"], old_video)
+        snapshot = Path(state["last"]["snapshot"])
+        self.assertFalse((snapshot / "video").exists())
+        self.assertFalse((snapshot / "instances" / "office" / "video").exists())
+        self.assertEqual((settings.root / "video" / "state").read_text(), "requeued")
+        self.assertEqual((settings.root / "instances" / "office" / "video" / "state").read_text(), "before")
+
+    def test_video_disk_failure_precedes_snapshot_and_image_load(self):
+        self.release("26.11.1", images=(("vivesec-video", ADAPTER_ID),), snapshot=True)
+        settings = self.settings()
+        host = FakeHost({})
+        up.check(settings, has_image=lambda _: False)
+        with mock.patch.object(up.shutil, "disk_usage", return_value=SimpleNamespace(free=0)):
+            state = self.request(settings, host, action="install", version="26.11.1")
+        self.assertIn("not enough Docker storage", state["error"])
+        self.assertEqual((host.commands, host.installers), ([], []))
+        self.assertEqual(up.installed_version(self.kit), "26.10.1-dev+4d28a33")
 
     def test_a_format_change_copies_the_data_and_a_rollback_can_restore_it(self):
         self.release("26.11.1", snapshot=True)
@@ -642,6 +688,74 @@ class VersionTest(unittest.TestCase):
         keys = [up.version_key(v) for v in ("26.10.1-dev+abc", "26.10.1", "26.10.1.3", "26.10.2", "26.11.1")]
         self.assertEqual(keys, sorted(keys))
         self.assertIsNone(up.version_key("latest"))
+
+
+class VideoUpdateTest(unittest.TestCase):
+    def test_video_load_uses_signed_size_and_checks_each_store_filesystem(self):
+        image = {"name": "vivesec-video", "id": ADAPTER_ID}
+        kit = {"video_image": True, "video_image_bytes": 100,
+               "images": [{"name": "vivesec-video", "id": ADAPTER_ID}]}
+        host = SimpleNamespace(video_storage_paths=lambda: [Path("/docker"), Path("/layers")])
+        needed = (1 << 30) + 200
+        with mock.patch.object(up.shutil, "disk_usage",
+                               side_effect=[SimpleNamespace(free=needed), SimpleNamespace(free=needed)]):
+            up.check_video_load_space(host, kit, image)
+        with mock.patch.object(up.shutil, "disk_usage",
+                               side_effect=[SimpleNamespace(free=needed), SimpleNamespace(free=needed - 1)]):
+            with self.assertRaisesRegex(up.UpdateError, "not enough Docker storage"):
+                up.check_video_load_space(host, kit, image)
+        for bad in (None, True, 0, "100"):
+            with self.subTest(size=bad):
+                with self.assertRaisesRegex(up.UpdateError, "valid video image size"):
+                    up.check_video_load_space(host, dict(kit, video_image_bytes=bad), image)
+        with self.assertRaisesRegex(up.UpdateError, "matching image id"):
+            up.check_video_load_space(host, kit, dict(image, id=GRAPH_ID))
+
+    def test_video_store_detection_fails_closed_for_containerd_remote_or_unknown_driver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "overlay2").mkdir()
+            (root / "image" / "overlay2").mkdir(parents=True)
+            info = {"DockerRootDir": str(root), "Driver": "overlay2", "DriverStatus": []}
+            result = SimpleNamespace(stdout=json.dumps(info))
+            with mock.patch.dict(os.environ, {"DOCKER_HOST": "unix:///var/run/docker.sock"}, clear=True), \
+                    mock.patch.object(up.subprocess, "run", return_value=result):
+                self.assertEqual(up.Host().video_storage_paths(),
+                                 [root, root / "overlay2", root / "image" / "overlay2"])
+                for bad in (dict(info, Driver="btrfs"),
+                            dict(info, DriverStatus=[["driver-type", "io.containerd.snapshotter.v1"]]),
+                            dict(info, DockerRootDir="relative")):
+                    result.stdout = json.dumps(bad)
+                    with self.assertRaisesRegex(up.UpdateError, "cannot determine"):
+                        up.Host().video_storage_paths()
+            with mock.patch.dict(os.environ, {"DOCKER_HOST": "tcp://example:2375"}, clear=True), \
+                    mock.patch.object(up.subprocess, "run") as run:
+                with self.assertRaisesRegex(up.UpdateError, "non-local"):
+                    up.Host().video_storage_paths()
+                run.assert_not_called()
+
+    def test_video_is_never_an_entry_to_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp)
+            for name in ("adapter", "video", "instances/office/adapter", "instances/office/video"):
+                (copy / name).mkdir(parents=True)
+            self.assertEqual({p.as_posix() for p in up.snapshot_entries(copy)},
+                             {"adapter", "instances/office/adapter"})
+
+    def test_video_download_checks_signed_length_and_skips_cached_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = up.Settings({}, state_dir=tmp)
+            info = SimpleNamespace(length=5 << 30)
+            updater = SimpleNamespace(get_targetinfo=lambda _: info, find_cached_target=lambda _: None)
+            images = [{"name": "vivesec-video", "target": "images/video"}]
+            with mock.patch.object(up.shutil, "disk_usage", return_value=SimpleNamespace(free=11 << 30)):
+                up.check_video_download_space(updater, settings, images)
+            with mock.patch.object(up.shutil, "disk_usage", return_value=SimpleNamespace(free=1)):
+                with self.assertRaisesRegex(up.UpdateError, "not enough disk"):
+                    up.check_video_download_space(updater, settings, images)
+                updater.find_cached_target = lambda _: "cached"
+                up.check_video_download_space(updater, settings, images)
+                up.check_video_download_space(updater, settings, [])
 
 
 class CommandLineTest(unittest.TestCase):

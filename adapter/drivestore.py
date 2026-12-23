@@ -415,12 +415,41 @@ class DriveStore:
     def stat_file(self, path):
         """(size, mtime in ns) of a stored file, or None."""
         try:
-            info = os.lstat(self._local(path))
+            version = self.file_version(path)
         except OSError:
+            return None
+        return version[:2] if version is not None else None
+
+    def file_version(self, path):
+        """File metadata and disk identity, or None if no regular file exists."""
+        try:
+            info = os.lstat(self._local(path))
+        except (FileNotFoundError, NotADirectoryError):
             return None
         if not stat.S_ISREG(info.st_mode):
             return None
-        return info.st_size, info.st_mtime_ns
+        return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino
+
+    def check_available(self):
+        """Check the existing store without creating a replacement for a missing volume."""
+        if not self.root:
+            raise StoreError("store_disabled", status=503)
+        with os.scandir(os.path.join(self.root, "rooms")) as entries:
+            next(entries, None)
+
+    def reconcile_file_version(self, path):
+        """Return None only for a missing file in a room that is still readable."""
+        local = self._local(path)
+        try:
+            info = os.lstat(local)
+        except (FileNotFoundError, NotADirectoryError):
+            room = self._local(self.room_root(path))
+            with os.scandir(room) as entries:
+                next(entries, None)
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            raise StoreError("invalid_path", status=503)
+        return info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino
 
     # -- writing ----------------------------------------------------------------
     def make_dirs(self, path):
@@ -600,7 +629,7 @@ class DriveStore:
         return removed
 
     # -- quarantine -------------------------------------------------------------
-    def receive(self, read, length, user, drive, path, overwrite=False):
+    def receive(self, read, length, user, drive, path, overwrite=False, *, max_bytes=None):
         """Stream one upload into quarantine and record it as queued.
 
         `read(n)` returns the next bytes of the body ('' at its end); `length`
@@ -609,7 +638,8 @@ class DriveStore:
         """
         self._ready()
         target = self.canonical(path)
-        if length is not None and length > self.max_bytes:
+        limit = self.max_bytes if max_bytes is None else max_bytes
+        if length is not None and length > limit:
             raise UploadTooLarge()
         upload_id = uuid.uuid4().hex
         part = os.path.join(self._quarantine, upload_id + ".part")
@@ -626,7 +656,7 @@ class DriveStore:
                     if not block:
                         break
                     size += len(block)
-                    if size > self.max_bytes:
+                    if size > limit:
                         raise UploadTooLarge()
                     digest.update(block)
                     handle.write(block)

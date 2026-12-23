@@ -106,7 +106,7 @@ HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 KIT = SRC.parent
 
-PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "render", "auth", "graph",
+PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "render", "video", "auth", "graph",
           "core", "tunnel", "web", "updater", "power", "verify")
 CONF_FILE = Path("/etc/vivesec-matrix/matrix.conf")
 ROOT = Path("/var/lib/vivesec-matrix")
@@ -142,6 +142,7 @@ VAULT_NAME = "matrix_vault"
 VAULT_UNIT = "aibox-vault.service"
 # Every service that reads or writes ROOT starts only once the volume is open.
 VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", WEB_UNIT,
+                    "vivesec-matrix-video-proxy.service",
                     "vivesec-matrix-pki-sync.service", "vivesec-matrix-updater-check.service",
                     "vivesec-matrix-updater-request.service", "vivesec-matrix-clamav-defs.service",
                     "vivesec-matrix-timezone.service", "vivesec-matrix-power-request.service", "vivesec-matrix-power-status.service",
@@ -233,6 +234,9 @@ DEFAULTS = {
     "MATRIX_CLAMAV_ONLINE": "on",
     "MATRIX_DECK_RENDER": "on",
     "MATRIX_DECK_RENDER_PORT": "8086",
+    "MATRIX_VIDEO": "off",
+    "MATRIX_VIDEO_PORT": "8087",
+    "MATRIX_VIDEO_THREADS": "10",
     # IANA zone of the box ("Europe/Berlin"). Empty: the host's zone stays (no guess; UTC is warned about).
     "MATRIX_TIMEZONE": "",
     "MATRIX_GATEWAY_PORT": "18476",
@@ -323,6 +327,15 @@ GRAPH_MODES = ("on", "off")
 DECK_RENDER_MODES = ("on", "off")
 DECK_RENDER_CONTAINER = "vivesec-deck-render"
 DECK_RENDER_IMAGE = "vivesec-deck-render"
+VIDEO_CONTAINER = "vivesec-video"
+VIDEO_IMAGE = "vivesec-video"
+VIDEO_UNIT = "vivesec-matrix-video-proxy.service"
+VIDEO_PROXY = OPT / "video-proxy.py"
+VIDEO_DEFAULT_BYTES = 209715200
+VIDEO_DEFAULT_SECONDS = 600
+# Measured peak 5.6 GB (10 minutes of 1080p with transcript, page cache included).
+VIDEO_MEMORY = 10 * 1024 ** 3
+VIDEO_BUILD_FREE = 16 * 1024 ** 3
 UPDATE_MODES = ("on", "off")
 AUTOCREATE_MODES = ("analyst", "off")
 OWNER_ADMIN_MODES = ("on", "off")
@@ -334,7 +347,7 @@ UPDATE_CHANNELS = ("stable", "pilot", "labor")
 PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT", "MATRIX_AUTH_PORT",
              "MATRIX_CLAMAV_PORT", "MATRIX_GATEWAY_PORT", "MATRIX_TUNNEL_PORT",
              "MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT", "MATRIX_GPU_GATE_PORT",
-             "MATRIX_DECK_RENDER_PORT")
+             "MATRIX_DECK_RENDER_PORT", "MATRIX_VIDEO_PORT")
 GRAPH_PORT_KEYS = ("MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT")
 # Who may hold each port when it is already in use: our container or our unit.
 PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec-adapter",
@@ -343,14 +356,16 @@ PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec
                "MATRIX_TUNNEL_PORT": "unit:vivesec-matrix-front", "MATRIX_GRAPH_PORT": "vivesec-graph",
                "MATRIX_BROKER_PORT": "vivesec-adapter", "MATRIX_NEO4J_PORT": "vivesec-neo4j",
                "MATRIX_GPU_GATE_PORT": "unit:vivesec-matrix-gpu-gate",
-               "MATRIX_DECK_RENDER_PORT": DECK_RENDER_CONTAINER}
+               "MATRIX_DECK_RENDER_PORT": DECK_RENDER_CONTAINER,
+               "MATRIX_VIDEO_PORT": "unit:vivesec-matrix-video-proxy"}
 # matrix.conf may set adapter behaviour (ADAPTER_APP_MODE, ADAPTER_PURPOSE, ...),
 # but not what the installer owns: where it listens, how identity, storage and
 # the services it talks to are wired.
 ADAPTER_OWNED = re.compile(
     r"^ADAPTER_(HOST|PORT|TLS[A-Z_]*|DISCOVERY[A-Z_]*|HTTP_SCOPE|INTEGRATION|IDENTITY_[A-Z_]+|DIRECTORY|"
     r"WEB_IDENTITY_MODE|AUTH_URL|LINK_KEY_FILE|LOCAL_PREFIX|ENTITLEMENTS|UI_VERSION|MATRIX_RELAY_[A-Z_]+|"
-    r"STORAGE_MODE|CLAMD|DECK_RENDER_URL|GPU_BROKER_PORT|GRAPH_ADMINS|TENANT_ID|DRIVE_PREFIX|ACL_RULES|"
+    r"STORAGE_MODE|CLAMD|DECK_RENDER_URL|VIDEO|VIDEO_URL|VIDEO_KEY_FILE|GPU_BROKER_PORT|"
+    r"GRAPH_ADMINS|TENANT_ID|DRIVE_PREFIX|ACL_RULES|"
     r"[A-Z_]*_DIR|[A-Z_]*_PATH|NUM_CTX|ANALYZE_NUM_CTX|GEN_MODEL)$")
 # Extra instances (MATRIX_INSTANCES): another app (e.g. the Office AI) with its own rag, adapter and ui
 # next to the first one, the Matrix. The machine's services (Ollama, auth, ClamAV, tunnel, updater) are shared.
@@ -670,12 +685,88 @@ def settings(conf_text="", env=None, read_instance=None):
     firewall_settings(values)
     web_settings(values, ports, warnings)
     values["INSTANCES"] = instances_of(values, read_instance)
+    video_settings(values)
     values["MATRIX_APP_LABELS"] = app_labels(values["MATRIX_APP_LABELS"],
                                              [instance["id"] for instance in all_instances(values)])
     if values["MATRIX_TUNNEL_PKI"] == "paired" and paired_instance(values) is None:
         raise InstallError("MATRIX_TUNNEL_PKI=paired takes the certificate of the paired instance, but no instance "
                            "has MATRIX_INTEGRATION=vivesecbox")
     return values, warnings
+
+
+def video_settings(values):
+    """Validate video settings before any phase can act on them."""
+    video = values["MATRIX_VIDEO"].strip().lower()
+    ids = {instance["id"] for instance in all_instances(values)}
+    if video != "off" and video not in ids:
+        raise InstallError("MATRIX_VIDEO must be off or the id of an existing instance")
+    values["MATRIX_VIDEO"] = video
+    raw = str(values["MATRIX_VIDEO_THREADS"]).strip()
+    if not re.fullmatch(r"[0-9]{1,3}", raw) or not 1 <= int(raw) <= 256:
+        raise InstallError("MATRIX_VIDEO_THREADS must be an integer from 1 to 256")
+    values["MATRIX_VIDEO_THREADS"] = int(raw)
+    for instance in all_instances(values):
+        extra = instance["adapter_extra"]
+        for key, allowed in (("ADAPTER_VIDEO_TRANSCRIPT", ("on", "off")),
+                             ("ADAPTER_VIDEO_LANGUAGE", ("auto", "hu", "en", "da", "de"))):
+            if key in extra:
+                value = extra[key].strip().lower()
+                if value not in allowed:
+                    raise InstallError("%s: %s has an invalid value" % (instance["id"], key))
+                extra[key] = value
+        for key, maximum in (("ADAPTER_VIDEO_MAX_BYTES", 1099511627776),
+                             ("ADAPTER_VIDEO_MAX_SECONDS", 86400)):
+            if key in extra:
+                raw = extra[key].strip()
+                if not re.fullmatch(r"[0-9]{1,13}", raw) or not 1 <= int(raw) <= maximum:
+                    raise InstallError("%s: %s must be an integer from 1 to %d" %
+                                       (instance["id"], key, maximum))
+                extra[key] = str(int(raw))
+
+
+def video_instance(conf):
+    return next((instance for instance in all_instances(conf)
+                 if instance["id"] == conf["MATRIX_VIDEO"]), None)
+
+
+def video_limits(conf):
+    instance = video_instance(conf)
+    extra = instance["adapter_extra"] if instance else {}
+    return (int(extra.get("ADAPTER_VIDEO_MAX_BYTES", VIDEO_DEFAULT_BYTES)),
+            int(extra.get("ADAPTER_VIDEO_MAX_SECONDS", VIDEO_DEFAULT_SECONDS)))
+
+
+def video_clamav_problem(conf, env=None):
+    if conf["MATRIX_VIDEO"] == "off":
+        return None
+    env = os.environ if env is None else env
+    raw = str(env.get("AIBOX_CLAMAV_MAX_MB") or "300").strip()
+    if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 4000:
+        return "AIBOX_CLAMAV_MAX_MB must be 1..4000 for video"
+    limit = video_limits(conf)[0]
+    if int(raw) * 1024 * 1024 < limit:
+        return "ClamAV AIBOX_CLAMAV_MAX_MB=%s is below the video limit %d bytes" % (raw, limit)
+    return None
+
+
+def video_build_space_problem():
+    endpoint = os.environ.get("DOCKER_HOST", "")
+    if not endpoint:
+        result = run("docker", "context", "inspect", "-f", "{{.Endpoints.docker.Host}}", check=False)
+        endpoint = result.stdout.strip() if result.returncode == 0 else ""
+    if not endpoint.startswith("unix://"):
+        return "video source build requires a local Docker endpoint to check disk space"
+    result = run("docker", "info", "--format", "{{.DockerRootDir}}", check=False)
+    root = Path(result.stdout.strip()) if result.returncode == 0 else None
+    if root is None or not root.is_absolute() or not root.is_dir():
+        return "cannot determine Docker's local storage directory for the video build"
+    try:
+        free = shutil.disk_usage(root).free
+    except OSError:
+        return "cannot check free space at Docker's storage directory %s" % root
+    if free < VIDEO_BUILD_FREE:
+        return "building the video image needs at least 16 GiB free at %s" % root
+    return None
 
 
 def gate_slots(values, warnings):
@@ -1444,7 +1535,27 @@ def phase_preflight(conf):
                 problems.append("MATRIX_VAULT=on: this kit has no scripts/jetson/standalone/%s" % name)
     if ROOT.is_symlink() and not ROOT.is_dir():
         problems.append("%s is on the encrypted volume, which is closed: sudo aibox-vault unlock" % ROOT)
-    images = kit_images(kit_info()) if (KIT / "KIT.json").is_file() else {}
+    info = kit_info() if (KIT / "KIT.json").is_file() else {}
+    images = kit_images(info)
+    if conf["MATRIX_VIDEO"] != "off":
+        problem = video_clamav_problem(conf)
+        if problem:
+            problems.append(problem)
+        if KIT.resolve() != INSTALLED_KIT.resolve():
+            problems.append("video requires running the installer from /opt/vivesec-matrix-kit "
+                            "so rollback cleanup can follow the installed kit")
+        if not (SRC / "scripts" / "spark" / "video_proxy.py").is_file():
+            problems.append("video requires scripts/spark/video_proxy.py in the kit")
+        if images:
+            if info.get("video_image") is not True or VIDEO_IMAGE not in images:
+                problems.append("MATRIX_VIDEO requires a release kit packed with the video image "
+                                "(KIT.json video_image=true); use a video-enabled release")
+        else:
+            if not (KIT / "ui-output.tgz").is_file() or not (SRC / "video_service" / "Dockerfile").is_file():
+                problems.append("MATRIX_VIDEO needs a source kit with video_service/Dockerfile")
+            problem = video_build_space_problem()
+            if problem:
+                problems.append(problem)
     if not images and not (KIT / "ui-output.tgz").is_file():
         problems.append("kit file ui-output.tgz missing next to src/")
     if run("docker", "info", check=False).returncode:
@@ -1506,6 +1617,8 @@ def phase_preflight(conf):
         if key in GRAPH_PORT_KEYS and conf["MATRIX_GRAPH"] == "off":
             continue
         if key == "MATRIX_DECK_RENDER_PORT" and conf["MATRIX_DECK_RENDER"] == "off":
+            continue
+        if key == "MATRIX_VIDEO_PORT" and conf["MATRIX_VIDEO"] == "off":
             continue
         port, owner = conf[key], PORT_OWNERS[key]
         if port not in busy:
@@ -1888,6 +2001,223 @@ def phase_render(conf):
     log("DECK_RENDER_OK %s 127.0.0.1:%d" % (image, conf["MATRIX_DECK_RENDER_PORT"]))
 
 
+def video_key(instance):
+    return instance_root(instance) / "secrets" / "video.key"
+
+
+def video_data(instance):
+    return instance_root(instance) / "video"
+
+
+def video_env_file(instance):
+    return instance_root(instance) / "secrets" / "video.env"
+
+
+def prepare_video_files(instance):
+    """Keep the secret root-only and the index private to UID 65534 and root."""
+    root = instance_root(instance)
+    if (root / "secrets").is_symlink() or not (root / "secrets").is_dir():
+        raise InstallError("video: run the dirs phase for instance %s first" % instance["id"])
+    key = video_key(instance)
+    if not key.exists() and not key.is_symlink():
+        ensure_key(key)
+    try:
+        info = os.lstat(key)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+            raise InstallError("video key must be a root-owned regular file")
+        fd = os.open(key, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            value = os.read(fd, 128).decode("ascii").strip()
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+    except (OSError, UnicodeError) as exc:
+        raise InstallError("cannot read the private video key") from exc
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise InstallError("video key is invalid; refusing to replace it")
+    # Docker reads this file; neither the key nor its value is passed as an argument.
+    write_file(video_env_file(instance), "VIDEO_KEY=" + value + "\n", 0o600, owner=(0, 0))
+    data = video_data(instance)
+    try:
+        data.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(data, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, 65534):
+                raise InstallError("video data folder has an unexpected owner or type")
+            os.fchmod(fd, 0o700)
+            os.fchown(fd, 65534, 65534)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise InstallError("cannot prepare the private video data directory") from exc
+
+
+def video_args(conf):
+    """Arguments passed to Docker. Ingress is the host loopback proxy, not a Docker bridge."""
+    instance = video_instance(conf)
+    if instance is None:
+        raise InstallError("video is off")
+    max_bytes, max_seconds = video_limits(conf)
+    return ["--network", "none", "--restart", "unless-stopped",
+            "--user", "65534:65534", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=2g",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--memory", str(VIDEO_MEMORY), "--cpus", str(conf["MATRIX_VIDEO_THREADS"]),
+            "--pids-limit", "512", "--mount", "type=bind,src=%s,dst=/data" % video_data(instance),
+            "--env-file", str(video_env_file(instance)), "-e", "VIDEO_HOST=127.0.0.1",
+            "-e", "VIDEO_PORT=8087", "-e", "VIDEO_THREADS=%s" % conf["MATRIX_VIDEO_THREADS"],
+            "-e", "VIDEO_MAX_BYTES=%d" % max_bytes, "-e", "VIDEO_MAX_SECONDS=%d" % max_seconds]
+
+
+def video_proxy_unit(conf):
+    vault = ("Requires=%s\nAfter=%s\n" % (VAULT_UNIT, VAULT_UNIT)) if conf["MATRIX_VAULT"] == "on" else ""
+    return """[Unit]
+Description=Matrix video loopback ingress to the isolated container
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+{vault}
+[Service]
+ExecStart=/usr/bin/python3 -S -B {proxy} {port}
+Restart=always
+RestartSec=2
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+# Namespace entry, then the change to an unprivileged user; nothing else.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SETUID CAP_SETGID CAP_KILL
+
+[Install]
+WantedBy=multi-user.target docker.service
+""".format(vault=vault, proxy=VIDEO_PROXY, port=conf["MATRIX_VIDEO_PORT"])
+
+
+def build_video_image():
+    if not (KIT / "ui-output.tgz").is_file() or kit_images(kit_info()):
+        raise InstallError("video image can be built only from a source kit")
+    problem = video_build_space_problem()
+    if problem:
+        raise InstallError(problem)
+    run("docker", "build", "-f", str(SRC / "video_service" / "Dockerfile"), "-t",
+        VIDEO_IMAGE + ":latest", str(SRC), capture=False)
+
+
+def phase_video(conf):
+    unit_path = UNIT_DIR / VIDEO_UNIT
+    dropin = UNIT_DIR / (VIDEO_UNIT + ".d") / VAULT_DROPIN
+    record = ROOT / "state" / "video-instance"
+    if conf["MATRIX_VIDEO"] == "off":
+        if unit_path.exists():
+            run("systemctl", "disable", "--now", VIDEO_UNIT, check=False)
+            unit_path.unlink(missing_ok=True)
+            run("systemctl", "daemon-reload", check=False)
+        VIDEO_PROXY.unlink(missing_ok=True)
+        dropin.unlink(missing_ok=True)
+        if run("docker", "container", "inspect", VIDEO_CONTAINER, check=False).returncode == 0:
+            run("docker", "stop", "-t", "30", VIDEO_CONTAINER, check=False)
+            run("docker", "rm", VIDEO_CONTAINER)
+        old = record.read_text().strip() if record.is_file() else ""
+        folders = {video_data(item) for item in all_instances(conf)
+                   if video_data(item).is_dir() and not video_data(item).is_symlink()}
+        if old == MAIN or (INSTANCE_ID.fullmatch(old) and old not in RESERVED_INSTANCE_IDS):
+            folders.add(ROOT / "video" if old == MAIN else ROOT / "instances" / old / "video")
+        for folder in sorted(folders):
+            log("VIDEO_OFF data kept at %s; after confirming it is no longer needed: sudo rm -rf -- %s" %
+                (folder, shlex.quote(str(folder))))
+        if not folders:
+            log("VIDEO_OFF no video data folder found")
+        return
+    problem = video_clamav_problem(conf)
+    if problem:
+        raise InstallError(problem)
+    if KIT.resolve() != INSTALLED_KIT.resolve():
+        raise InstallError("video requires the installed kit at /opt/vivesec-matrix-kit for rollback cleanup")
+    info = kit_info()
+    images = kit_images(info)
+    if images:
+        if info.get("video_image") is not True or VIDEO_IMAGE not in images:
+            raise InstallError("MATRIX_VIDEO requires a release kit with KIT.json video_image=true")
+        local = release_image(VIDEO_IMAGE, images[VIDEO_IMAGE])
+        if not local:
+            raise InstallError("the release video image is not loaded")
+        run("docker", "tag", local, VIDEO_IMAGE + ":latest")
+    else:
+        build_video_image()
+    instance = video_instance(conf)
+    prepare_video_files(instance)
+    proxy_source = SRC / "scripts" / "spark" / "video_proxy.py"
+    if not proxy_source.is_file():
+        raise InstallError("video proxy is missing from this kit")
+    previous_proxy = VIDEO_PROXY.read_text(encoding="utf-8") if VIDEO_PROXY.is_file() else None
+    write_file(VIDEO_PROXY, proxy_source.read_text(encoding="utf-8"), 0o755)
+    previous_unit = unit_path.read_text(encoding="utf-8") if unit_path.is_file() else None
+    previous_dropin = dropin.read_text(encoding="utf-8") if dropin.is_file() else None
+    if conf["MATRIX_VAULT"] == "on":
+        write_file(dropin, vault_dropin_text())
+    else:
+        dropin.unlink(missing_ok=True)
+    parked = None
+    old_exists = run("docker", "container", "inspect", VIDEO_CONTAINER, check=False).returncode == 0
+    try:
+        if old_exists:
+            name = VIDEO_CONTAINER + "-prev-" + time.strftime("%Y%m%d-%H%M%S")
+            run("docker", "rename", VIDEO_CONTAINER, name)
+            parked = name
+            run("docker", "stop", "-t", "30", parked)
+        # Install the rollback watcher before creating a restartable container. A killed
+        # installer must not leave a container without anything watching the installed kit.
+        write_file(unit_path, video_proxy_unit(conf))
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", VIDEO_UNIT)
+        run("systemctl", "restart", VIDEO_UNIT)
+        run("docker", "run", "-d", "--name", VIDEO_CONTAINER, *video_args(conf), VIDEO_IMAGE + ":latest")
+        wait_for(lambda: http_status("http://127.0.0.1:%d/health" % conf["MATRIX_VIDEO_PORT"], timeout=10)[0] == 200,
+                 600, VIDEO_CONTAINER)
+    except BaseException:
+        removed = True
+        if not old_exists or parked:
+            run("docker", "stop", "-t", "30", VIDEO_CONTAINER, check=False)
+            result = run("docker", "rm", VIDEO_CONTAINER, check=False)
+            removed = result.returncode == 0 or run(
+                "docker", "container", "inspect", VIDEO_CONTAINER, check=False).returncode != 0
+        if parked and removed:
+            run("docker", "rename", parked, VIDEO_CONTAINER, check=False)
+            run("docker", "start", VIDEO_CONTAINER, check=False)
+        elif parked:
+            log("WARNING video rollback could not remove the new container; the previous container remains parked")
+        if previous_proxy is None:
+            VIDEO_PROXY.unlink(missing_ok=True)
+        else:
+            write_file(VIDEO_PROXY, previous_proxy, 0o755)
+        if previous_unit is None:
+            run("systemctl", "disable", "--now", VIDEO_UNIT, check=False)
+            unit_path.unlink(missing_ok=True)
+        else:
+            write_file(unit_path, previous_unit)
+        if previous_dropin is None:
+            dropin.unlink(missing_ok=True)
+        else:
+            write_file(dropin, previous_dropin)
+        run("systemctl", "daemon-reload", check=False)
+        if previous_unit is not None:
+            run("systemctl", "restart", VIDEO_UNIT, check=False)
+        raise
+    if parked:
+        run("docker", "rm", parked, check=False)
+    if record.is_file():
+        old = record.read_text().strip()
+        if old != instance["id"] and (old == MAIN or
+                                     (INSTANCE_ID.fullmatch(old) and old not in RESERVED_INSTANCE_IDS)):
+            folder = ROOT / "video" if old == MAIN else ROOT / "instances" / old / "video"
+            log("VIDEO_MOVED old data kept at %s; delete manually when no longer needed" % folder)
+    write_file(record, instance["id"] + "\n", 0o600)
+    log("VIDEO_OK instance=%s loopback=127.0.0.1:%d data=%s" %
+        (instance["id"], conf["MATRIX_VIDEO_PORT"], video_data(instance)))
+
+
 AUTH_UID = (10001, 10001)
 IDENTITY_AUDIENCE = "vivesec-aibox-adapter"
 LINK_KEY = "link.key"
@@ -2107,6 +2437,15 @@ def adapter_args(conf, rag_key, instance=None):
     mounts = ["-v", "%s:/data" % data,
               "-v", "%s:%s" % (ROOT / COMPANY_DIR_NAME, COMPANY_MOUNT),
               "-v", "%s/identity-hs256.key:/run/aibox-auth/identity-hs256.key:ro" % auth]
+    if conf["MATRIX_VIDEO"] == instance["id"]:
+        key = video_key(instance)
+        if key.is_symlink() or not key.is_file():
+            raise InstallError("video key is missing: run the video phase first")
+        max_bytes, max_seconds = video_limits(conf)
+        env.update({"ADAPTER_VIDEO": "on", "ADAPTER_VIDEO_URL": "http://127.0.0.1:%d" % conf["MATRIX_VIDEO_PORT"],
+                    "ADAPTER_VIDEO_KEY_FILE": "/run/aibox-video/video.key", "ADAPTER_VIDEO_DIR": "/data/videos",
+                    "ADAPTER_VIDEO_MAX_BYTES": str(max_bytes), "ADAPTER_VIDEO_MAX_SECONDS": str(max_seconds)})
+        mounts += ["-v", "%s:/run/aibox-video/video.key:ro" % key]
     if instance["integration"] == PAIRED:
         # Two channels (P3). The ViVeSecBox pairs over plain HTTP (init/*), then calls, syncs and serves
         # files over mutual TLS and vouches for its users in VVS-* headers (IDENTITY_MODE off there).
@@ -3132,6 +3471,38 @@ def verify_firewall(conf, check):
 
 # ---------------------------------------------------------------- web front
 
+def web_video_locations(conf, served):
+    if conf["MATRIX_VIDEO"] == "off":
+        return ""
+    proxy = """            proxy_pass http://$matrix_ui;
+            proxy_http_version 1.1;
+            proxy_buffering off;
+            proxy_request_buffering off;
+            proxy_read_timeout 7200s;
+            proxy_send_timeout 7200s;
+            proxy_set_header Host "$host:{port}";
+            proxy_set_header X-Forwarded-Host "$host:{port}";
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header Forwarded "";
+            proxy_set_header Connection "";
+            proxy_set_header VVS-User "";
+            proxy_set_header VVS-Drive "";
+            proxy_set_header VVS-Other-Drives "";
+            proxy_set_header VVS-Session "";
+            proxy_set_header VVS-Identity "";
+            proxy_set_header X-Matrix-Web-Apps "{served}";
+            proxy_hide_header X-Powered-By;
+""".format(port=conf["MATRIX_WEB_PORT"], served=served)
+    body_limit = video_limits(conf)[0] + 1024 * 1024
+    upload = ("        location = /api/v1/ui/store/upload {\n"
+              "            client_max_body_size %d;\n"
+              "            client_body_timeout 7200s;\n%s        }\n" % (body_limit, proxy))
+    playback = ('        location ~ "^/api/v1/ui/video/[0-9a-f]{32}/stream$" {\n%s        }\n' % proxy)
+    return upload + playback
+
+
 def web_conf(conf):
     """nginx of the box's own web UI: one TLS port for every instance, the app chosen by a cookie
     that /_app/<id> sets. It strips the integration headers: the web channel signs in with a token."""
@@ -3155,6 +3526,7 @@ def web_conf(conf):
             return 302 /;
         }}""".format(id=instance["id"], headers=headers) for instance in instances)
     served = ",".join(instance["id"] for instance in instances)
+    video_locations = web_video_locations(conf, served)
     ca = ""
     if conf["MATRIX_WEB_PKI"] == "own":
         ca = """        location = /{name} {{
@@ -3198,7 +3570,7 @@ http {{
         client_max_body_size 64m;
         {headers}
 {apps}
-{ca}        location / {{
+{ca}{video_locations}        location / {{
             proxy_pass http://$matrix_ui;
             proxy_http_version 1.1;
             proxy_buffering off;
@@ -3226,7 +3598,7 @@ http {{
     }}
 }}
 """.format(pki=WEB_PKI, main=main_instance(conf)["MATRIX_UI_PORT"], upstreams=upstreams, port=port, names=names,
-           headers=headers, apps=apps, ca=ca, served=served)
+           headers=headers, apps=apps, ca=ca, served=served, video_locations=video_locations)
 
 
 WEB_UNIT_TEXT = """[Unit]
@@ -3839,6 +4211,197 @@ def phase_power(conf):
                                                         conf["MATRIX_POWER_BUTTON"]))
 
 
+def video_inspect(field):
+    # Never inspect Config.Env: it contains the video key.
+    templates = {"host": "{{json .HostConfig}}", "networks": "{{json .NetworkSettings.Networks}}",
+                 "mounts": "{{json .Mounts}}", "pid": "{{.State.Pid}}", "user": "{{.Config.User}}"}
+    result = run("docker", "inspect", "-f", templates[field], VIDEO_CONTAINER, check=False)
+    if result.returncode:
+        raise ValueError("video container inspect failed")
+    return result.stdout.strip()
+
+
+def video_uses_host_netns(pid):
+    actual = os.stat("/proc/%d/ns/net" % pid)
+    host = os.stat("/proc/1/ns/net")
+    return (actual.st_dev, actual.st_ino) == (host.st_dev, host.st_ino)
+
+
+def video_isolation_problems(conf):
+    """Check the live namespace and the persistent Docker recipe; do not infer isolation from a bridge."""
+    problems = []
+    try:
+        host = json.loads(video_inspect("host"))
+        networks = json.loads(video_inspect("networks")) or {}
+        mounts = json.loads(video_inspect("mounts")) or []
+        pid = int(video_inspect("pid"))
+        user = video_inspect("user")
+        if host.get("NetworkMode") != "none" or set(networks) != {"none"}:
+            problems.append("network mode is not exclusively none")
+        if any((network.get("IPAddress") or network.get("GlobalIPv6Address"))
+               for network in networks.values()):
+            problems.append("container has an external IP address")
+        if host.get("PortBindings") or host.get("Privileged") or host.get("PidMode") == "host":
+            problems.append("unexpected host access or Docker published port")
+        if (host.get("CapAdd") or []) or "ALL" not in (host.get("CapDrop") or []):
+            problems.append("capabilities are not all dropped")
+        if not any(item.startswith("no-new-privileges") for item in host.get("SecurityOpt") or []):
+            problems.append("no-new-privileges is missing")
+        if not host.get("ReadonlyRootfs") or user not in ("65534:65534",):
+            problems.append("container root is writable or its user is wrong")
+        tmp = (host.get("Tmpfs") or {}).get("/tmp", "")
+        if not all(flag in tmp.split(",") for flag in ("rw", "nosuid", "nodev")):
+            problems.append("private tmpfs is missing or unsafe")
+        if (host.get("Memory") != VIDEO_MEMORY or host.get("PidsLimit") != 512 or
+                host.get("NanoCpus") != conf["MATRIX_VIDEO_THREADS"] * 1000000000):
+            problems.append("container resource limits differ")
+        if (host.get("RestartPolicy") or {}).get("Name") != "unless-stopped":
+            problems.append("container restart policy differs")
+        if len(mounts) != 1 or mounts[0].get("Destination") != "/data" or \
+                os.path.realpath(mounts[0].get("Source") or "/") != \
+                os.path.realpath(video_data(video_instance(conf))) or not mounts[0].get("RW"):
+            problems.append("container mounts differ")
+        if pid <= 1:
+            problems.append("container is not running")
+        elif video_uses_host_netns(pid):
+            problems.append("container shares the host network namespace")
+    except (ValueError, KeyError, TypeError, OSError, json.JSONDecodeError):
+        problems.append("could not inspect the video isolation")
+    # The interface check covers IPv4 and IPv6, including routes that a selection of failed
+    # connection probes alone could miss. Probes additionally exercise live host/LAN/internet access.
+    ports = {conf["MATRIX_GPU_GATE_PORT"], conf["MATRIX_AUTH_PORT"], conf["MATRIX_RAG_PORT"],
+             conf["MATRIX_ADAPTER_PORT"]}
+    for instance in all_instances(conf):
+        ports.update((instance["MATRIX_RAG_PORT"], instance["MATRIX_ADAPTER_PORT"]))
+        if instance["integration"] == PAIRED:
+            ports.add(instance["MATRIX_TLS_PORT"])
+    if conf.get("MATRIX_OLLAMA_PORT"):
+        ports.add(conf["MATRIX_OLLAMA_PORT"])
+    else:
+        match = re.search(r":(\d+)$", conf["MATRIX_OLLAMA_URL"])
+        if match:
+            ports.add(int(match.group(1)))
+    targets = [("127.0.0.1", port) for port in sorted(ports)]
+    targets += [("::1", port) for port in sorted(ports)]
+    targets += [(address, port) for address in lan_addresses() for port in sorted(ports)]
+    targets += [("1.1.1.1", 443), ("192.0.2.1", 443), ("2606:4700:4700::1111", 443)]
+    script = """import json, os, socket, sys
+if sorted(os.listdir('/sys/class/net')) != ['lo']: sys.exit(1)
+for host, port in json.loads(sys.argv[1]):
+    try:
+        s = socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET)
+    except OSError:
+        continue
+    try:
+        s.settimeout(0.25)
+        try:
+            if s.connect_ex((host, port)) == 0: sys.exit(2)
+        except OSError:
+            pass
+    finally: s.close()
+"""
+    probe = run("docker", "exec", VIDEO_CONTAINER, "python", "-c", script, json.dumps(targets), check=False)
+    if probe.returncode:
+        problems.append("live interface and outbound connection probe failed")
+    return problems
+
+
+def verify_video(conf, check):
+    instance = video_instance(conf)
+    if instance is None:
+        check("video container absent when off",
+              run("docker", "container", "inspect", VIDEO_CONTAINER, check=False).returncode != 0)
+        for item in all_instances(conf):
+            value = container_env(container_name(item, "adapter"), "ADAPTER_VIDEO")
+            check("%s adapter has video off" % item["id"], value in (None, "", "off"))
+        return
+    status = http_status("http://127.0.0.1:%d/health" % conf["MATRIX_VIDEO_PORT"], timeout=10)[0]
+    check("video loopback /health", status == 200, status)
+    listeners = run("ss", "-Hltn", "sport = :%d" % conf["MATRIX_VIDEO_PORT"], check=False)
+    addresses = [line.split()[3] for line in listeners.stdout.splitlines() if len(line.split()) >= 4]
+    check("video ingress listens only on host loopback",
+          listeners.returncode == 0 and addresses == ["127.0.0.1:%d" % conf["MATRIX_VIDEO_PORT"]],
+          ", ".join(addresses))
+    check("video image", runs_image(VIDEO_CONTAINER, VIDEO_IMAGE + ":latest"))
+    problems = video_isolation_problems(conf)
+    check("video network-none isolation and live outbound probes", not problems, "; ".join(problems))
+    unit_path = UNIT_DIR / VIDEO_UNIT
+    unit_ok = (unit_path.is_file() and not unit_path.is_symlink() and
+               unit_path.read_text(encoding="utf-8") == video_proxy_unit(conf) and
+               unit_enabled(VIDEO_UNIT) and unit_active(VIDEO_UNIT))
+    check("video loopback ingress enabled for boot and Docker restart", unit_ok)
+    proxy_source = SRC / "scripts" / "spark" / "video_proxy.py"
+    try:
+        proxy_stat = os.lstat(VIDEO_PROXY)
+        proxy_ok = (stat.S_ISREG(proxy_stat.st_mode) and proxy_stat.st_uid == 0 and
+                    stat.S_IMODE(proxy_stat.st_mode) == 0o755 and
+                    VIDEO_PROXY.read_bytes() == proxy_source.read_bytes())
+    except OSError:
+        proxy_ok = False
+    check("video ingress program matches the kit", proxy_ok)
+    secret = None
+    try:
+        data = os.lstat(video_data(instance))
+        key = os.lstat(video_key(instance))
+        env = os.lstat(video_env_file(instance))
+        private = (stat.S_ISDIR(data.st_mode) and data.st_uid == 65534 and
+                   stat.S_IMODE(data.st_mode) == 0o700 and
+                   all(stat.S_ISREG(item.st_mode) and item.st_uid == 0 and
+                       stat.S_IMODE(item.st_mode) == 0o600 for item in (key, env)))
+        if private:
+            secret = video_key(instance).read_text(encoding="ascii").strip()
+            private = (bool(re.fullmatch(r"[0-9a-f]{64}", secret)) and
+                       video_env_file(instance).read_text(encoding="ascii") == "VIDEO_KEY=" + secret + "\n")
+    except (OSError, UnicodeError):
+        private = False
+    check("video data and key permissions", private)
+    if private:
+        script = """import hmac, os, sys
+names = ('VIDEO_HOST', 'VIDEO_PORT', 'VIDEO_THREADS', 'VIDEO_MAX_BYTES', 'VIDEO_MAX_SECONDS')
+valid = all(os.environ.get(name) == value for name, value in zip(names, sys.argv[1:]))
+valid = valid and hmac.compare_digest(os.environ.get('VIDEO_KEY', ''), sys.stdin.read().strip())
+sys.exit(0 if valid else 1)
+"""
+        live = run("docker", "exec", "-i", VIDEO_CONTAINER, "python", "-c", script,
+                   "127.0.0.1", "8087", str(conf["MATRIX_VIDEO_THREADS"]),
+                   str(video_limits(conf)[0]), str(video_limits(conf)[1]), input_text=secret, check=False)
+        settings_ok = live.returncode == 0
+    else:
+        settings_ok = False
+    check("video runtime settings and private key match", settings_ok)
+    adapter = container_name(instance, "adapter")
+    expected = {"ADAPTER_VIDEO": "on",
+                "ADAPTER_VIDEO_URL": "http://127.0.0.1:%d" % conf["MATRIX_VIDEO_PORT"],
+                "ADAPTER_VIDEO_KEY_FILE": "/run/aibox-video/video.key", "ADAPTER_VIDEO_DIR": "/data/videos",
+                "ADAPTER_VIDEO_MAX_BYTES": str(video_limits(conf)[0]),
+                "ADAPTER_VIDEO_MAX_SECONDS": str(video_limits(conf)[1])}
+    check("selected adapter has video wiring and matching limits",
+          all(container_env(adapter, name) == value for name, value in expected.items()))
+    for other in all_instances(conf):
+        if other["id"] != instance["id"]:
+            value = container_env(container_name(other, "adapter"), "ADAPTER_VIDEO")
+            check("%s adapter has video off" % other["id"], value in (None, "", "off"))
+    mounts = run("docker", "container", "inspect", "-f", "{{json .Mounts}}", adapter, check=False)
+    try:
+        entries = json.loads(mounts.stdout) if mounts.returncode == 0 else []
+        key_mount = any(item.get("Destination") == "/run/aibox-video/video.key" and not item.get("RW", True) and
+                        os.path.realpath(item.get("Source") or "/") == os.path.realpath(video_key(instance))
+                        for item in entries)
+    except (TypeError, ValueError):
+        key_mount = False
+    check("selected adapter has the read-only video key mount", key_mount)
+    problem = video_clamav_problem(conf)
+    check("configured ClamAV limit covers video", not problem, problem or "")
+    def clam_bytes(raw):
+        match = re.fullmatch(r"([0-9]+)([KMG]?)", str(raw or "").upper())
+        return int(match.group(1)) * {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3}[match.group(2)] \
+            if match else 0
+    actual_limits = [clam_bytes(container_env("vivesec-clamav", key))
+                     for key in ("CLAMD_CONF_StreamMaxLength", "CLAMD_CONF_MaxFileSize", "CLAMD_CONF_MaxScanSize")]
+    check("running ClamAV limits cover video", min(actual_limits) >= video_limits(conf)[0],
+          ", ".join(str(item) for item in actual_limits))
+
+
 def phase_verify(conf):
     checks = []
 
@@ -3898,6 +4461,8 @@ def phase_verify(conf):
         check(prefix + "ui /login (loopback)", status == 200, status)
         own = checks[first:]
         log("INSTANCE_CHECKS %s %d/%d" % (instance["id"], own.count(True), len(own)))
+    if not conf.get("ONLY_INSTANCE") or conf["MATRIX_VIDEO"] == conf.get("ONLY_INSTANCE"):
+        verify_video(conf, check)
     if not any(instance["id"] == MAIN for instance in selected):
         # The rest is the machine's, installed with the first instance; its sign-in serves this one too.
         status = http_status("http://127.0.0.1:%d/auth/health" % conf["MATRIX_AUTH_PORT"])[0]
@@ -4007,7 +4572,8 @@ PHASE_FUNCTIONS = {"preflight": phase_preflight, "firewall": phase_firewall, "va
                    "ollama": phase_ollama, "gate": phase_gate,
                    "dirs": phase_dirs,
                    "images": phase_images,
-                   "clamav": phase_clamav, "render": phase_render, "auth": phase_auth, "graph": phase_graph,
+                   "clamav": phase_clamav, "render": phase_render, "video": phase_video,
+                   "auth": phase_auth, "graph": phase_graph,
                    "core": phase_core,
                    "tunnel": phase_tunnel, "web": phase_web, "updater": phase_updater, "power": phase_power,
                    "verify": phase_verify}
@@ -4025,10 +4591,10 @@ def mark_done(phase):
 def status(conf):
     names = [container_name(instance, service) for instance in conf["INSTANCES"] for service in INSTANCE_SERVICES]
     for name in ("vivesec-rag", "vivesec-adapter", "vivesec-ui", "vivesec-auth", "vivesec-clamav",
-                 "vivesec-neo4j", "vivesec-graph", DECK_RENDER_CONTAINER, OLLAMA_CONTAINER, *names):
+                 "vivesec-neo4j", "vivesec-graph", DECK_RENDER_CONTAINER, VIDEO_CONTAINER, OLLAMA_CONTAINER, *names):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
-    for unit in (GATE_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
+    for unit in (GATE_UNIT, VIDEO_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
                  "vivesec-matrix-pki-sync.timer", WEB_UNIT, WEB_REFRESH_TIMER, HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER,
                  *UPDATER_UNITS, *POWER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
@@ -4043,6 +4609,8 @@ def status(conf):
     else:
         print("web: off (MATRIX_WEB_PORT unset)")
     print("ollama: %s %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_OLLAMA_URL"]))
+    print("video: %s port=%d threads=%d" % (conf["MATRIX_VIDEO"], conf["MATRIX_VIDEO_PORT"],
+                                            conf["MATRIX_VIDEO_THREADS"]))
     print("gpu gate: %s slots=%d max_task=%d max_background=%d grace=%ss max_wait=%ss heavy_workers=%d" % (
         gate_url(conf), conf["MATRIX_GPU_GATE_SLOTS"], conf["MATRIX_GPU_GATE_MAX_TASK"],
         conf["MATRIX_GPU_GATE_MAX_BACKGROUND"], conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"],
@@ -4082,6 +4650,7 @@ def main(argv=None):
                                                          "downloaded one) instead of the installed kit's")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--check", action="store_true", help="preflight only")
+    parser.add_argument("--status", action="store_true", help="show status")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--only", choices=PHASES)
     parser.add_argument("--instance", metavar="NAME",
@@ -4092,7 +4661,7 @@ def main(argv=None):
         return 0
     try:
         conf = load_settings()
-        if args.command == "status":
+        if args.command == "status" or args.status:
             status(conf)
             return 0
         if args.command == "web-refresh":

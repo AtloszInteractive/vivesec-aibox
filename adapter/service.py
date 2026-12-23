@@ -339,6 +339,8 @@ import updates  # noqa: E402
 import box_power  # noqa: E402
 import user_profile  # noqa: E402
 import vat  # noqa: E402
+import video_routes  # noqa: E402
+import video_store  # noqa: E402
 import voice  # noqa: E402
 import watch  # noqa: E402
 import whole_table  # noqa: E402
@@ -998,6 +1000,8 @@ REPROCESS_SOURCE_DIR = (os.environ.get("ADAPTER_REPROCESS_SOURCE_DIR", "") or ""
 
 def _reprocess_fetch(user, path):
     """A file's content for reprocessing; None when it no longer exists."""
+    if _store_video(path):
+        return None
     if _store_holds(path):
         try:
             data = STORE.read_bytes(path)
@@ -1640,6 +1644,8 @@ STORE_WRITERS = drivestore.parse_writers(os.environ.get("ADAPTER_STORE_WRITERS")
 UPLOAD_SCAN = drivestore.parse_scan_mode(os.environ.get("ADAPTER_UPLOAD_SCAN"))
 CLAMD = clamd.Clamd.from_env()
 STORE_PREFIX = "/api/v1/ui/store/"
+VIDEOS = video_store.VideoLibrary.from_env()
+VIDEOS.bind(lambda: STORE, lambda: STORAGE.is_locked() or _PRESENCE_LOST[0])
 # Bodies of refused uploads up to this size are read and dropped, so the client
 # sees the answer; a larger one is answered at once and the connection closed.
 _DRAIN_LIMIT = 1024 * 1024
@@ -1682,6 +1688,9 @@ def _store_index(path):
     cannot be reached; the upload worker retries."""
     if STORAGE.is_locked() or _PRESENCE_LOST[0]:
         raise RuntimeError("storage locked")
+    if _store_video(path):
+        VIDEOS.register(path, STORE)
+        return {"status": drivestore.STORED, "reason": "video"}
     root = corpus.drive_root_of_path(path)
     folders = [root]
     for part in path[len(root) + 1:].split("/")[:-1]:
@@ -1754,6 +1763,11 @@ def _store_unindex(path):
     MIRROR.drop_tree(path, False)
     GRAPH_FORWARD.drop_tree(path, corpus_id, False)
     _doc_questions_touch(path)
+    if VIDEOS.enabled and _store_holds(path):
+        try:
+            VIDEOS.remove(path)
+        except (OSError, ValueError):
+            print("[adapter] video register cleanup deferred", file=sys.stderr)
     return res
 
 
@@ -1815,6 +1829,11 @@ def _store_holds(path):
     if not STORE.enabled:
         return False
     return INTEGRATION == integration.MODE_STANDALONE or corpus.is_local(path)
+
+
+def _store_video(path):
+    return (VIDEOS.enabled and drivestore.extension_of(path) in video_store.EXTENSIONS
+            and _store_holds(path))
 
 
 def _store_scanning(path):
@@ -7703,11 +7722,14 @@ class Handler(BaseHTTPRequestHandler):
         began = getattr(self, "_began", None)
         elapsed = time.monotonic() - began if began is not None else 0.0
         code = getattr(code, "value", code)
-        long_poll = getattr(self, "path", "").partition("?")[0].rstrip("/").endswith("/poll")
+        path = getattr(self, "path", "").partition("?")[0]
+        long_poll = path.rstrip("/").endswith("/poll")
+        requestline = ("%s /api/v1/ui/video/ %s" % (self.command, self.request_version)
+                       if video_routes.is_path(path) else self.requestline)
         if elapsed >= SLOW_REQUEST_S and not long_poll:
-            self.log_message('"%s" %s %s slow=%.1fs', self.requestline, code, size, elapsed)
+            self.log_message('"%s" %s %s slow=%.1fs', requestline, code, size, elapsed)
         else:
-            self.log_message('"%s" %s %s', self.requestline, code, size)
+            self.log_message('"%s" %s %s', requestline, code, size)
 
     # -- channel and identity (E02) --------------------------------------------
     def _peer_is_loopback(self):
@@ -7930,6 +7952,9 @@ class Handler(BaseHTTPRequestHandler):
             self._drive_file(self._drive_file_path_from_query(query),
                              self._drive_file_encoding_from_query(query))
             return
+        if video_routes.dispatch(self, "GET", path, VIDEOS, STORE, _store_holds,
+                                 HEAVY_SCHEDULER, _log_query):
+            return
         if path in ("/api/v1/ui/store/info", "/api/v1/ui/store/uploads"):
             try:
                 if path.endswith("/info"):
@@ -7983,6 +8008,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._content(path[len(CONTENT_PREFIX):])
             if (path.rstrip("/") + "/").startswith(matrix_relay.PREFIX):
                 return self._matrix_relay()
+            if video_routes.dispatch(self, "POST", path.rstrip("/"), VIDEOS, STORE,
+                                     _store_holds, HEAVY_SCHEDULER, _log_query):
+                return
             if path.startswith(AUTH_ADMIN_PREFIX):
                 return self._auth_admin(path[len(AUTH_ADMIN_PREFIX):])
             route = {
@@ -12182,7 +12210,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_stored_file(self, path):
         try:
-            opened = STORE.open_file(path) if _store_holds(path) else None
+            opened = STORE.open_file(path) if _store_holds(path) and not _store_video(path) else None
         except drivestore.StoreError:
             opened = None
         if opened is None:
@@ -12247,6 +12275,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {
             "ok": True, "writable": ctx["writer"], "max_bytes": STORE.max_bytes,
             "extensions": None if extensions is None else sorted(extensions),
+            "video": {"max_bytes": VIDEOS.max_bytes, "max_seconds": VIDEOS.max_seconds,
+                      "extensions": sorted(video_store.EXTENSIONS),
+                      "transcript": VIDEOS.transcript} if VIDEOS.enabled else None,
             "scan": UPLOAD_SCAN, "scanner": scanner,
             "rooms": [root for root in ctx["scope"].drive_roots
                       if _store_holds(root)
@@ -12354,8 +12385,9 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         overwrite = (self.headers.get("X-Store-Overwrite") or "").strip() == "1"
-        problem = self._store_upload_problem(path, overwrite)
-        problem = self._store_upload_problem(path, overwrite)
+        video = _store_video(path)
+        limit = VIDEOS.max_bytes if video else STORE.max_bytes
+        problem = self._store_upload_problem(path, overwrite, video=video)
         chunked = "chunked" in (self.headers.get("Transfer-Encoding") or "").lower()
         length = None
         if not chunked:
@@ -12363,19 +12395,20 @@ class Handler(BaseHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length") or "")
             except ValueError:
                 problem = problem or (411, "length_required")
-        if problem is None and length is not None and length > STORE.max_bytes:
+        if problem is None and length is not None and length > limit:
             problem = (413, "too_large")
         if problem:
             self._refuse_upload(problem[0], {"ok": False, "error": problem[1]})
             return
         reader = _ChunkedReader(self.rfile) if chunked else self.rfile
-        self._store_receive(ctx, reader.read, length, path, overwrite)
+        self._store_receive(ctx, reader.read, length, path, overwrite,
+                            max_bytes=limit if video else None)
 
-    def _store_upload_problem(self, path, overwrite):
+    def _store_upload_problem(self, path, overwrite, *, video=False):
         """(status, error) that refuses an upload to `path`, else None."""
         if STORE.is_room_root(path):
             return (400, "invalid_path")
-        if STORE.extensions is not None and \
+        if not video and STORE.extensions is not None and \
                 drivestore.extension_of(path) not in STORE.extensions:
             return (415, "type_not_allowed")
         if STORE.conflict(path):
@@ -12400,6 +12433,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path is None:
             return
+        if _store_video(path):
+            self._send(415, {"ok": False, "error": "type_not_allowed"})
+            return
         overwrite = payload.get("overwrite") is True
         content = payload.get("content_b64")
         try:
@@ -12416,10 +12452,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._store_receive(ctx, io.BytesIO(data).read, len(data), path, overwrite)
 
-    def _store_receive(self, ctx, read, length, path, overwrite):
+    def _store_receive(self, ctx, read, length, path, overwrite, *, max_bytes=None):
         try:
             record = STORE.receive(read, length, ctx["user"], ctx["scope"].active_root,
-                                   path, overwrite)
+                                   path, overwrite, max_bytes=max_bytes)
         except drivestore.StoreError:
             self.close_connection = True
             raise
@@ -14588,6 +14624,7 @@ def main():
             print("  File store  : ADAPTER_CLAMD refused (%s); uploads wait in quarantine"
                   % CLAMD.config_error)
         UPLOADS.start()
+        VIDEOS.start()
         if DEFAULT_ROOMS:
             print("  Rooms       : default %s (created once)" % ", ".join(DEFAULT_ROOMS))
             threading.Thread(target=_ensure_default_rooms, name="default-rooms", daemon=True).start()
@@ -14659,6 +14696,7 @@ def main():
         httpd.shutdown()
     finally:
         httpd.server_close()
+        VIDEOS.stop()
         MIRROR.flush()
 
 

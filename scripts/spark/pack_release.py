@@ -53,6 +53,8 @@ BUILT_IMAGES = ("vivesec-adapter", "vivesec-rag", "vivesec-ui", "vivesec-auth", 
 VERSION = re.compile(r"^(\d{2}\.\d{2}\.\d{1,3})(?:\.\d{1,4})?$")
 # Left out of a release kit: what only a build on the box needs.
 BUILD_ONLY = ("ui-output.tgz",)
+VIDEO_IMAGE = "vivesec-video"
+VIDEO_REF = VIDEO_IMAGE + ":latest"
 
 
 def sha256(data):
@@ -80,7 +82,7 @@ def public_images(conf):
     return dict(PUBLIC_IMAGES, **{"vivesec-ollama": conf["MATRIX_OLLAMA_IMAGE"]})
 
 
-def build_images(kit_dir, src, public):
+def build_images(kit_dir, src, public, video_image=False):
     """Build and tag every image as <name>:release-<stamp>; returns {name: ref}."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     si.phase_images(None)
@@ -91,6 +93,9 @@ def build_images(kit_dir, src, public):
     refs["vivesec-auth"] = auth_deploy.build(auth_deploy.settings(), src, stamp)
     refs["vivesec-graph"] = si.build_graph_image()
     refs[si.DECK_RENDER_IMAGE] = si.build_render_image()
+    if video_image:
+        # Explicitly selected, already built and tested on the build Spark.
+        refs[VIDEO_IMAGE] = VIDEO_REF
     for name, ref in public.items():
         si.run("docker", "pull", "-q", ref)
         refs[name] = ref
@@ -100,6 +105,27 @@ def build_images(kit_dir, src, public):
         si.run("docker", "tag", ref, tag)
         tagged[name] = tag
     return tagged
+
+
+def check_video_space(out, ref=VIDEO_REF):
+    """Reserve room for the uncompressed image plus compression/filesystem overhead."""
+    result = si.run("docker", "image", "inspect", "-f", "{{.Size}}", ref, check=False)
+    if result.returncode:
+        raise SystemExit("--video-image needs a prebuilt %s image" % ref)
+    try:
+        size = int(result.stdout.strip())
+        if size <= 0:
+            raise ValueError()
+    except ValueError:
+        raise SystemExit("cannot determine the size of %s" % ref)
+    existing = Path(out)
+    while not existing.exists():
+        existing = existing.parent
+    needed = size + (1 << 30)
+    if shutil.disk_usage(existing).free < needed:
+        raise SystemExit("not enough disk in %s for %s (need %d MB free)"
+                         % (existing, ref, (needed + (1 << 20) - 1) >> 20))
+    return size
 
 
 def image_id(ref):
@@ -120,7 +146,7 @@ def save_image(ref, out_dir, name):
     return target
 
 
-def release_kit(kit_dir, destination, version, images, models=(), generation_model=None):
+def release_kit(kit_dir, destination, version, images, models=(), generation_model=None, video_bytes=None):
     """The build kit without what only a build needs, its KIT.json listing the images
     and pinning the models (they travel on the release's USB stick: pack_models.py);
     generation_model is the one the boxes run (spark_install.release_gen_model)."""
@@ -130,13 +156,18 @@ def release_kit(kit_dir, destination, version, images, models=(), generation_mod
     out.update({"label": version, "build_label": kit.get("label"),
                 "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "files": {},
                 "images": [{"name": name, "id": images[name]} for name in sorted(images)],
-                "models": list(models)})
+                "models": list(models), "video_image": VIDEO_IMAGE in images})
+    if VIDEO_IMAGE in images:
+        if type(video_bytes) is not int or video_bytes <= 0:
+            raise SystemExit("the video image needs a positive inspected size")
+        out["video_image_bytes"] = video_bytes
     if generation_model:
         out["generation_model"] = generation_model
     with tarfile.open(destination, "w:gz") as archive:
         for path in sorted(p for p in kit_dir.rglob("*") if p.is_file()):
             name = path.relative_to(kit_dir).as_posix()
-            if name == "KIT.json" or name in BUILD_ONLY or "__pycache__" in name:
+            if (name == "KIT.json" or name in BUILD_ONLY or "__pycache__" in name
+                    or name.startswith("src/video_service/")):
                 continue
             data = path.read_bytes()
             out["files"][name] = sha256(data)
@@ -179,6 +210,8 @@ def main(argv=None):
     parser.add_argument("--security", action="store_true")
     parser.add_argument("--data-copy", action="store_true", help="the release changes how data is stored")
     parser.add_argument("--reindex", action="store_true", help="the release rebuilds the search index")
+    parser.add_argument("--video-image", action="store_true",
+                        help="include the prebuilt local vivesec-video:latest image")
     for lang in ("hu", "en", "da", "de"):
         parser.add_argument("--notes-" + lang, default="")
     parser.add_argument("--notes-file", help='UTF-8 JSON {"hu": "...", "en": "..."}; wins over --notes-*')
@@ -207,18 +240,25 @@ def main(argv=None):
     conf = si.load_settings()
     models = model_pins(conf)
     public = public_images(conf)
+    if args.video_image:
+        check_video_space(out)
     out.mkdir(parents=True, exist_ok=True)
     try:
-        refs = build_images(si.KIT, si.SRC, public)
+        refs = build_images(si.KIT, si.SRC, public, video_image=args.video_image)
     except si.InstallError as e:
         raise SystemExit("build failed: %s" % e)
     image_files = {}
+    video_bytes = None
     for name, ref in sorted(refs.items()):
+        if name == VIDEO_IMAGE:
+            # Inspect the tagged image actually saved, after other images were built/saved.
+            video_bytes = check_video_space(out, ref)
         target = save_image(ref, out, name)
         image_files[name] = (image_id(ref), target.relative_to(out).as_posix())
         si.log("SAVED %s %s (%d MB)" % (name, image_files[name][0][:19], target.stat().st_size >> 20))
     release_kit(si.KIT, out / "matrix-kit.tgz", args.version,
-                {name: value[0] for name, value in image_files.items()}, models, conf["MATRIX_GEN_MODEL"])
+                {name: value[0] for name, value in image_files.items()}, models, conf["MATRIX_GEN_MODEL"],
+                video_bytes=video_bytes)
     release = release_json(args.version, kit, args, image_files)
     (out / "release.json").write_text(json.dumps(release, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     si.log("RELEASE_PACKED %s in %s, generation model %s, models %s, Ollama %s (USB stick: pack_models.py); "

@@ -637,7 +637,7 @@ belongs on the encrypted volume). The endpoints exist only in standalone mode
 
 | Endpoint | What it does |
 | --- | --- |
-| `GET /api/v1/ui/store/info` | Upload limit, allowed types, scan mode, whether the caller may write, the rooms of the scope; for writers also whether clamd answers. |
+| `GET /api/v1/ui/store/info` | Document upload limit, allowed types, scan mode, whether the caller may write, the rooms of the scope; for writers also whether clamd answers. Video limits are reported separately in `video` (`null` when disabled). |
 | `POST /api/v1/ui/store/list {path}` | One folder: the files on disk (`stored`) plus anything the index holds without an original here (a corpus synced before standalone mode, `stored: false`). Scope and ACL apply; a hidden folder answers like a missing one. |
 | `POST /api/v1/ui/store/upload` | One file as the raw body (Content-Length or chunked). The target is the `X-Store-Path` header (percent-encoded UTF-8, never in the URL, so file names stay out of the logs); `X-Store-Overwrite: 1` replaces an existing file. The ViVeSecBox tile relays only Content-Type and Accept, so there the UI sends JSON `{path, overwrite, content_b64}` instead, with the same checks and limit. Answers `202` with the upload record. |
 | `GET /api/v1/ui/store/uploads` | The caller's own uploads and their state. |
@@ -678,6 +678,48 @@ Symlinks under the store root are neither listed nor followed. The event log
 `events.jsonl` records uploads, scans, stores, indexing, folders and deletes
 with user, path, size and SHA-256, never content. A factory reset empties the
 store.
+
+### Local video analysis (E71)
+
+Off by default. With a configured local video service, raw `.mp4`, `.mov` and
+`.webm` uploads use the separate video limit, regardless of the document
+extension list. They go through the normal upload scan and finish as
+`stored` (`reason: video`); content never enters the RAG or graph. The JSON
+upload form does not accept videos when enabled. When disabled, the existing
+upload rules still apply.
+
+The adapter keeps a private register on the data volume and asynchronously
+hands the service only opaque IDs and bytes. Video reads use the current local
+room scope and ACL on every request. Analysis results cannot be reached by
+an old ID after a file is replaced or deleted, even while the service is down.
+See [VIDEO_API.md](VIDEO_API.md) for all video routes.
+
+The register matches a stored original by path, size and nanosecond mtime,
+so restoring it with those attributes intact preserves its analysis ID. An
+out-of-band replacement with changed metadata gets a new ID. Reconciliation
+defers cleanup if the store or a registered room cannot be read.
+
+Video search uses a local, multilingual term guardrail for protected-trait
+queries. It folds case and accents and checks listed stems, continuations and
+limited person context and exceptions; nationality/origin adjectives are
+screened when describing a person. This is best-effort, not proof of Article 9
+compliance: unlisted expressions and indirect intent can pass, and innocent
+queries can be rejected. It does not infer traits from video, replace access
+controls, or establish a lawful basis.
+Refusals follow the same purpose and query-log policy as other video searches.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ADAPTER_VIDEO` | `off` | Set to `on` to enable with a usable address and key. |
+| `ADAPTER_VIDEO_URL` | empty | Internal service `http://` address on loopback. |
+| `ADAPTER_VIDEO_KEY_FILE` | empty | File containing the same key as the service; never put the key in this setting. |
+| `ADAPTER_VIDEO_DIR` | `/data/videos` | Private adapter register, separate from the service's data directory. |
+| `ADAPTER_VIDEO_TRANSCRIPT` | `off` | Set to `on` to request transcription. |
+| `ADAPTER_VIDEO_LANGUAGE` | `auto` | `auto`, `hu`, `en`, `da` or `de`. |
+| `ADAPTER_VIDEO_MAX_BYTES` | `209715200` | Video upload limit in bytes; align the service, proxy and scanner limits. |
+| `ADAPTER_VIDEO_MAX_SECONDS` | `600` | Duration limit in seconds; configure the same `VIDEO_MAX_SECONDS` on the service to enforce it during analysis. |
+
+### Document store settings
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

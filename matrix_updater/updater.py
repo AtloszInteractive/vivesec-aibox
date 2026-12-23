@@ -60,6 +60,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 
@@ -77,6 +78,7 @@ DATA_DIRS = ("adapter", "rag", "auth", "graph", "neo4j", "company")
 # The further instances' data: ROOT/instances/<id>/<dir>, copied to <copy>/instances/<id>/<dir>.
 INSTANCES = "instances"
 INSTANCE_DATA_DIRS = ("adapter", "rag")
+VIDEO_CONTAINER = "vivesec-video"
 # The first instance (the Matrix) in a request's record; never a further instance's name.
 MAIN_INSTANCE = "main"
 # As the installer names them (spark_install.py instance_names).
@@ -520,6 +522,27 @@ def fetch_file(updater, target_path):
     return updater.find_cached_target(info) or updater.download_target(info)
 
 
+def check_video_download_space(updater, settings, images):
+    """Reserve for TUF's temporary download and the cached copy."""
+    for image in images:
+        if image.get("name") != VIDEO_CONTAINER:
+            continue
+        info = updater.get_targetinfo(image["target"])
+        if info is None:
+            raise UpdateError("the release names %s, which the repository does not list" % image["target"])
+        if updater.find_cached_target(info):
+            continue
+        targets = settings.state_dir / "targets"
+        targets.mkdir(parents=True, exist_ok=True)
+        temp = Path(tempfile.gettempdir())
+        same_disk = os.stat(targets).st_dev == os.stat(temp).st_dev
+        for path, needed in ((targets, info.length * (2 if same_disk else 1) + (1 << 30)),
+                             (temp, info.length + (1 << 30))):
+            if shutil.disk_usage(path).free < needed:
+                raise UpdateError("not enough disk for the video image download (%d MB needed in %s)"
+                                  % ((needed + (1 << 20) - 1) >> 20, path))
+
+
 def kit_model_pins(kit_path):
     """The models a (TUF-checked) release kit pins: its KIT.json "models"."""
     with tarfile.open(kit_path, "r:gz") as archive:
@@ -674,6 +697,8 @@ def _check(settings, has_image, fetch_models):
             offered["download_bytes"] += sum(int(pin.get("bytes") or 0) for pin in models)
             save_state(settings, state)
         for image in needed:
+            if image["name"] == VIDEO_CONTAINER:
+                check_video_download_space(updater, settings, [image])
             files["images"][image["name"]] = str(fetch_file(updater, image["target"]))
         if models and not fetch_models(settings, files["kit"]):
             offered["models_at_install"] = True
@@ -700,6 +725,32 @@ class Host:
 
     def __init__(self, log_path=None):
         self.log_path = log_path
+
+    def video_storage_paths(self):
+        """Local classic overlay2 storage. Other stores cannot be sized from DockerRootDir alone."""
+        try:
+            endpoint = os.environ.get("DOCKER_HOST", "")
+            if endpoint and os.environ.get("DOCKER_CONTEXT"):
+                raise UpdateError("cannot determine Docker endpoint with both DOCKER_HOST and DOCKER_CONTEXT set")
+            if not endpoint:
+                context = subprocess.run(
+                    ["docker", "context", "inspect", "-f", "{{.Endpoints.docker.Host}}"],
+                    capture_output=True, text=True, timeout=60, check=True)
+                endpoint = context.stdout.strip()
+            if not endpoint.startswith("unix://"):
+                raise UpdateError("cannot check video image storage on a non-local Docker endpoint")
+            result = subprocess.run(["docker", "info", "-f", "{{json .}}"], capture_output=True, text=True,
+                                    timeout=60, check=True)
+            info = json.loads(result.stdout)
+            root = Path(info["DockerRootDir"])
+            if (not root.is_absolute() or not root.is_dir() or info.get("Driver") != "overlay2"
+                    or "io.containerd.snapshotter" in json.dumps(info.get("DriverStatus"))):
+                raise UpdateError("cannot determine video image storage for this Docker image store")
+            paths = [root]
+            paths.extend(p for p in (root / "overlay2", root / "image" / "overlay2") if p.is_dir())
+            return paths
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+            raise UpdateError("cannot determine video image storage: %s" % e)
 
     def run(self, args, timeout=INSTALL_TIMEOUT):
         log = open(self.log_path, "a", encoding="utf-8") if self.log_path else subprocess.DEVNULL
@@ -800,6 +851,8 @@ def snapshot_entries(snapshot):
     snapshot = Path(snapshot)
     entries = []
     for source in sorted(snapshot.iterdir()):
+        if source.name == "video":
+            continue
         if source.name != INSTANCES:
             entries.append(Path(source.name))
             continue
@@ -867,6 +920,25 @@ def run_installer(settings, host):
     return host.run(["python3", installer])
 
 
+def check_video_load_space(host, kit, image):
+    """Conservative space for the video image, on every known classic Docker store filesystem."""
+    entries = kit.get("images") or []
+    size = kit.get("video_image_bytes")
+    if (kit.get("video_image") is not True or type(size) is not int or size <= 0
+            or not any(isinstance(entry, dict) and entry.get("name") == VIDEO_CONTAINER
+                       and entry.get("id") == image["id"] for entry in entries)):
+        raise UpdateError("the release kit has no valid video image size and matching image id")
+    # Allow for additional image/layer copies and filesystem overhead.
+    needed = 2 * size + (1 << 30)
+    paths = host.video_storage_paths()
+    if not paths:
+        raise UpdateError("cannot determine video image storage paths")
+    for path in paths:
+        if shutil.disk_usage(path).free < needed:
+            raise UpdateError("not enough Docker storage for video (%d MB needed at %s)"
+                              % ((needed + (1 << 20) - 1) >> 20, path))
+
+
 def install(settings, version, host):
     state = read_state(settings)
     offered = state.get("available") or {}
@@ -887,6 +959,10 @@ def install(settings, version, host):
     for name, path in files["images"].items():
         if sha256_file(path) != by_name[name]["sha256"]:
             raise UpdateError("the downloaded image %s changed on disk" % name)
+    if VIDEO_CONTAINER in files["images"]:
+        with tarfile.open(files["kit"], "r:gz") as archive:
+            kit = json.load(archive.extractfile("KIT.json"))
+        check_video_load_space(host, kit, by_name[VIDEO_CONTAINER])
     previous = {"label": installed_version(settings.kit_dir),
                 "images": {name: host.image_id(name + ":latest") for name in by_name}}
     last = {"version": version, "previous": previous, "snapshot": None, "instances": instance_ids,
@@ -897,6 +973,9 @@ def install(settings, version, host):
         last["snapshot"] = take_snapshot(settings, host, version, instance_ids)
     set_step(settings, state, "installing", "load")
     for name, path in sorted(files["images"].items()):
+        if name == VIDEO_CONTAINER:
+            # The snapshot and earlier images may share Docker's filesystem.
+            check_video_load_space(host, kit, by_name[name])
         load_image(host, by_name[name], path)
     for image in release["images"]:
         if not image_on_box(host.image_id, image):
@@ -1157,7 +1236,14 @@ def bootstrap(settings, kit_tgz, host, offline=None):
         for image in release["images"]:
             if image_on_box(host.image_id, image):
                 continue
+            if image["name"] == VIDEO_CONTAINER:
+                check_video_load_space(host, kit, image)
+                if offline is None:
+                    check_video_download_space(updater, settings, [image])
             path = image_file(image)
+            if image["name"] == VIDEO_CONTAINER:
+                # The download may share a filesystem with Docker's store.
+                check_video_load_space(host, kit, image)
             load_image(host, image, path)
             if offline is None:
                 Path(path).unlink(missing_ok=True)

@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 
 SOURCE_PATHS = ("adapter", "rag_service", "poc", "auth_service", "matrix_tunnel", "matrix_updater", "graph_service",
-                "model_gate", "deck_render", "scripts/spark",
+                "model_gate", "deck_render", "video_service", "scripts/spark",
                 "scripts/release/build_info.py", "scripts/jetson/install/10-build-images.sh",
                 "scripts/jetson/Dockerfile.ui-runtime", "scripts/jetson/standalone/auth_deploy.py",
                 "scripts/jetson/standalone/clamav_deploy.py", "scripts/jetson/standalone/vault.py",
@@ -132,6 +132,7 @@ def main(argv=None):
         extra["src/matrix_updater/trusted_root.json"] = Path(args.trusted_root).read_bytes()
     kit = {"format": 1, "kind": "vivesec-matrix-kit", "label": build.get("label"),
            "version": build.get("version"), "commit": build.get("commit"),
+           "video_image": False,
            "ui_commit": ui.get("commit"), "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
            "files": {"ui-output.tgz": sha256(ui_bytes)}}
     with tarfile.open(args.destination, "w:gz") as archive:
