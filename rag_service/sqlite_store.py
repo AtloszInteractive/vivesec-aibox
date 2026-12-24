@@ -20,6 +20,7 @@ store.py so the two backends behave identically behind the same contract.
 """
 import os
 import queue
+import shutil
 import sqlite3
 import sys
 import threading
@@ -45,6 +46,7 @@ import source_kind  # noqa: E402
 from store import (  # noqa: E402
     EMPTY_EXTRACTION_WARNING,
     EmbeddingConflict,
+    Reindexing,
     MAX_CONTENT_BYTES,
     MIN_SCORE,
     MIN_SCORE_ACTIVE,
@@ -133,11 +135,25 @@ class SqliteVecStore:
         self._conn.enable_load_extension(False)
         self._init_schema()
         self._load_meta()
+        # Auto detection must not silently switch an existing server-backed index
+        # to hashing merely because the model server is still starting.
+        if config.BACKEND == "auto" and not self._use_ollama:
+            existing = self._conn.execute("SELECT embedding FROM corpora").fetchall()
+            if any((row[0] or "").split(":", 1)[0] in ("ollama", "openai") for row in existing):
+                self._use_ollama = True
+                self._backend = embeddings.backend_name(True)
+        self._reembed_enabled = os.environ.get("RAG_REEMBED", "auto").strip().lower() == "auto"
+        self._reembed_thread = None
+        self._reembed_stop = threading.Event()
+        self._reembed_errors = {}
+        self._reembed_retry = {}
+        self._prepare_reembedding()
         self._ocr_queue = queue.Queue()
         self._ocr_tokens = {}  # doc_id -> token of the upload whose OCR may still land
         self._ocr_bytes = 0
         self._ocr_thread = None
         self._recover_ocr()
+        self._start_reembedding()
 
     # ----- schema ------------------------------------------------------------
     def _init_schema(self):
@@ -152,6 +168,18 @@ class SqliteVecStore:
                 corpus_id TEXT PRIMARY KEY,
                 tenant_id TEXT,
                 embedding TEXT
+            );
+            CREATE TABLE IF NOT EXISTS reembed_jobs (
+                corpus_id TEXT PRIMARY KEY,
+                target TEXT NOT NULL,
+                last_rowid INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS reembed_vectors (
+                corpus_id TEXT NOT NULL,
+                chunk_id TEXT NOT NULL,
+                target TEXT NOT NULL,
+                vector BLOB NOT NULL,
+                PRIMARY KEY(corpus_id, chunk_id)
             );
             CREATE TABLE IF NOT EXISTS documents (
                 doc_id TEXT PRIMARY KEY,
@@ -307,12 +335,12 @@ class SqliteVecStore:
 
     def embedding_info(self):
         if self._use_ollama:
-            provider = "ollama"
+            provider = self._backend.split(":", 1)[0]
             model = config.EMBED_MODEL
         else:
             provider = "fallback-hashing"
             model = "signed-feature-hash"
-        self._ensure_dim()
+        # Health must remain responsive even while the model server is loading.
         return {
             "provider": provider,
             "model_name": model,
@@ -333,11 +361,176 @@ class SqliteVecStore:
             self._conn.commit()
             return
         if row[0] != self._backend:
+            if self._reembed_enabled and self._convertible(row[0]):
+                self._start_reembedding()
+                done, total = self._reembed_progress(corpus_id)
+                raise Reindexing(corpus_id, done, total, self._reembed_errors.get(corpus_id))
             raise EmbeddingConflict(
                 "Corpus %s for tenant %s was indexed with incompatible embedding "
                 "settings: model=%s runtime=%s"
                 % (corpus_id, tenant_id, row[0], self._backend)
             )
+
+    def _convertible(self, old):
+        old_prefix, sep, old_model = (old or "").partition(":")
+        prefix, new_sep, model = self._backend.partition(":")
+        return (sep and new_sep and old_prefix in ("ollama", "openai")
+                and prefix in ("ollama", "openai") and old_prefix != prefix
+                and old_model == model)
+
+    def _prepare_reembedding(self):
+        # A partial run belongs only to its target server. Switching back or to
+        # a different target must never install those vectors.
+        self._conn.execute("DELETE FROM reembed_vectors WHERE target != ? OR corpus_id NOT IN "
+                           "(SELECT corpus_id FROM corpora WHERE embedding != ?)",
+                           (self._backend, self._backend))
+        self._conn.execute("DELETE FROM reembed_jobs WHERE target != ? OR corpus_id NOT IN "
+                           "(SELECT corpus_id FROM corpora WHERE embedding != ?)",
+                           (self._backend, self._backend))
+        self._conn.commit()
+
+    def _reembed_progress(self, corpus_id):
+        total = self._conn.execute("SELECT COUNT(*) FROM chunks WHERE corpus_id=?", (corpus_id,)).fetchone()[0]
+        done = self._conn.execute(
+            "SELECT COUNT(*) FROM reembed_vectors s JOIN chunks c ON c.chunk_id=s.chunk_id "
+            "AND c.corpus_id=s.corpus_id WHERE s.corpus_id=? AND s.target=?",
+            (corpus_id, self._backend)).fetchone()[0]
+        return done, total
+
+    def reembedding_status(self):
+        with self._lock:
+            jobs = []
+            for cid, tenant, old in self._conn.execute(
+                    "SELECT corpus_id, tenant_id, embedding FROM corpora ORDER BY corpus_id").fetchall():
+                if self._reembed_enabled and self._convertible(old):
+                    done, total = self._reembed_progress(cid)
+                    error = self._reembed_errors.get(cid)
+                    retry_at = self._reembed_retry.get(cid, (0, 0))[0]
+                    state = "error" if retry_at == float("inf") else ("waiting" if error else "reindexing")
+                    jobs.append({"corpus_id": cid, "tenant_id": tenant, "state": state,
+                                 "done": done, "total": total, "error": error})
+            return {"mode": "auto" if self._reembed_enabled else "off", "corpora": jobs}
+
+    def _start_reembedding(self):
+        if not self._reembed_enabled:
+            return
+        with self._lock:
+            if not any(self._convertible(row[0]) for row in
+                       self._conn.execute("SELECT embedding FROM corpora")):
+                return
+            if self._reembed_thread is None or not self._reembed_thread.is_alive():
+                self._reembed_thread = threading.Thread(target=self._reembed_worker, daemon=True,
+                                                        name="rag-reembed")
+                self._reembed_thread.start()
+
+    def _reembed_worker(self):
+        while not self._reembed_stop.is_set():
+            with self._lock:
+                jobs = [(cid, old) for cid, old in self._conn.execute(
+                    "SELECT corpus_id, embedding FROM corpora ORDER BY corpus_id").fetchall()
+                        if self._convertible(old)]
+                if not jobs:
+                    self._reembed_thread = None
+                    return
+                now = time.monotonic()
+                ready = [(cid, old) for cid, old in jobs
+                         if self._reembed_retry.get(cid, (0, 0))[0] <= now]
+            if not ready:
+                self._reembed_stop.wait(1.0)
+                continue
+            cid, old = ready[0]
+            try:
+                self._reembed_batch(cid, old)
+                with self._lock:
+                    self._reembed_retry.pop(cid, None)
+                self._reembed_stop.wait(0.05)
+            except Exception as exc:  # server may take minutes to load
+                with self._lock:
+                    detail = str(exc) or type(exc).__name__
+                    self._reembed_errors[cid] = detail
+                    previous = self._reembed_retry.get(cid, (0, 0))[1]
+                    delay = min(max(1.0, previous * 2), 30.0)
+                    retry_at = float("inf") if "dimension mismatch" in detail else time.monotonic() + delay
+                    self._reembed_retry[cid] = (retry_at, delay)
+
+    def _reembed_batch(self, cid, old):
+        with self._lock:
+            if self.persist_path and self.persist_path != ":memory:":
+                total = self._conn.execute("SELECT COUNT(*) FROM chunks WHERE corpus_id=?", (cid,)).fetchone()[0]
+                needed = 16 * 1024 * 1024 + total * (self._dim or 1024) * 4 * 3
+                parent = os.path.dirname(os.path.abspath(self.persist_path))
+                if shutil.disk_usage(parent).free < needed:
+                    raise RuntimeError("insufficient free disk space for re-embedding")
+            cursor = self._conn.execute("SELECT last_rowid FROM reembed_jobs WHERE corpus_id=? AND target=?",
+                                        (cid, self._backend)).fetchone()
+            last_rowid = cursor[0] if cursor else 0
+            rows = self._conn.execute(
+                "SELECT c.rowid, c.chunk_id, c.text FROM chunks c LEFT JOIN reembed_vectors s "
+                "ON s.corpus_id=c.corpus_id AND s.chunk_id=c.chunk_id AND s.target=? "
+                "WHERE c.corpus_id=? AND c.rowid>? AND s.chunk_id IS NULL ORDER BY c.rowid LIMIT 32",
+                (self._backend, cid, last_rowid)).fetchall()
+            if not rows:
+                self._swap_reembedded(cid, old)
+                self._reembed_errors.pop(cid, None)
+                return
+        vectors = self._embed([text for _, _, text in rows])
+        if len(vectors) != len(rows) or any(not v or len(v) != self._dim for v in vectors):
+            raise RuntimeError("embedding dimension mismatch or invalid embedding response (expected %s)" % self._dim)
+        with self._lock:
+            current = self._conn.execute("SELECT embedding FROM corpora WHERE corpus_id=?", (cid,)).fetchone()
+            if not current or current[0] != old:
+                return
+            try:
+                for (_, chunk_id, text), vector in zip(rows, vectors):
+                    # A delete (or replacement) during the HTTP call wins.
+                    exists = self._conn.execute("SELECT 1 FROM chunks WHERE corpus_id=? AND chunk_id=? AND text=?",
+                                                (cid, chunk_id, text)).fetchone()
+                    if exists:
+                        self._conn.execute("INSERT OR REPLACE INTO reembed_vectors VALUES(?,?,?,?)",
+                                           (cid, chunk_id, self._backend, sqlite_vec.serialize_float32(vector)))
+                self._conn.execute("INSERT OR REPLACE INTO reembed_jobs VALUES(?,?,?)",
+                                   (cid, self._backend, rows[-1][0]))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            self._reembed_errors.pop(cid, None)
+
+    def _swap_reembedded(self, cid, old):
+        # The store lock protects all writes. The old vectors and identity are
+        # replaced together, without touching chunks, text, FTS or ACL rows.
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            current = self._conn.execute("SELECT embedding FROM corpora WHERE corpus_id=?", (cid,)).fetchone()
+            if not current or current[0] != old:
+                self._conn.rollback()
+                return
+            missing = self._conn.execute(
+                "SELECT 1 FROM chunks c LEFT JOIN reembed_vectors s ON s.corpus_id=c.corpus_id "
+                "AND s.chunk_id=c.chunk_id AND s.target=? WHERE c.corpus_id=? AND s.chunk_id IS NULL LIMIT 1",
+                (self._backend, cid)).fetchone()
+            if missing:
+                self._conn.rollback()
+                self._conn.execute("DELETE FROM reembed_jobs WHERE corpus_id=?", (cid,))
+                self._conn.commit()
+                return
+            rows = self._conn.execute(
+                "SELECT c.vec_rowid, c.chunk_id, s.vector FROM chunks c JOIN reembed_vectors s "
+                "ON s.corpus_id=c.corpus_id AND s.chunk_id=c.chunk_id AND s.target=? WHERE c.corpus_id=?",
+                (self._backend, cid))
+            for rowid, chunk_id, vector in rows:
+                if rowid is None:
+                    raise RuntimeError("chunk has no existing vector; cannot safely re-embed")
+                self._conn.execute("DELETE FROM chunk_vectors WHERE rowid=?", (rowid,))
+                self._conn.execute("INSERT INTO chunk_vectors(rowid, corpus_id, embedding, chunk_id) VALUES(?,?,?,?)",
+                                   (rowid, cid, vector, chunk_id))
+            self._conn.execute("UPDATE corpora SET embedding=? WHERE corpus_id=?", (self._backend, cid))
+            self._conn.execute("DELETE FROM reembed_vectors WHERE corpus_id=?", (cid,))
+            self._conn.execute("DELETE FROM reembed_jobs WHERE corpus_id=?", (cid,))
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
 
     def _ensure_corpus(self, corpus_id, tenant_id):
         self._conn.execute(
@@ -513,6 +706,8 @@ class SqliteVecStore:
     # ----- two-step file sync ------------------------------------------------
     def check(self, corpus_id, tenant_id, path, size, mtime, head_b64, acl=None):
         path = norm_path(path)
+        with self._lock:
+            self._corpus_embedding_guard(corpus_id, tenant_id)
         if not extract.is_supported(path):
             self._store_meta_only(corpus_id, tenant_id, path, size, mtime, "unsupported_type", acl)
             return None, "unsupported_type"
@@ -581,6 +776,7 @@ class SqliteVecStore:
         metadata = metadata or {}
         pages = [(1, "root", text.strip())] if text and text.strip() else []
         with self._lock:
+            self._corpus_embedding_guard(corpus_id, tenant_id)
             self._ocr_tokens.pop(_doc_id(tenant_id, corpus_id, norm_path(source_path)), None)
         return self._index_document(
             corpus_id=corpus_id,
@@ -606,6 +802,8 @@ class SqliteVecStore:
         queued for OCR: the text pages are searchable at once, the rest follows
         when the background reader is done (documents.ocr_state 'pending')."""
         ingest_started = time.perf_counter()
+        with self._lock:
+            self._corpus_embedding_guard(corpus_id, tenant_id)
         extraction_started = time.perf_counter()
         pages = extract.extract_pages(raw, source_path)
         extraction_seconds = time.perf_counter() - extraction_started
@@ -745,6 +943,8 @@ class SqliteVecStore:
             self._conn.executemany(
                 "DELETE FROM chunk_vectors WHERE rowid=?", [(rid,) for rid in rowids]
             )
+        self._conn.execute("DELETE FROM reembed_vectors WHERE chunk_id IN "
+                           "(SELECT chunk_id FROM chunks WHERE doc_id=?)", (doc_id,))
         self._conn.execute("DELETE FROM chunks WHERE doc_id=?", (doc_id,))
         self._conn.execute("DELETE FROM pages WHERE doc_id=?", (doc_id,))
 
@@ -1301,6 +1501,10 @@ class SqliteVecStore:
         base = ("FROM chunk_text_fts JOIN chunks c ON c.rowid=chunk_text_fts.rowid "
                 "JOIN documents d ON d.doc_id=c.doc_id WHERE chunk_text_fts MATCH ? AND " + clause)
         with self._lock:
+            for cid in scope:
+                row = self._conn.execute("SELECT tenant_id, embedding FROM corpora WHERE corpus_id=?", (cid,)).fetchone()
+                if row and self._reembed_enabled and self._convertible(row[1]):
+                    self._corpus_embedding_guard(cid, row[0])
             total, documents = self._conn.execute(
                 "SELECT COUNT(*), COUNT(DISTINCT c.doc_id) " + base,
                 [expression] + bindings).fetchone()

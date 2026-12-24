@@ -2277,6 +2277,24 @@ class RagError(Exception):
         self.body = body
 
 
+_REINDEXING_TEXT = {
+    "en": "The search index is being rebuilt after an update. Try again in a few minutes.",
+    "hu": "A keresési index egy frissítés után újraépül. Próbálja újra néhány perc múlva.",
+    "da": "Søgeindekset genopbygges efter en opdatering. Prøv igen om nogle minutter.",
+    "de": "Der Suchindex wird nach einem Update neu aufgebaut. Versuchen Sie es in einigen Minuten erneut.",
+}
+
+
+def _chat_rag_error(error, lang, query):
+    body = error.body
+    if error.status == 503 and isinstance(body, dict) and body.get("code", body.get("error")) == "reindexing":
+        language = (lang or llm.detect_lang(query or "") or "en").lower().split("-")[0]
+        language = {"english": "en", "hungarian": "hu", "danish": "da", "german": "de"}.get(language, language)
+        text = _REINDEXING_TEXT.get(language, _REINDEXING_TEXT["en"])
+        return dict(body, code="reindexing", error=text, message=text)
+    return body
+
+
 class BodyTooLarge(Exception):
     pass
 
@@ -4286,7 +4304,7 @@ def _run_job(job_id, user, drive, query, top_k, lang, action=None, mode=None,
     except llm.GenerationCancelled as e:
         code, payload = 499, {"ok": False, "error": str(e)}
     except RagError as e:
-        code, payload = e.status, e.body
+        code, payload = e.status, _chat_rag_error(e, lang, query)
     except Exception as e:  # noqa: BLE001
         # AL1: the details go to the log, the user gets a code the UI words (no raw
         # exception text), as for a task (Q6)
@@ -8425,7 +8443,7 @@ class Handler(BaseHTTPRequestHandler):
                                  "acl": flat})
         except Exception:
             if changed:
-                _acl_resync_needed()
+                _acl_changed(path)
             raise
         # Per ViVeSec v2: record the file metadata regardless of the token.
         MIRROR.upsert(path, file=True, mtime=mtime, size=size)
@@ -8739,9 +8757,13 @@ class Handler(BaseHTTPRequestHandler):
         if bound is None:
             return
         _case_on_thread(parsed[0], req_scope, profile, conversation_id, thread_scope, bound)
-        result = _answer(*parsed, req_scope=req_scope, profile=profile,
-                         conversation_id=conversation_id, access=self._access(),
-                         thread_scope=thread_scope)
+        try:
+            result = _answer(*parsed, req_scope=req_scope, profile=profile,
+                             conversation_id=conversation_id, access=self._access(),
+                             thread_scope=thread_scope)
+        except RagError as e:
+            self._send(e.status, _chat_rag_error(e, parsed[4], parsed[2]))
+            return
         if not _log_query(parsed[0], parsed[1], req_scope, parsed[5] or "ask", bound, parsed[2],
                           _answer_summary(result), access=self._access()):
             self._send(503, {"ok": False, "error": "query log unavailable"})

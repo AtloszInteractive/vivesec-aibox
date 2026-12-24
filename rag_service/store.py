@@ -97,6 +97,12 @@ REACCENT_ACTIVE = os.environ.get("RAG_QUERY_REACCENT", "on").strip().lower() not
 REACCENT_MAX_CHUNKS = int(os.environ.get("RAG_REACCENT_MAX_CHUNKS", "50000"))
 
 
+class Reindexing(Exception):
+    def __init__(self, corpus_id, done, total, detail=None):
+        super().__init__(detail or "search index is being rebuilt")
+        self.corpus_id, self.done, self.total, self.detail = corpus_id, done, total, detail
+
+
 class EmbeddingConflict(Exception):
     """Raised when a corpus was indexed with an incompatible embedding config."""
 

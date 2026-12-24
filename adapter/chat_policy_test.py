@@ -1,13 +1,14 @@
 import os
 import base64
 import json
+import io
 import tempfile
 import threading
 import urllib.error
 import urllib.request
 import unittest
 from http.server import ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import chat_policy
 import llm
@@ -402,6 +403,45 @@ class ProfilePipelineTest(unittest.TestCase):
             self.assertEqual(self.rag.call_args.args[1]["evidence_chunk_ids"], ["evidence-a"])
             self.assertEqual(self.request("query", {"query": "Why is the sky blue?"})[0], 200)
             self.assertEqual(self.rag.call_args.args[1]["evidence_chunk_ids"], [])
+
+    def test_reindexing_is_localized_and_never_generates(self):
+        self.rag.side_effect = self.service.RagError(
+            503, {"ok": False, "error": "reindexing", "code": "reindexing", "done": 5, "total": 20})
+        with patch.dict(os.environ, {"ADAPTER_CHAT_POLICY": "selectable_hybrid"}):
+            for lang in ("en", "hu", "da", "de"):
+                status, result = self.request("query", {"query": "Company facts", "lang": lang,
+                                                        "profile": "grounded"})
+                self.assertEqual(status, 503)
+                self.assertEqual(result["code"], "reindexing")
+                self.assertEqual(result["error"], self.service._REINDEXING_TEXT[lang])
+                self.assertNotIn("?", result["error"])
+            status, submitted = self.request("ask", {"query": "Company facts", "lang": "hu",
+                                                      "profile": "grounded"})
+            self.assertEqual(status, 202)
+            job = self.service.JOBS.wait("profile-test", "/storage/drives/finance", submitted["job_id"], 5)
+            self.assertEqual(job["result"]["error"], self.service._REINDEXING_TEXT["hu"])
+            self.generate.assert_not_called()
+
+    def test_rag_client_and_upload_worker_retry_reindexing(self):
+        import drivestore
+        body = {"ok": False, "error": "reindexing", "code": "reindexing", "done": 5, "total": 20}
+        failure = urllib.error.HTTPError("http://localhost", 503, "unavailable", {},
+                                         io.BytesIO(json.dumps(body).encode()))
+        with patch.object(urllib.request, "urlopen", side_effect=failure):
+            with self.assertRaises(self.service.RagError) as error:
+                self.service._rag_call(urllib.request.Request("http://localhost"))
+        self.assertEqual(error.exception.body, body)
+        self.rag.side_effect = error.exception
+        mirror = MagicMock()
+        with patch.object(self.service, "MIRROR", mirror), patch.object(self.service, "_flat_acl", return_value=None):
+            with self.assertRaises(self.service.RagError):
+                self.service._index_content("/storage/drives/finance/a.txt", b"data", 4, 1)
+        mirror.upsert.assert_not_called()
+        store = MagicMock()
+        store.kind.return_value = "file"
+        worker = drivestore.UploadWorker(store, None, "off", lambda path: (_ for _ in ()).throw(error.exception), None)
+        worker._index({"id": "upload", "path": "/storage/drives/finance/a.txt", "status": drivestore.INDEXING})
+        store.update.assert_called_with("upload", status=drivestore.INDEX_PENDING, reason="index_unavailable")
 
     def test_retrieval_failure_is_not_general_knowledge_fallback(self):
         self.rag.side_effect = self.service.RagError(503, {"ok": False, "error": "retrieval down"})

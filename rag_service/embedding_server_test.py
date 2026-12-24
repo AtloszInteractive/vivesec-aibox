@@ -18,7 +18,7 @@ class EmbeddingServerIsolationTest(unittest.TestCase):
         for store_type in (store.RagStore, sqlite_store.SqliteVecStore):
             for previous, current in (("ollama", "openai"), ("openai", "ollama")):
                 with self.subTest(store=store_type.__name__, previous=previous, current=current):
-                    with patch.dict(os.environ, {"VIVESEC_EMBED_API": previous}), \
+                    with patch.dict(os.environ, {"VIVESEC_EMBED_API": previous, "RAG_REEMBED": "off"}), \
                             patch.object(embeddings, "use_ollama_embed", return_value=True):
                         index = store_type()
                     if hasattr(index, "_conn"):
