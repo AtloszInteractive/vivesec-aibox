@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Install the Matrix AI on DGX Sparks over the network, from a laptop (E07): no login, no screen.
+"""Install the AI Box on DGX Sparks over the network, from a laptop (E07): no login, no screen.
 
     pip install paramiko
     python deploy.py discover [--subnet 192.168.0.0/24] [--user vvs]
-    python deploy.py install --kit matrix-usb-26.12.1.1.zip --user vvs [--overwrite] [--parallel 4] \\
+    python deploy.py install --kit aibox-usb-26.12.1.1.zip --user vvs [--overwrite] [--parallel 4] \\
         [--out deployments] [--keep-os-password] [--keep-upload] HOST [HOST ...]
 
 `discover` lists what answers on the network (SSH banner, mDNS name, web ports) and changes
@@ -13,7 +13,7 @@ nothing; with --user it signs in and shows the DGX OS and the installed Matrix v
 signs in with the factory user (the password from MATRIX_DEPLOY_PASSWORD, else asked once:
 never on the command line), checks that it is a Spark and what is installed (an installed version
 is overwritten only with --overwrite), uploads the kit to /var/tmp/matrix-usb-<version>/ (a second
-run sends only what is missing), and starts `matrix-usb.sh install` as a systemd unit: a broken
+run sends only what is missing), and starts `aibox-usb.sh install` as a systemd unit: a broken
 connection does not stop the installation, the next poll picks it up again. Its log comes to
 OUT/<host>-<time>/install.log as it is written; at the end RESULT.txt, result.json and
 installer.log follow. After a successful installation the user's password is replaced by a new
@@ -72,6 +72,16 @@ class DeployError(Exception):
     pass
 
 
+# What an installation leaves on a used stick: never sent to another box (it holds passwords).
+STICK_OUTPUT_DIR = re.compile(r"^(logs|[0-9A-F]{4}|nomac-.+)$")
+STICK_OUTPUT_FILES = {"passwords.txt", "ai_passwords.txt"}
+
+
+def stick_output(relative):
+    parts = relative.parts
+    return parts[0] in STICK_OUTPUT_FILES if len(parts) == 1 else bool(STICK_OUTPUT_DIR.match(parts[0]))
+
+
 # ---------------------------------------------------------------- the kit
 
 class Kit:
@@ -91,17 +101,17 @@ class Kit:
                     archive.extractall(target)
                 done.write_text(stamp)
             path = target
-        found = sorted(path.rglob("matrix-usb.sh"))
+        found = sorted(path.rglob("aibox-usb.sh"))
         if not found:
-            raise DeployError("%s holds no matrix-usb.sh: give the zip or folder pack_usb.py wrote" % path)
+            raise DeployError("%s holds no aibox-usb.sh: give the zip or folder pack_usb.py wrote" % path)
         self.folder = found[0].parent
-        kits = sorted(self.folder.glob("matrix-kit-*.tgz"))
+        kits = sorted(self.folder.glob("aibox-kit-*.tgz"))
         if len(kits) != 1:
-            raise DeployError("%s must hold exactly one matrix-kit-<version>.tgz" % self.folder)
-        self.label = kits[0].name[len("matrix-kit-"):-len(".tgz")]
-        self.files = sorted(p for p in self.folder.rglob("*") if p.is_file() and "logs" not in p.relative_to(
-            self.folder).parts[:1] and p.name != ".complete")
-        self.offline = (self.folder / "matrix-offline" / "release.json").is_file()
+            raise DeployError("%s must hold exactly one aibox-kit-<version>.tgz" % self.folder)
+        self.label = kits[0].name[len("aibox-kit-"):-len(".tgz")]
+        self.files = sorted(p for p in self.folder.rglob("*") if p.is_file() and not stick_output(
+            p.relative_to(self.folder)) and p.name != ".complete")
+        self.offline = (self.folder / "offline" / "release.json").is_file()
 
     def size(self):
         return sum(p.stat().st_size for p in self.files)
@@ -340,14 +350,14 @@ def deploy(box, kit, options, out_dir, connect=None, reconnect=None):
         else:
             if facts["installed"] and not options.overwrite:
                 summary.update(result="skipped",
-                               note="Matrix AI %s is installed: --overwrite replaces it" % facts["installed"])
+                               note="AI Box %s is installed: --overwrite replaces it" % facts["installed"])
                 say(host, summary["note"])
                 return summary
             say(host, "%s: uploading the kit (%d MB, what the box lacks)" % (facts["hostname"], kit.size() >> 20))
             meta["uploaded_mb"] = upload(box, kit, remote, host) >> 20
             report_dir = REPORT_BASE + stamp
             command = ["systemd-run", "--unit", UNIT, "--collect", "--description",
-                       "Matrix AI installation (deploy.py)", "bash", remote + "/matrix-usb.sh", "install",
+                       "ViVeSec AI Box installation (deploy.py)", "bash", remote + "/aibox-usb.sh", "install",
                        "--keep-os-password", "--report-dir", report_dir]
             if options.overwrite:
                 command.append("--yes")

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Put a Matrix AI release's installer together: one zip to download, or the stick itself (E07).
+"""Put an AI Box release's installer together: one zip to download, or the stick itself (E07).
 
 Online (the Spark fetches the images from the update channel; a few MB):
 
     python3 pack_usb.py --kit /var/tmp/matrix-26.12.1.1/matrix-kit.tgz --conf my-box.conf \\
-        --out matrix-usb-26.12.1.1.zip
+        --out aibox-usb-26.12.1.1.zip
 
 Offline (everything on the stick, no internet on the Spark): the release comes from a copy of the
 update repository (the folder matrix_repo.py publishes, any copy of its static files):
@@ -15,22 +15,28 @@ update repository (the folder matrix_repo.py publishes, any copy of its static f
 An --out ending in .zip writes a zip (unpack it onto an exFAT or ext4 stick, or hand it to
 deploy.py); anything else is a folder, e.g. the mounted stick. It holds:
 
-    matrix-usb.sh               the installer: sudo bash matrix-usb.sh install
-    usb_report.py               writes RESULT.txt / result.json at the end of an installation
+    aibox-usb.sh                the installer: sudo bash aibox-usb.sh install
+    usb_report.py               writes RESULT.txt / result.json at the end of an installation, the MAC
+                                folder's name and passwords.txt / ai_passwords.txt at the stick's root
+    usb_models.py               the kit's models onto the stick (what it lacks, downloaded; also on a PC)
+    vivesec-hardening.sh        the OS hardening, run after a successful installation
+    vivesec-adatlap.py, adatlap-sablon.docx, adatlap.conf
+                                the installation data sheet (English .docx) in the box's folder
     autorun.sh                  the Spark's desktop offers to start the installation from it
-    matrix.conf                 the box's settings (--conf), checked here as the installer would
+    aibox.conf                  the box's matrix.conf (--conf), checked here as the installer would
     instances/<name>.conf       --instance: the further instances matrix.conf names (e.g. the paired one)
-    matrix-kit-<version>.tgz    the release kit (pack_release.py)
-    matrix-models/              with --models (an Ollama models folder: the build Spark's own, or a
-                                stick's matrix-models/): the models the kit pins, each file checked
-    matrix-offline/             --offline: targets.json (the signed metadata that lists the release),
+    aibox-kit-<version>.tgz     the release kit (pack_release.py)
+    models/                     with --models (an Ollama models folder: the build Spark's own, or a
+                                stick's models/): the models the kit pins, each file checked
+    offline/                    --offline: targets.json (the signed metadata that lists the release),
                                 release.json, images/ and, with --debs, debs/ (nginx-core, nftables and
                                 what they need, for a Spark that lacks them: apt-get download on arm64)
     README.txt                  the steps (Hungarian, English)
 
-Without --models the Spark downloads the models while it installs (MATRIX_MODEL_SOURCE, the
-model's registry by default, or a mirror on the LAN), each file checked against the kit's pins.
-The generation model is one file of about 22 GB: FAT32 cannot hold it.
+Without --models the first Spark downloads the models onto the stick (models/, from
+MATRIX_MODEL_SOURCE, the model's registry by default, or a mirror on the LAN) and every box copies
+them from there, each file checked against the kit's pins; `python usb_models.py` on the stick fills
+it beforehand on any PC. The generation model is one file of over 30 GB: FAT32 cannot hold it.
 """
 import argparse
 import json
@@ -48,66 +54,103 @@ sys.path.insert(0, str(HERE))
 import spark_install as si  # noqa: E402
 
 USB = HERE / "usb"
-STICK_SCRIPTS = ("matrix-usb.sh", "usb_report.py", "autorun.sh")
+STICK_SCRIPTS = ("aibox-usb.sh", "usb_report.py", "usb_models.py", "autorun.sh", "vivesec-hardening.sh",
+                 "vivesec-adatlap.py", "adatlap-sablon.docx", "adatlap.conf")
 FAT_LIMIT = (4 << 30) - 1
 
 README = """\
-Matrix AI {label} - telepito keszlet / installer kit ({mode})
+ViVeSec AI Box {label} - telepito keszlet / installer kit ({mode})
 ==========================================================================
 
 MAGYAR
 
-Mi kell hozza: DGX Spark (DGX OS){need_hu}, egy exFAT pendrive (FAT32 nem jo: a
-nyelvi modell egyetlen, kb. 22 GB-os fajl; ext4-en a RESULT.txt csak rootkent olvashato).
+Mi kell hozza: DGX Spark (DGX OS){need_hu}, egy exFAT pendrive, legalabb 64 GB
+(FAT32 nem jo: a {largest_gb} GB-os nyelvi modell 4 GB-nal nagyobb fajlt is tartalmaz;
+ext4-en a fajlok csak rootkent olvashatok).
 
 A) Sok box a halozaton, laptoprol: deploy.py (scripts/spark/README.md).
 
 B) Pendrive-rol:
-1. A matrix-usb-{label} mappa TARTALMAT masold a pendrive gyokerebe (nem a mappat):
-   az autorun.sh es a matrix-usb.sh kozvetlenul a pendrive-on legyen.
-2. Dugd a pendrive-ot a Sparkba.
+1. Az aibox-usb-{label} mappa TARTALMAT masold a pendrive gyokerebe (nem a mappat):
+   az autorun.sh es az aibox-usb.sh kozvetlenul a pendrive-on legyen.
+2. Modellek ({models}, osszesen {models_gb} GB):
+   {models_hu}
+3. Dugd a pendrive-ot a Sparkba.
    - Monitorral: az asztal felajanlja az inditast (autorun.sh): "Futtatas",
      majd a terminalban a felhasznalo jelszava.
    - Ha nem ajanlja fel, vagy nincs monitor, terminalban (megkeresi a pendrive-ot):
-       sudo bash "$(ls /media/$USER/*/matrix-usb.sh /media/$USER/*/*/matrix-usb.sh 2>/dev/null | head -1)" install
-   Mindent elvegez: hianyzo csomagok, modellek ({models_hu}), telepites,
-   elso rendszergazda, a vegen uj jelszo a bejelentkezett felhasznalonak.
+       sudo bash "$(ls /media/$USER/*/aibox-usb.sh /media/$USER/*/*/aibox-usb.sh 2>/dev/null | head -1)" install
+   Mindent elvegez: hianyzo csomagok, modellek, telepites, Office AI es Matrix AI
+   rendszergazda, OS hardening, adatlap. Ha minden rendben, a bejelentkezett
+   felhasznalo uj jelszot kap, majd a gep 30 mp mulva KIKAPCSOL (Ctrl+C: bekapcsolva
+   marad); utana a pendrive kihuzhato. Ha valami nem sikerult, a jelszo nem valtozik
+   es a gep bekapcsolva marad: a kepernyon es a RESULT.txt-ben latszik, mi tortent.
    Megszakadt letoltes utan futtasd ujra: ott folytatja.
-3. Az eredmeny a pendrive-on: logs/<gepnev>-<ido>/RESULT.txt (a Matrix admin
-   ideiglenes jelszava es a felhasznalo UJ jelszava; tarold biztonsagosan,
-   a pendrive-rol torold). Mellette a teljes naplo: install.log.
+4. Az eredmeny a pendrive-on, igy tobb pendrive tartalma osszefesulheto:
+   <MAC>/                 a box MAC-cimenek utolso 4 karaktere (pl. 5BD3): RESULT.txt,
+                          result.json, install.log, installer.log, hardening*,
+                          Installation_data_sheet_<gepnev>_<datum>.docx
+   passwords.txt          box-onkent egy sor (tabulatorral): MAC, gepnev, sorozatszam,
+                          felhasznalo, UJ Linux-jelszo, ido
+   ai_passwords.txt       MAC, gepnev, sorozatszam, admin, ideiglenes jelszo (az elso
+                          belepeskor ujat ker), "Office AI + Matrix AI", temporary, ido
+   A jelszavakat tarold biztonsagosan, a pendrive-rol torold.
    Ha a jelszo nem valtozott (a pendrive nem volt irhato), kesobb irhato
    pendrive-rol, ugyanigy megkeresve:
-       sudo bash "$(ls /media/$USER/*/matrix-usb.sh /media/$USER/*/*/matrix-usb.sh 2>/dev/null | head -1)" os-password
+       sudo bash "$(ls /media/$USER/*/aibox-usb.sh /media/$USER/*/*/aibox-usb.sh 2>/dev/null | head -1)" os-password
 
 ENGLISH
 
-Needs: a DGX Spark (DGX OS){need_en}, an exFAT stick (not FAT32: the generation
-model is one file of about 22 GB; on ext4 only root can read RESULT.txt).
+Needs: a DGX Spark (DGX OS){need_en}, an exFAT stick of 64 GB or more (not FAT32:
+the {largest_gb} GB generation model holds a file over 4 GB; on ext4 only root can read the files).
 
 A) Many boxes on the network, from a laptop: deploy.py (scripts/spark/README.md).
 
 B) From the stick:
-1. Copy the CONTENTS of the matrix-usb-{label} folder to the root of the stick (not the
-   folder): autorun.sh and matrix-usb.sh must be right on the stick.
-2. Plug the stick into the Spark.
+1. Copy the CONTENTS of the aibox-usb-{label} folder to the root of the stick (not the
+   folder): autorun.sh and aibox-usb.sh must be right on the stick.
+2. Models ({models}, {models_gb} GB in all):
+   {models_en}
+3. Plug the stick into the Spark.
    - With a screen: the desktop offers to start it (autorun.sh): "Run", then
      the user's password in the terminal.
    - If it does not, or without a screen, in a terminal (it finds the stick):
-       sudo bash "$(ls /media/$USER/*/matrix-usb.sh /media/$USER/*/*/matrix-usb.sh 2>/dev/null | head -1)" install
-   It does everything: missing packages, the models ({models_en}), the
-   installation, the first administrator, and a new password for the user who
-   ran it. After a broken download run it again: it continues.
-3. The result on the stick: logs/<host>-<time>/RESULT.txt (the Matrix admin's
-   temporary password and the user's NEW password: keep it safe, delete it from
-   the stick). The whole log next to it: install.log.
+       sudo bash "$(ls /media/$USER/*/aibox-usb.sh /media/$USER/*/*/aibox-usb.sh 2>/dev/null | head -1)" install
+   It does everything: missing packages, the models, the installation, the Office AI
+   and Matrix AI administrator, the OS hardening, the data sheet. When all is well the
+   user who ran it gets a new password and the box POWERS OFF after 30 s (Ctrl+C keeps
+   it on); then pull the stick. If anything failed, the password stays and the box stays
+   on: the screen and RESULT.txt show what happened. After a broken download run it
+   again: it continues.
+4. The result on the stick, so the sticks of several installers can be merged:
+   <MAC>/                 the last 4 characters of the box's MAC address (e.g. 5BD3): RESULT.txt,
+                          result.json, install.log, installer.log, hardening*,
+                          Installation_data_sheet_<host>_<date>.docx
+   passwords.txt          one tab-separated line per box: MAC, host, serial number, user,
+                          NEW Linux password, time
+   ai_passwords.txt       MAC, host, serial number, admin, temporary password (a new one is
+                          asked at the first sign-in), "Office AI + Matrix AI", temporary, time
+   Keep the passwords safe and delete them from the stick.
    If the password stayed (the stick was not writable), later from a writable stick:
-       sudo bash "$(ls /media/$USER/*/matrix-usb.sh /media/$USER/*/*/matrix-usb.sh 2>/dev/null | head -1)" os-password
+       sudo bash "$(ls /media/$USER/*/aibox-usb.sh /media/$USER/*/*/aibox-usb.sh 2>/dev/null | head -1)" os-password
 """
+
+MODELS_HU = {
+    True: "a pendrive models/ mappajaban vannak.",
+    False: "ha a pendrive models/ mappajaban nincsenek meg, az elso Spark letolti\n"
+           "   oda oket, a tobbi box mar a pendrive-rol masolja. Elore, barmely gepen\n"
+           "   (Python 3, internet), a pendrive gyokereben: python usb_models.py",
+}
+MODELS_EN = {
+    True: "they are in models/ on the stick.",
+    False: "when models/ on the stick lacks them, the first Spark downloads\n"
+           "   them there and every further box copies them from the stick. Beforehand, on any PC\n"
+           "   (Python 3, internet), at the root of the stick: python usb_models.py",
+}
 
 
 def release_kit(path):
-    """KIT.json of a release kit (one that brings images): matrix-usb.sh installs nothing else."""
+    """KIT.json of a release kit (one that brings images): aibox-usb.sh installs nothing else."""
     try:
         with tarfile.open(path, "r:gz") as archive:
             info = json.load(archive.extractfile("KIT.json"))
@@ -194,13 +237,13 @@ def checked_models(pins, source):
         manifest = Path(source) / "manifests" / pin["manifest"]
         if manifest.is_symlink() or not manifest.is_file() or si.file_sha256(manifest) != pin["sha256"]:
             raise SystemExit("%s in %s is not the release's" % (pin["name"], source))
-        files.append((manifest, "matrix-models/manifests/" + pin["manifest"]))
+        files.append((manifest, "models/manifests/" + pin["manifest"]))
         for blob, size in si.manifest_blobs(manifest.read_bytes()):
             path = Path(source) / "blobs" / blob
             if path.is_symlink() or not path.is_file() or path.stat().st_size != size \
                     or si.file_sha256(path) != blob.split("-", 1)[1]:
                 raise SystemExit("%s: blob %s in %s is missing or damaged" % (pin["name"], blob, source))
-            files.append((path, "matrix-models/blobs/" + blob))
+            files.append((path, "models/blobs/" + blob))
     return files
 
 
@@ -213,24 +256,27 @@ def filesystem(path):
 
 def stick_files(label, conf_text, pins, with_models, offline, instances=None):
     """{name: bytes} of the small files."""
-    models = ", ".join(pin["name"] for pin in pins) or "-"
     readme = README.format(
         label=label, mode="offline" if offline else "online",
         need_hu=" (internet nelkul is)" if offline else ", internet",
         need_en=" (no internet needed)" if offline else ", internet",
-        models_hu=("a pendrive-rol" if with_models else "letoltes") + ": " + models,
-        models_en=("from the stick" if with_models else "downloaded") + ": " + models)
-    files = {name: (USB / name).read_bytes() for name in STICK_SCRIPTS}
-    files.update({"matrix.conf": conf_text.encode("utf-8"),
+        models=", ".join(pin["name"] for pin in pins) or "-",
+        models_gb=round(sum(pin["bytes"] for pin in pins) / 1e9, 1),
+        largest_gb=round(max([pin["bytes"] for pin in pins] or [0]) / 1e9, 1),
+        models_hu=MODELS_HU[bool(with_models)], models_en=MODELS_EN[bool(with_models)])
+    # A Windows checkout may hold CRLF; bash on the Spark reads "own\r" from such a file.
+    files = {name: (USB / name).read_bytes() if name.endswith(".docx")
+             else (USB / name).read_bytes().replace(b"\r\n", b"\n") for name in STICK_SCRIPTS}
+    files.update({"aibox.conf": conf_text.encode("utf-8"),
                   "README.txt": readme.replace("\n", "\r\n").encode("utf-8")})
     files.update({"instances/%s.conf" % name: text.encode("utf-8") for name, text in (instances or {}).items()})
     return files
 
 
 def offline_copies(release, debs):
-    """[(path, name on the stick)] of matrix-offline/."""
-    copies = [(release["targets"], "matrix-offline/targets.json"), (release["release"], "matrix-offline/release.json")]
-    copies += [(path, "matrix-offline/images/" + name) for path, name in release["images"]]
+    """[(path, name on the stick)] of offline/."""
+    copies = [(release["targets"], "offline/targets.json"), (release["release"], "offline/release.json")]
+    copies += [(path, "offline/images/" + name) for path, name in release["images"]]
     if debs:
         found = sorted(Path(debs).glob("*.deb"))
         if not found:
@@ -238,12 +284,12 @@ def offline_copies(release, debs):
         bad = [deb.name for deb in found if not deb.name.endswith(("_arm64.deb", "_all.deb"))]
         if bad:
             raise SystemExit("not for the Spark (arm64): %s" % ", ".join(bad))
-        copies += [(deb, "matrix-offline/debs/" + deb.name) for deb in found]
+        copies += [(deb, "offline/debs/" + deb.name) for deb in found]
     return copies
 
 
 def write_zip(out, label, files, copies):
-    folder = "matrix-usb-%s/" % label
+    folder = "aibox-usb-%s/" % label
     part = out.with_name(out.name + ".part")
     # Images and models are compressed already; ZIP64 holds the 22 GB file.
     with zipfile.ZipFile(part, "w", zipfile.ZIP_STORED, allowZip64=True) as archive:
@@ -259,11 +305,11 @@ def write_zip(out, label, files, copies):
 
 def write_folder(out, label, files, copies, pins, models):
     out.mkdir(parents=True, exist_ok=True)
-    others = [p.name for p in out.glob("matrix-kit-*.tgz") if p.name != "matrix-kit-%s.tgz" % label]
+    others = [p.name for p in out.glob("aibox-kit-*.tgz") if p.name != "aibox-kit-%s.tgz" % label]
     if others:
-        raise SystemExit("%s holds another kit (%s): matrix-usb.sh takes exactly one" % (out, ", ".join(others)))
-    conf = out / "matrix.conf"
-    if conf.is_file() and conf.read_bytes().replace(b"\r\n", b"\n") != files["matrix.conf"].replace(b"\r\n", b"\n"):
+        raise SystemExit("%s holds another kit (%s): aibox-usb.sh takes exactly one" % (out, ", ".join(others)))
+    conf = out / "aibox.conf"
+    if conf.is_file() and conf.read_bytes().replace(b"\r\n", b"\n") != files["aibox.conf"].replace(b"\r\n", b"\n"):
         raise SystemExit("%s differs from --conf: remove it first if the new one is meant" % conf)
     sizes = [path.stat().st_size for path, _ in copies] + ([pin["bytes"] for pin in pins] if models else [])
     if filesystem(out) in ("vfat", "msdos", "fat") and max(sizes or [0]) > FAT_LIMIT:
@@ -271,7 +317,7 @@ def write_folder(out, label, files, copies, pins, models):
     if models:
         for pin in pins:
             try:
-                si.place_model(pin, models, out / "matrix-models")
+                si.place_model(pin, models, out / "models")
             except si.InstallError as e:
                 raise SystemExit(str(e))
     for path, name in copies:
@@ -324,7 +370,7 @@ def main(argv=None):
         raise SystemExit("the repository's kit of %s is labelled %s" % (release["version"], label))
     check_conf(conf_text, pins, bool(args.models), args.offline, instances)
     files = stick_files(label, conf_text, pins, bool(args.models), args.offline, instances)
-    copies.insert(0, (Path(kit), "matrix-kit-%s.tgz" % label))
+    copies.insert(0, (Path(kit), "aibox-kit-%s.tgz" % label))
     out = Path(args.out)
     if out.suffix.lower() == ".zip":
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -334,7 +380,7 @@ def main(argv=None):
     size = out.stat().st_size if out.is_file() else sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     print("USB_PACKED %s: %s %s, %d MB, models %s" % (
         out, label, "offline" if args.offline else "online", size >> 20,
-        ("on the stick" if args.models else "downloaded on the box") if pins else "none"))
+        ("on the stick" if args.models else "downloaded onto the stick by the first box") if pins else "none"))
     return 0
 
 
