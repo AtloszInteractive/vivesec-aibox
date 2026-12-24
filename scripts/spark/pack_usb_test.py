@@ -56,26 +56,28 @@ class UsbKitTest(unittest.TestCase):
         with mock.patch("builtins.print"):
             return pu.main(["--kit", str(self.kit), "--conf", str(self.conf)] + list(extra))
 
-    def test_a_zip_without_models_downloads_them_on_the_box(self):
+    def test_a_zip_without_models_has_them_downloaded_onto_the_stick(self):
         self.pack("--out", str(self.tmp / "usb.zip"))
         with zipfile.ZipFile(self.tmp / "usb.zip") as archive:
             names = set(archive.namelist())
-            readme = archive.read("matrix-usb-26.12.1.1/README.txt").decode()
-        self.assertEqual(names, {"matrix-usb-26.12.1.1/" + name for name in (
-            "matrix-usb.sh", "usb_report.py", "autorun.sh", "matrix.conf", "README.txt", "matrix-kit-26.12.1.1.tgz")})
+            readme = archive.read("aibox-usb-26.12.1.1/README.txt").decode()
+            scripts = {name: archive.read("aibox-usb-26.12.1.1/" + name) for name in pu.STICK_SCRIPTS}
+        self.assertEqual([name for name, data in scripts.items() if not name.endswith(".docx") and b"\r" in data], [])
+        self.assertEqual(names, {"aibox-usb-26.12.1.1/" + name for name in pu.STICK_SCRIPTS + (
+            "aibox.conf", "README.txt", "aibox-kit-26.12.1.1.tgz")})
         self.assertIn("bge-m3", readme)
-        self.assertIn("downloaded", readme)
+        self.assertIn("python usb_models.py", readme)
         self.assertIn("online", readme)
 
     def test_models_go_on_the_stick_checked(self):
         self.pack("--models", str(self.models), "--out", str(self.tmp / "full.zip"))
         with zipfile.ZipFile(self.tmp / "full.zip") as archive:
             names = archive.namelist()
-        self.assertIn("matrix-usb-26.12.1.1/matrix-models/manifests/" + self.pin["manifest"], names)
+        self.assertIn("aibox-usb-26.12.1.1/models/manifests/" + self.pin["manifest"], names)
         stick = self.tmp / "stick"
         self.pack("--models", str(self.models), "--out", str(stick))
-        self.assertTrue(si.model_in_place(stick / "matrix-models", self.pin))
-        self.assertTrue((stick / "matrix-kit-26.12.1.1.tgz").is_file())
+        self.assertTrue(si.model_in_place(stick / "models", self.pin))
+        self.assertTrue((stick / "aibox-kit-26.12.1.1.tgz").is_file())
         blob = max((self.models / "blobs").iterdir(), key=lambda p: p.stat().st_size)
         blob.write_bytes(b"X" * blob.stat().st_size)
         self.assertRaises(SystemExit, self.pack, "--models", str(self.models), "--out", str(self.tmp / "bad.zip"))
@@ -88,7 +90,7 @@ class UsbKitTest(unittest.TestCase):
         self.assertRaises(SystemExit, self.pack, "--out", str(self.tmp / "x.zip"))  # names office, which is missing
         self.pack("--instance", office, "--out", str(self.tmp / "paired.zip"))
         with zipfile.ZipFile(self.tmp / "paired.zip") as archive:
-            self.assertIn("matrix-usb-26.12.1.1/instances/office.conf", archive.namelist())
+            self.assertIn("aibox-usb-26.12.1.1/instances/office.conf", archive.namelist())
         self.conf.write_text(CONF)
         self.assertRaises(SystemExit, self.pack, "--instance", office, "--out", str(self.tmp / "y.zip"))
 
@@ -105,7 +107,7 @@ class UsbKitTest(unittest.TestCase):
         self.conf.write_text(CONF)
         stick = self.tmp / "stick"
         stick.mkdir()
-        (stick / "matrix-kit-26.11.1.1.tgz").write_bytes(b"old")
+        (stick / "aibox-kit-26.11.1.1.tgz").write_bytes(b"old")
         self.assertRaises(SystemExit, self.pack, "--out", str(stick))
         # Online and offline options do not mix; an offline stick cannot download from the registry.
         self.assertRaises(SystemExit, self.pack, "--repo", str(self.tmp), "--out", str(self.tmp / "x.zip"))
