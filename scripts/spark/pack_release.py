@@ -192,6 +192,18 @@ def release_json(version, kit, args, image_files):
                        for name, (image_id_, path) in sorted(image_files.items())]}
 
 
+def check_model_server_request(conf, min_from):
+    """Do not silently pack Ollama when the build configuration requests vLLM."""
+    image = str(conf.get("MATRIX_VLLM_IMAGE", "")).strip()
+    if not image:
+        return
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}", image):
+        raise SystemExit("MATRIX_VLLM_IMAGE must be an image name pinned with @sha256:<64 lowercase hex>")
+    if not min_from:
+        raise SystemExit("a vLLM release requires --min-from")
+    raise SystemExit("vLLM release packaging is not implemented; refusing to pack an Ollama release instead")
+
+
 def model_pins(conf):
     """The generation and embedding models of this build Spark's own Ollama, as the release pins them."""
     names = list(dict.fromkeys(conf[key] for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL")))
@@ -238,6 +250,7 @@ def main(argv=None):
     if out.exists() and any(out.iterdir()):
         raise SystemExit("%s is not empty" % out)
     conf = si.load_settings()
+    check_model_server_request(conf, args.min_from)
     models = model_pins(conf)
     public = public_images(conf)
     if args.video_image:

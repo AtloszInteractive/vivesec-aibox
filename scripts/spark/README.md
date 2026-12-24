@@ -22,6 +22,20 @@ adapter ──▶ clamav :3310          ui :8080 (loopback; the web front on :84
 adapter ──▶ deck renderer :8086 (vivesec-deck-render, LibreOffice; MATRIX_DECK_RENDER=on)
 ```
 
+## Model-server migration status
+
+A kit without `model_server` continues to use Ollama. This installer does not yet
+install vLLM: it rejects a kit requesting it, and the release packer rejects a
+nonempty `MATRIX_VLLM_IMAGE` rather than producing an Ollama release by mistake.
+Do not publish or install a vLLM release with this kit.
+
+The RAG distinguishes `ollama:<model>` and `openai:<model>` indexes. Switching
+the embedding API in either direction makes an existing incompatible corpus
+return an embedding conflict for searches and ingest; it does not automatically
+rebuild the corpus. An index created with an earlier OpenAI client may have been
+labelled `ollama:<model>`; its provenance cannot be inferred from that label and
+it must be rebuilt before use with Ollama.
+
 ## Next to the Dokumentum AI
 
 On a box where the Dokumentum AI still runs (`MATRIX_PARTNER=present`):

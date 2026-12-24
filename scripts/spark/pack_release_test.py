@@ -131,5 +131,17 @@ class ReleaseKitTest(unittest.TestCase):
         pr.check_version("26.11.1", {"version": "26.11.1", "label": "26.11.1"})
 
 
+class UnsupportedVllmReleaseTest(unittest.TestCase):
+    def test_vllm_request_does_not_silently_create_an_ollama_release(self):
+        pr.check_model_server_request({}, None)
+        pin = "vllm/vllm-openai@sha256:" + "a" * 64
+        with self.assertRaisesRegex(SystemExit, "@sha256"):
+            pr.check_model_server_request({"MATRIX_VLLM_IMAGE": "vllm/vllm-openai:nightly"}, "26.12.1")
+        with self.assertRaisesRegex(SystemExit, "--min-from"):
+            pr.check_model_server_request({"MATRIX_VLLM_IMAGE": pin}, None)
+        with self.assertRaisesRegex(SystemExit, "not implemented"):
+            pr.check_model_server_request({"MATRIX_VLLM_IMAGE": pin}, "26.12.1")
+
+
 if __name__ == "__main__":
     unittest.main()

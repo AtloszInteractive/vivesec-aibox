@@ -983,7 +983,9 @@ def load_settings():
     text = CONF_FILE.read_text(encoding="utf-8") if CONF_FILE.is_file() else ""
     values, warnings = settings(text, read_instance=read_instance_file)
     if (KIT / "KIT.json").is_file():
-        warning = release_gen_model(values, kit_info())
+        info = kit_info()
+        require_supported_model_server(info)
+        warning = release_gen_model(values, info)
         if warning:
             warnings.append(warning)
     for warning in warnings:
@@ -1149,6 +1151,13 @@ def embed_change_problem(models, conf, record=None):
 
 def kit_info():
     return json.loads((KIT / "KIT.json").read_text(encoding="utf-8"))
+
+
+def require_supported_model_server(info):
+    """Never interpret a release for an unsupported model server as an Ollama release."""
+    server = info.get("model_server", "ollama")
+    if server != "ollama":
+        raise InstallError("unsupported KIT.json model_server %r: this installer cannot safely install it" % server)
 
 
 def kit_images(info):
@@ -1486,6 +1495,7 @@ def fetch_release_models(conf, kit_tgz=None):
             raise InstallError("%s is not a release kit: %s" % (kit_tgz, e))
     else:
         info = kit_info()
+    require_supported_model_server(info)
     pins = kit_models(info)
     if conf["MATRIX_OLLAMA"] != "own" or not pins:
         log("MODELS_NONE (%s)" % ("MATRIX_OLLAMA=shared" if pins else "this kit pins no models"))

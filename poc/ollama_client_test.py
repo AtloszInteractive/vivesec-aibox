@@ -53,7 +53,13 @@ class EmbeddingApiTest(unittest.TestCase):
         self.assertEqual(ollama_client.embed_batch(['one', 'two'], model='model'), [[1], [2]])
         self.assertEqual(Server.seen, [('/v1/models', None), ('/v1/embeddings', {
             'model': 'model', 'input': ['one', 'two'], 'truncate_prompt_tokens': -1})])
-        self.assertEqual(embeddings.backend_name(True), 'ollama:' + config.EMBED_MODEL)
+        self.assertEqual(embeddings.backend_name(True), 'openai:' + config.EMBED_MODEL)
+
+    def test_backend_identity_distinguishes_servers_and_keeps_ollama_default(self):
+        self.assertEqual(embeddings.backend_name(True), 'openai:' + config.EMBED_MODEL)
+        with mock.patch.dict('os.environ', {'VIVESEC_EMBED_API': 'ollama'}):
+            self.assertEqual(embeddings.backend_name(True), 'ollama:' + config.EMBED_MODEL)
+        self.assertEqual(embeddings.backend_name(False), 'fallback:hashing-%dd' % config.FALLBACK_EMBED_DIM)
 
     def test_wrong_count_and_indices_fail(self):
         for data in ([{'index': 0, 'embedding': [1]}],

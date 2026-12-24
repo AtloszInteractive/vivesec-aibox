@@ -2129,5 +2129,21 @@ class ReleaseModelsTest(unittest.TestCase):
                 server.server_close()
 
 
+class UnsupportedModelServerTest(unittest.TestCase):
+    def test_only_ollama_and_legacy_kits_are_accepted(self):
+        si.require_supported_model_server({})
+        si.require_supported_model_server({"model_server": "ollama"})
+        for server in ("vllm", "unknown", "", None):
+            with self.subTest(server=server), self.assertRaisesRegex(si.InstallError, "model_server"):
+                si.require_supported_model_server({"model_server": server})
+
+    def test_prefetch_refuses_unsupported_kit_before_fetching(self):
+        with mock.patch.object(si, "kit_info", return_value={"model_server": "vllm"}), \
+                mock.patch.object(si, "fetch_model") as fetch:
+            with self.assertRaisesRegex(si.InstallError, "model_server"):
+                si.fetch_release_models({"MATRIX_OLLAMA": "own"})
+            fetch.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
