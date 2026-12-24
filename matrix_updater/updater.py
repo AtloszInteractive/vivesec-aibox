@@ -1146,7 +1146,7 @@ def _handle_request(settings, host):
 
 
 def offline_release(trusted_root, folder, version):
-    """release.json of `version` from an offline stick (pack_usb.py --offline): matrix-offline/targets.json
+    """release.json of `version` from an offline stick (pack_usb.py --offline): offline/targets.json
     must be signed by the targets keys of the kit's root, and release.json must be the file it lists.
     Returns (release, expired): an offline stick may be older than the metadata's expiry; that is shown,
     not refused (there is no channel to get fresher metadata from)."""
@@ -1160,7 +1160,7 @@ def offline_release(trusted_root, folder, version):
         root.verify_delegate(Root.type, root)
         targets = Metadata.from_bytes((folder / "targets.json").read_bytes())
         if not isinstance(targets.signed, Targets):
-            raise UpdateError("matrix-offline/targets.json is not targets metadata")
+            raise UpdateError("offline/targets.json is not targets metadata")
         root.verify_delegate(Targets.type, targets)
     except (RepositoryError, DeserializationError, OSError, ValueError) as e:
         raise UpdateError("the stick's release metadata is not signed by this kit's root: %s" % e)
@@ -1171,7 +1171,7 @@ def offline_release(trusted_root, folder, version):
         data = (folder / "release.json").read_bytes()
         info.verify_length_and_hashes(data)
     except (RepositoryError, OSError) as e:
-        raise UpdateError("matrix-offline/release.json is not the signed release %s: %s" % (version, e))
+        raise UpdateError("offline/release.json is not the signed release %s: %s" % (version, e))
     return json.loads(data), root.signed.is_expired() or targets.signed.is_expired()
 
 
@@ -1189,7 +1189,7 @@ def bootstrap(settings, kit_tgz, host, offline=None):
     The kit names its release and carries the channel's root: the stick's kit
     must be byte for byte the signed release kit, the images come from the
     channel (TUF-checked), and only then is the kit unpacked and installed.
-    `offline` (a stick's matrix-offline/) brings the release's signed metadata
+    `offline` (a stick's offline/) brings the release's signed metadata
     and images instead of the channel: the same checks, without a network."""
     from tuf.api.exceptions import RepositoryError, DownloadError
 
@@ -1269,7 +1269,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Matrix AI update client")
     parser.add_argument("command", choices=("check", "request", "status", "bootstrap"))
     parser.add_argument("kit", nargs="?", help="bootstrap: the release kit (matrix-kit-<version>.tgz)")
-    parser.add_argument("--offline", metavar="DIR", help="bootstrap: the stick's matrix-offline/ (signed metadata "
+    parser.add_argument("--offline", metavar="DIR", help="bootstrap: the stick's offline/ (signed metadata "
                                                          "and images) instead of the channel")
     parser.add_argument("--log", metavar="FILE", help="bootstrap: the installer's log (else in the state folder)")
     # Intermixed: the kit may come before or after the options.
