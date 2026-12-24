@@ -47,6 +47,7 @@ def use_ollama_embed():
 
 def backend_name(use_ollama):
     if use_ollama:
+        # Same model identity across APIs; vector equivalence must be measured separately.
         return "ollama:" + config.EMBED_MODEL
     return "fallback:hashing-%dd" % config.FALLBACK_EMBED_DIM
 

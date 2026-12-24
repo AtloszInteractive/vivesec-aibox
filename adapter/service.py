@@ -2059,7 +2059,7 @@ HEAVY_WORKERS = _bounded_int("ADAPTER_HEAVY_WORKERS", 1, 1, 8)
 # and the model server has unloaded it, not by the first answer call.
 WARMUP = model_warmup.Warmup(llm.OLLAMA_URL, llm.GEN_MODEL, llm.NUM_CTX,
                              enabled=model_warmup.enabled_from_env(),
-                             available=lambda: llm.GENERATE != "off")
+                             available=lambda: llm.GENERATE != "off", api=llm.LLM_API)
 # E10a: the parts of a whole-document analysis read so far, so that one that
 # stopped before its end continues where it stopped.
 ANALYSIS_CHECKPOINTS = analysis_checkpoint.CheckpointStore.from_env()
@@ -8838,17 +8838,24 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"ok": False, "status": "unknown",
                              "error": "unknown job_id"})
             return
+        if llm.LLM_API == "openai":
+            WARMUP.nudge()
         timeout = payload.get("timeout")
         timeout = LONGPOLL_SECONDS if timeout is None else float(timeout)
         timeout = max(0.0, min(timeout, LONGPOLL_MAX))
         job = JOBS.wait(user, drive, job_id, timeout)
         if job.get("status") not in ("done", "error", "cancelled", "interrupted"):
+            phase = job.get("progress_phase")
+            if (job.get("progress_chars") or 0) > 0:
+                if phase == "model_loading":
+                    phase = None
+            elif WARMUP.loading() and (llm.LLM_API == "openai" or not phase):
+                phase = "model_loading"
             self._send(200, {"ok": True, "status": "pending", "job_id": job_id,
                              "job_status": job.get("status"),
                              "progress_chars": job.get("progress_chars", 0),
                              "progress_tokens": job.get("progress_tokens", 0),
-                             "progress_phase": job.get("progress_phase") or (
-                                 "model_loading" if WARMUP.loading() else None),
+                             "progress_phase": phase,
                              "progress_done": job.get("progress_done", 0),
                              "progress_total": job.get("progress_total", 0),
                              "queue_position": _task_position(job, user, drive),

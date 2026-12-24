@@ -327,3 +327,7 @@ poc/
 ```
 
 Everything here is offline by design. Nothing leaves the machine.
+
+### OpenAI-compatible embeddings
+
+`VIVESEC_EMBED_API=openai` uses `/v1/embeddings` through `OLLAMA_URL`; unset or `ollama` preserves Ollama. Keep `VIVESEC_EMBED_MODEL` equal to the served model. Set `VIVESEC_BACKEND=ollama` to require this embedding backend instead of auto-selecting the hashing fallback while the server is starting. The stored identity is unchanged; measure vector equivalence before reusing an existing index, and rebuild it if vectors differ.

@@ -1108,7 +1108,7 @@
       "default": "on",
       "allowed": "on | off",
       "fail_safe": "Unknown: on (it only loads the model the next question would load anyway). Never loads when ADAPTER_GENERATE=off or when the model server does not list its loaded models (GET /api/ps).",
-      "impact": "36/4 (M1-4): when the UI opens or a question comes in and the model server has unloaded the generation model (OLLAMA_KEEP_ALIVE), it is loaded through OLLAMA_URL (the GPU gate, chat class) with the answer calls' context size; the poll shows the model_loading phase meanwhile. At most one check a minute, one load at a time.",
+      "impact": "36/4 (M1-4): when the UI opens or a question comes in and the model server has unloaded the generation model (OLLAMA_KEEP_ALIVE), it is loaded through OLLAMA_URL (the GPU gate, chat class) with the answer calls' context size; the poll shows the model_loading phase meanwhile. Ollama: at most one check a minute, one load at a time. OpenAI: at most one readiness check every 3 seconds, no load request.",
       "change": "restart",
       "secret": false,
       "internal": false,
@@ -1995,9 +1995,9 @@
       "category": "generation",
       "type": "string",
       "default": null,
-      "allowed": "empty | a thinking level name the model lists in /api/show thinking.values (lowercase letters, digits, _ -; e.g. off, low, high)",
-      "fail_safe": "Empty or malformed: ADAPTER_THINK applies. A name the model does not list gets the model's default level from Ollama; the Spark installer's verify phase fails then.",
-      "impact": "For models with named thinking levels (e.g. low, high): sent as think:\"<level>\" in place of ADAPTER_THINK. A level other than off gives the reasoning a token budget of its own, as ADAPTER_THINK=on. The Spark installer sets it from the generation model (MATRIX_GEN_MODEL); unset for qwen3.6 and qwen4, which turn thinking off with think:false.",
+      "allowed": "empty | a thinking level supported by the model server (lowercase letters, digits, _ -; e.g. off, low, high)",
+      "fail_safe": "Empty or malformed: ADAPTER_THINK applies. Unsupported names may be rejected by the server; Ollama may use its default instead.",
+      "impact": "For models with named thinking levels (e.g. low, high): sent as Ollama think or OpenAI reasoning_effort in place of ADAPTER_THINK. A level other than off gives the reasoning a token budget of its own, as ADAPTER_THINK=on. The Spark installer sets it from the generation model (MATRIX_GEN_MODEL); unset for qwen3.6 and qwen4, which turn thinking off with think:false.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -3557,9 +3557,9 @@
       "category": "model",
       "type": "string",
       "default": null,
-      "allowed": "empty | a thinking level name the model lists in /api/show thinking.values",
-      "fail_safe": "Empty or malformed: GRAPH_LLM_THINK applies. A name the model does not list gets the model's default level from Ollama.",
-      "impact": "For models with named thinking levels: sent as think:\"<level>\" in place of GRAPH_LLM_THINK (Ollama API only). The Spark installer sets it from the generation model (MATRIX_GEN_MODEL).",
+      "allowed": "empty | a thinking level supported by the model server",
+      "fail_safe": "Empty or malformed: GRAPH_LLM_THINK applies. Unsupported names may be rejected by the server.",
+      "impact": "For models with named thinking levels: sent as Ollama think or OpenAI reasoning_effort, enabling thinking in place of GRAPH_LLM_THINK. The Spark installer sets it from the generation model (MATRIX_GEN_MODEL).",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -7668,6 +7668,53 @@
       "fail_safe": "Empty is latest. A bad name, setting it on an instance that does not pair, or a name other than latest with a kit without office-app/ stops the installation. Set another name only once the ViVeSec serves the Office AI bootloader under it: otherwise the tile stays empty.",
       "impact": "The UI version the paired adapter names in GET /api/v1/ui-version (ADAPTER_UI_VERSION), i.e. what the ViVeSecBox loads on its tile: office for the Office AI bootloader (P8), latest for the ViVeSec's own UI.",
       "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_LLM_API",
+      "component": "adapter",
+      "category": "model",
+      "type": "enum",
+      "default": "ollama",
+      "allowed": "ollama | openai",
+      "fail_safe": "Unknown values use ollama with a warning.",
+      "impact": "Generation protocol; OLLAMA_URL remains the GPU gate.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "ollama",
+        "openai"
+      ]
+    },
+    {
+      "name": "VIVESEC_EMBED_API",
+      "component": "rag",
+      "category": "model",
+      "type": "enum",
+      "default": "ollama",
+      "allowed": "ollama | openai",
+      "fail_safe": "Unknown values use ollama.",
+      "impact": "Embedding protocol; model identity is unchanged, verify vector equivalence before sharing an index.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "ollama",
+        "openai"
+      ]
+    },
+    {
+      "name": "MATRIX_GPU_GATE_EMBED_UPSTREAM",
+      "component": "install",
+      "category": "network",
+      "type": "url",
+      "default": "",
+      "allowed": "Empty or loopback http URL with port",
+      "fail_safe": "Invalid URLs prevent the gate from starting.",
+      "impact": "Optional separate upstream for /v1/embeddings only.",
+      "change": "restart",
       "secret": false,
       "internal": false
     }

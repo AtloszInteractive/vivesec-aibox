@@ -110,3 +110,5 @@ It sends real model calls and slows whatever else runs on the box for about
 15 minutes; run it on a dev box. `--users 1,2,4` (P9) only measures that many
 users asking at once through the gate (`--task-load 2`: with two agent loops
 running meanwhile), a few minutes.
+
+`MATRIX_GPU_GATE_EMBED_UPSTREAM` optionally selects a separate loopback HTTP upstream for `/v1/embeddings` only. Unset, embeddings use `MATRIX_GPU_GATE_UPSTREAM`. The gate sets vLLM priority from its own GPU class decision, ignoring the caller.

@@ -1,5 +1,8 @@
 """36/4 (M1-4): the generation model is loaded before the first answer needs it."""
+import errno
+import socket
 import threading
+import urllib.error
 import unittest
 
 import gpu_gate
@@ -70,6 +73,64 @@ class WarmupTest(unittest.TestCase):
         self.clock.now += 2
         self.assertTrue(warmup.nudge())
         self.assertEqual(2, len(self.gets))
+
+    def test_openai_readiness_is_rechecked_without_loading(self):
+        warmup = self.make(ConnectionRefusedError("loading"), api="openai")
+        self.assertTrue(warmup.loading())
+        warmup.nudge()
+        self.assertTrue(warmup.loading())
+        self.assertFalse(warmup.nudge())
+        self.clock.now += model_warmup.OPENAI_CHECK_SECONDS
+        warmup.get_json = lambda *_: {"data": []}
+        self.assertTrue(warmup.nudge())
+        self.assertFalse(warmup.loading())
+        self.assertEqual([], self.posts)
+
+    def test_openai_only_definite_unavailability_means_loading(self):
+        unavailable = [ConnectionRefusedError(), ConnectionResetError(),
+                       OSError(errno.ECONNREFUSED, "refused"), OSError(errno.ECONNRESET, "reset"),
+                       OSError(10061, "refused"), OSError(10054, "reset"),
+                       urllib.error.URLError(ConnectionRefusedError()),
+                       urllib.error.URLError(ConnectionResetError())]
+        unavailable.extend(urllib.error.HTTPError("http://gate", code, "error", {}, None)
+                           for code in (502, 503, 504))
+        unknown = [TimeoutError(), socket.timeout(), urllib.error.URLError(socket.timeout()),
+                   OSError("other"), socket.gaierror("DNS failure"), ValueError("bad JSON"),
+                   urllib.error.URLError("unrecognized reason"),
+                   urllib.error.HTTPError("http://gate", 500, "error", {}, None),
+                   urllib.error.HTTPError("http://gate", 404, "error", {}, None)]
+        for failure, expected in [(e, False) for e in unavailable] + [(e, None) for e in unknown]:
+            with self.subTest(failure=repr(failure)):
+                warmup = self.make(failure, api="openai")
+                self.assertIs(warmup.loaded(), expected)
+        for invalid in ({}, {"data": None}, []):
+            self.assertIsNone(self.make(invalid, api="openai").loaded())
+
+    def test_openai_unknown_keeps_previous_loading_state(self):
+        warmup = self.make(TimeoutError(), api="openai")
+        warmup.nudge()
+        self.assertTrue(warmup.loading())
+        warmup.get_json = lambda *_: {"data": []}
+        self.clock.now += model_warmup.OPENAI_CHECK_SECONDS
+        warmup.nudge()
+        self.assertFalse(warmup.loading())
+        def timeout(*_):
+            raise urllib.error.URLError(socket.timeout("busy"))
+        warmup.get_json = timeout
+        self.clock.now += model_warmup.OPENAI_CHECK_SECONDS
+        warmup.nudge()
+        self.assertFalse(warmup.loading())
+        def refused(*_):
+            raise ConnectionRefusedError("down")
+        warmup.get_json = refused
+        self.clock.now += model_warmup.OPENAI_CHECK_SECONDS
+        warmup.nudge()
+        self.assertTrue(warmup.loading())
+        warmup.get_json = timeout
+        self.clock.now += model_warmup.OPENAI_CHECK_SECONDS
+        warmup.nudge()
+        self.assertTrue(warmup.loading())
+        self.assertEqual([], self.posts)
 
     def test_off_or_generation_off_does_nothing(self):
         warmup = self.make({"models": []}, enabled=False)

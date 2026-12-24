@@ -26,6 +26,7 @@ import unicodedata
 import urllib.request
 
 import gpu_gate
+import openai_chat
 import absence_check
 import answer_guard
 import arith_check
@@ -45,6 +46,10 @@ import spelling
 import threshold_check
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+LLM_API = (os.environ.get("ADAPTER_LLM_API", "ollama") or "ollama").strip().lower()
+if LLM_API not in ("ollama", "openai"):
+    sys.stderr.write("[adapter] unknown ADAPTER_LLM_API %r; using ollama\n" % LLM_API)
+    LLM_API = "ollama"
 GEN_MODEL = os.environ.get("ADAPTER_GEN_MODEL", "qwen2.5:14b")
 # auto = generate only if Ollama answers; on = always try; off = never generate.
 GENERATE = os.environ.get("ADAPTER_GENERATE", "auto").lower()
@@ -862,7 +867,7 @@ TASK_HEADINGS = {
 
 def _ollama_up(timeout=1.5):
     try:
-        req = urllib.request.Request(OLLAMA_URL + "/api/tags")
+        req = urllib.request.Request(OLLAMA_URL + ("/v1/models" if LLM_API == "openai" else "/api/tags"))
         with urllib.request.urlopen(req, timeout=timeout) as r:
             json.loads(r.read().decode("utf-8"))
         return True
@@ -2645,7 +2650,7 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
         "stream": use_stream,
         "options": options,
     }
-    if response_format:
+    if response_format or (LLM_API == "openai" and isinstance(response_format, dict)):
         payload["format"] = response_format
     if think is not None:
         payload["think"] = think
@@ -2655,7 +2660,8 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
         payload["think"] = False
     elif THINK in ("on", "true", "1"):
         payload["think"] = True
-    data = json.dumps(payload).encode("utf-8")
+    wire_payload = openai_chat.request(payload) if LLM_API == "openai" else payload
+    data = json.dumps(wire_payload).encode("utf-8")
     entry = {"in": request_digest(payload), "out": None, "tokens": None, "done": None}
     _LAST_CALL.input_sha, _LAST_CALL.output_sha = entry["in"], None
     trace = traced()
@@ -2666,10 +2672,13 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
     if cancel_event is None:
         # AK16: the thread's abort event (a task's cancel) cuts the call as well
         cancel_event = gpu_gate.abort_event()
+    started_ns = time.perf_counter_ns()
     with gpu_gate.watch_call(OLLAMA_URL) as ticket:
-        req = urllib.request.Request(OLLAMA_URL + "/api/chat", data=data,
-                                     headers=dict(gpu_gate.call_headers(), **ticket,
-                                                  **{"Content-Type": "application/json"}))
+        headers = dict(gpu_gate.call_headers(), **ticket, **{"Content-Type": "application/json"})
+        if LLM_API == "openai":
+            headers["X-Vllm-Priority"] = str(gpu_gate.CLASSES.index(gpu_gate.current_class()))
+        path = "/v1/chat/completions" if LLM_API == "openai" else "/api/chat"
+        req = urllib.request.Request(OLLAMA_URL + path, data=data, headers=headers)
         if not use_stream and cancel_event is not None and \
                 OLLAMA_URL.lower().startswith("http://"):
             out = _cancellable_json(req, timeout, cancel_event)
@@ -2685,9 +2694,13 @@ def _chat_call(system, user, history=None, timeout=600, num_ctx=None,
                     if hasattr(response, "close"):
                         response.close()
             else:
+                if LLM_API == "openai":
+                    response = openai_chat.Stream(response)
                 out = _read_stream(response, cancel_event=cancel_event,
                                    progress_callback=progress_callback,
                                    deadline=deadline, timeout=timeout)
+    if LLM_API == "openai" and not use_stream:
+        out = openai_chat.response(out, time.perf_counter_ns() - started_ns)
     message = out.get("message") or {}
     content = (message.get("content") or "").strip()
     thinking = (message.get("thinking") or "").strip()
@@ -2725,14 +2738,19 @@ def _read_stream(response, cancel_event=None, progress_callback=None, deadline=N
     final = {}
     chars = 0
     closed_by_cancel = threading.Event()
+    finished = threading.Event()
 
     def close_on_cancel():
-        if cancel_event is not None and cancel_event.wait():
-            closed_by_cancel.set()
-            try:
-                response.close()
-            except Exception:  # noqa: BLE001
-                pass
+        while not finished.is_set():
+            if cancel_event.wait(0.1):
+                if finished.is_set():
+                    return
+                closed_by_cancel.set()
+                try:
+                    response.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                return
 
     watcher = None
     if cancel_event is not None:
@@ -2750,6 +2768,10 @@ def _read_stream(response, cancel_event=None, progress_callback=None, deadline=N
                     raise GenerationCancelled("generation cancelled")
                 out_of_time()
                 continue
+            except RuntimeError:
+                if closed_by_cancel.is_set() or (cancel_event is not None and cancel_event.is_set()):
+                    raise GenerationCancelled("generation cancelled")
+                raise
             if not line:
                 if closed_by_cancel.is_set() or (cancel_event is not None and cancel_event.is_set()):
                     raise GenerationCancelled("generation cancelled")
@@ -2757,6 +2779,7 @@ def _read_stream(response, cancel_event=None, progress_callback=None, deadline=N
             try:
                 chunk = json.loads(line.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
+                out_of_time()
                 continue
             message = chunk.get("message") or {}
             text = message.get("content") or ""
@@ -2767,7 +2790,7 @@ def _read_stream(response, cancel_event=None, progress_callback=None, deadline=N
             if thinking:
                 thinking_parts.append(thinking)
                 chars += len(thinking)
-            final.update({k: chunk[k] for k in ("eval_count", "eval_duration", "done_reason")
+            final.update({k: chunk[k] for k in ("eval_count", "prompt_eval_count", "eval_duration", "done_reason")
                           if k in chunk})
             if progress_callback is not None:
                 progress_callback(chars, final.get("eval_count"))
@@ -2775,6 +2798,7 @@ def _read_stream(response, cancel_event=None, progress_callback=None, deadline=N
                 break
             out_of_time()
     finally:
+        finished.set()
         response.close()
     final["message"] = {"content": "".join(content_parts),
                          "thinking": "".join(thinking_parts)}

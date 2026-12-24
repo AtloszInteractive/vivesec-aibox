@@ -464,7 +464,7 @@ class GateHttpTest(unittest.TestCase):
 class SettingsTest(unittest.TestCase):
     def test_defaults_and_refusals(self):
         env = {"MATRIX_GPU_GATE_PORT": "8094", "MATRIX_GPU_GATE_UPSTREAM": "http://127.0.0.1:11435/"}
-        self.assertEqual(gate.settings(env), {"port": 8094, "upstream": "http://127.0.0.1:11435", "grace": 2.0,
+        self.assertEqual(gate.settings(env), {"port": 8094, "upstream": "http://127.0.0.1:11435", "embed_upstream": "", "grace": 2.0,
                                               "max_wait": 240.0, "slots": 1, "max_task": 1, "max_background": 1})
         four = gate.settings(dict(env, MATRIX_GPU_GATE_SLOTS="4"))
         self.assertEqual((four["slots"], four["max_task"], four["max_background"]), (4, 3, 1))

@@ -12,18 +12,23 @@ model and context size as the answer calls (another context size would load it a
 OLLAMA_URL (the machine gate) as a "chat" call, in a thread of its own. loading() is true while
 that runs; the poll shows it as the "model_loading" phase.
 
-At most one check per CHECK_SECONDS and one load at a time. A model server that does not answer
-/api/ps (an older broker) is never loaded blindly. ADAPTER_WARMUP=off turns it off."""
+Ollama is checked at most once per CHECK_SECONDS, with one load at a time. A model server that
+does not answer /api/ps (an older broker) is never loaded blindly. OpenAI-compatible servers
+are only checked via /v1/models, at most once per OPENAI_CHECK_SECONDS; they load themselves.
+ADAPTER_WARMUP=off turns the checks off."""
+import errno
 import json
 import os
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 import gpu_gate
 
 CHECK_SECONDS = 60.0
+OPENAI_CHECK_SECONDS = 3.0
 PS_TIMEOUT = 3.0
 LOAD_TIMEOUT = 600.0
 OFF = ("off", "false", "0", "no")
@@ -55,7 +60,8 @@ def _post_json(url, payload, headers, timeout):
 class Warmup:
     def __init__(self, base_url, model, num_ctx=None, enabled=True, available=None,
                  clock=time.monotonic, get_json=_get_json, post_json=_post_json,
-                 start=None):
+                 start=None, api="ollama"):
+        self.api = api
         self.base_url = (base_url or "").rstrip("/")
         self.model = model or ""
         self.num_ctx = num_ctx
@@ -69,7 +75,7 @@ class Warmup:
             target=target, daemon=True, name="adapter-model-warmup").start())
         self._lock = threading.Lock()
         self._busy = False
-        self._loading = False
+        self._loading = bool(self.api == "openai" and self.enabled and self.available())
         self._last_check = None
         self.loads = 0
 
@@ -78,14 +84,15 @@ class Warmup:
         return self._loading
 
     def nudge(self):
-        """Check (at most once per CHECK_SECONDS) and load the model when it is not loaded.
+        """Check at the backend-specific interval; load an unloaded Ollama model.
         Never blocks; True when a check was started."""
         if not self.enabled:
             return False
         with self._lock:
             now = self.clock()
+            interval = OPENAI_CHECK_SECONDS if self.api == "openai" else CHECK_SECONDS
             if self._busy or (self._last_check is not None
-                              and now - self._last_check < CHECK_SECONDS):
+                              and now - self._last_check < interval):
                 return False
             self._busy = True
             self._last_check = now
@@ -98,7 +105,20 @@ class Warmup:
         return True
 
     def loaded(self):
-        """True or False from /api/ps, None when the model server does not say."""
+        """Whether the model is loaded, or None when the probe cannot say."""
+        if self.api == "openai":
+            try:
+                listed = self.get_json(self.base_url + "/v1/models", PS_TIMEOUT)
+                return True if isinstance(listed, dict) and isinstance(listed.get("data"), list) else None
+            except urllib.error.HTTPError as error:
+                return False if error.code in (502, 503, 504) else None
+            except Exception as error:  # noqa: BLE001
+                reason = error.reason if isinstance(error, urllib.error.URLError) else error
+                if isinstance(reason, (ConnectionRefusedError, ConnectionResetError)) or (
+                        isinstance(reason, OSError) and reason.errno in
+                        (errno.ECONNREFUSED, errno.ECONNRESET, 10061, 10054)):
+                    return False
+                return None
         try:
             listed = self.get_json(self.base_url + "/api/ps", PS_TIMEOUT)
         except Exception:  # noqa: BLE001
@@ -113,6 +133,14 @@ class Warmup:
 
     def _run(self):
         try:
+            if self.api == "openai":
+                if not self.available():
+                    self._loading = False
+                    return
+                loaded = self.loaded()
+                if loaded is not None:
+                    self._loading = not loaded
+                return
             if not self.available() or self.loaded() is not False:
                 return
             payload = {"model": self.model, "prompt": "", "stream": False}
@@ -129,6 +157,7 @@ class Warmup:
         except Exception as e:  # noqa: BLE001
             sys.stderr.write("[adapter] model warm-up failed: %s\n" % e)
         finally:
-            self._loading = False
+            if self.api != "openai":
+                self._loading = False
             with self._lock:
                 self._busy = False

@@ -460,9 +460,11 @@ def make_broker_handler(gate, upstream, timeout=900.0):
                     return self._error(400, "streaming is not supported by the broker")
             except (ValueError, UnicodeDecodeError, AttributeError):
                 return self._error(400, "invalid JSON body")
+            headers = {"Content-Type": "application/json", CLASS_HEADER: "background"}
+            if path.startswith("/v1/"):
+                headers["X-Vllm-Priority"] = "2"
             req = urllib.request.Request(upstream + path, data=body, method="POST",
-                                         headers={"Content-Type": "application/json",
-                                                  CLASS_HEADER: "background"})
+                                         headers=headers)
             with gate.background():
                 try:
                     with urllib.request.urlopen(req, timeout=timeout) as resp:
