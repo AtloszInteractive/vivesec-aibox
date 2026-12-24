@@ -1548,3 +1548,13 @@ Push-Location model_gate; python -m unittest discover -p "*_test.py"; Pop-Locati
 Push-Location matrix_updater; python -m unittest discover -p "*_test.py"; Pop-Location   # needs python-tuf
 Push-Location auth_service; python -m unittest discover -p "*_test.py"; Pop-Location
 ```
+
+### Product licence for standalone sales
+
+`MATRIX_LICENSE=off` is the default. Do not enable `required` until the company
+has created its signing key and the kit includes its trusted public key. When
+required, a missing, invalid or expired licence prevents only new updates
+(including security fixes); initial installation, rollback and the product
+remain usable. Preflight and verification warn rather than fail. Administrators
+upload a signed licence on the Updates page. See `matrix_updater/README.md` for
+offline key generation, issuing, machine binding and renewal.

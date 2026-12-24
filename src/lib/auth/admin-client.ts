@@ -928,6 +928,20 @@ export type UpdateStatus =
 /** The host updater's state as the adapter passes it on (adapter/updates.py clean_state). */
 export type UpdateState = {
   status: UpdateStatus;
+  blocked_reason: "license" | null;
+  license: {
+    required: boolean;
+    state: string;
+    reason: string;
+    license_id: string;
+    licensee: string;
+    expires: string | null;
+    grace_until: string | null;
+    days_left: number | null;
+    bound: boolean;
+    machine_ids: string[];
+  } | null;
+  license_upload: { accepted: boolean; reason: string; id: string | null } | null;
   installed: string | null;
   channel: string | null;
   checked_at: string | null;
@@ -974,6 +988,9 @@ export const installUpdate = (version: string) =>
 
 export const rollbackUpdate = (restoreData: boolean) =>
   adapterAdmin<{ update: UpdateState }>("update/rollback", { restore_data: restoreData });
+
+export const uploadLicense = (content_b64: string) =>
+  adapterAdmin<{ update: UpdateState }>("update/license", { content_b64 });
 
 /** Asks the host updater to check the update server now instead of at its next timer run. */
 export const checkUpdate = () => adapterAdmin<{ update: UpdateState }>("update/check", {});

@@ -7503,6 +7503,23 @@
       "internal": false
     },
     {
+      "name": "MATRIX_LICENSE",
+      "component": "install",
+      "category": "install",
+      "type": "enum",
+      "default": "off",
+      "allowed": "off | required",
+      "fail_safe": "Unknown values stop installation; the updater treats unknown non-empty values as required.",
+      "impact": "Require a usable signed product licence only for downloading and installing updates; the product and rollback remain usable.",
+      "change": "install",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "off",
+        "required"
+      ]
+    },
+    {
       "name": "MATRIX_UPDATE",
       "component": "install",
       "category": "install",

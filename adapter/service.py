@@ -8163,6 +8163,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/update/install": self._admin_update_install,
                 "/api/v1/ui/admin/update/rollback": self._admin_update_rollback,
                 "/api/v1/ui/admin/update/check": self._admin_update_check,
+                "/api/v1/ui/admin/update/license": self._admin_update_license,
                 "/api/v1/ui/admin/clamav": self._admin_clamav,
                 "/api/v1/ui/admin/clamav/upload": self._admin_clamav_upload,
                 "/api/v1/ui/admin/clamav/discard": self._admin_clamav_discard,
@@ -12809,6 +12810,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def _admin_update_check(self):
         self._admin_update_request("check")
+
+    def _admin_update_license(self):
+        upload = self._json_upload(UPDATES.enabled, "updates_unavailable", 256 * 1024)
+        if upload is None:
+            return
+        caller, raw, _name = upload
+        try:
+            body = UPDATES.request("license", caller.user, license_bytes=raw)
+        except updates.UpdateRefused as e:
+            self._send(e.status, {"ok": False, "error": e.code})
+            return
+        except OSError:
+            self._send(503, {"ok": False, "error": "updates_unavailable"})
+            return
+        self._admin_event("update_license", caller, "-")
+        self._send(202, {"ok": True, "request": body, "update": UPDATES.state()})
 
     def _admin_clamav(self, _query=""):
         """Virus definitions: the host's state, the uploaded files, what may be asked (Y1)."""

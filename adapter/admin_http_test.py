@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import acl
+import updates
 import acl_admin
 import box_power
 import clamd
@@ -167,6 +168,21 @@ class AdminHttpTest(StandaloneHttpCase):
         with open(os.path.join(self.service.STORE.root, "events.jsonl"), encoding="utf-8") as handle:
             events = [json.loads(line)["action"] for line in handle if line.strip()]
         self.assertIn("power_reboot", events)
+
+    def test_license_upload_requires_admin_and_is_audited(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        with patch.object(self.service, "UPDATES", updates.UpdateChannel(folder)):
+            payload = {"content_b64": "e30="}
+            status, _ = self.admin("POST", "/api/v1/ui/admin/update/license", payload, roles=("analyst",))
+            self.assertEqual(status, 403)
+            status, body = self.admin("POST", "/api/v1/ui/admin/update/license", payload)
+            self.assertEqual(status, 202, body)
+            self.assertNotIn("license", body["request"])
+            with open(os.path.join(folder, "request.json"), encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["action"], "license")
+        with open(os.path.join(self.service.STORE.root, "events.jsonl"), encoding="utf-8") as handle:
+            self.assertIn("update_license", [json.loads(line)["action"] for line in handle if line.strip()])
 
     # -- system ------------------------------------------------------------------
     def test_system_reports_definition_age(self):
