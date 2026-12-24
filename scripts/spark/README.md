@@ -24,10 +24,10 @@ adapter ──▶ deck renderer :8086 (vivesec-deck-render, LibreOffice; MATRIX_
 
 ## Preparing a vLLM release (model store and packer)
 
-This kit can pack vLLM models and an image, but its installer still refuses a
-`model_server=vllm` kit until the server integration arrives. Do not deploy the
-vLLM release to a box using this installer. Existing releases without this field
-continue to use Ollama.
+The signed `KIT.json` selects the model server: `"model_server":"vllm"` uses
+vLLM; an absent field (including preparatory **R1**) uses Ollama. `matrix.conf`
+cannot select it. vLLM requires `MATRIX_PARTNER=absent`, `MATRIX_OLLAMA=own` and
+the own loopback `MATRIX_OLLAMA_URL` (e.g. `http://127.0.0.1:11435`) for going back.
 
 On the build Spark, download each pinned revision into its own local folder
 (`hf download <repo> --revision <revision> --local-dir <folder>`), then:
@@ -55,6 +55,15 @@ build-only `MATRIX_VLLM_IMAGE=<name>@sha256:<digest>` in the build Spark's
 `compat.reindex=true`. The preparatory version must be installed everywhere first:
 it knows how to prefetch the models before an update.
 
+For a vLLM release, the installer validates `MATRIX_EMBED_PORT` (8091),
+`MATRIX_LLM_PORT` (8093), `MATRIX_EMBED_MEMORY` (0.1), `MATRIX_LLM_MEMORY` (0.5),
+`MATRIX_LLM_MAX_SEQS` (12), `MATRIX_LLM_MAX_LEN` (131072) and
+`MATRIX_VLLM_START_WAIT` (600). They do not select a model server. The sum of the
+memory fractions must be at most 0.8. Unset gate limits become 12 slots, 6 task
+slots and 2 background slots for vLLM (Ollama keeps its previous defaults).
+`ADAPTER_TASK_EXCLUSIVE` defaults to off for vLLM; an explicit setting in the
+app configuration still wins.
+
 `pack_models.py --kit <kit> --out <stick>/models` copies the pinned model blobs.
 The same stick can hold Ollama and vLLM models. Use exFAT or ext4, not FAT32:
 the largest file is over 20 GB. `MATRIX_MODEL_SOURCE=registry` fetches the
@@ -62,10 +71,105 @@ pinned Hugging Face revision over HTTPS; an HTTP(S) mirror serves the usual
 `blobs/sha256-<hash>` layout; `off` requires the stick. Downloads resume and
 are checked before use.
 
-The RAG distinguishes `ollama:<model>` and `openai:<model>` indexes. Switching
-the embedding API makes an incompatible corpus return an embedding conflict
-until rebuilt. An index created with an older OpenAI client may have been
-labelled `ollama:<model>`; its provenance cannot be inferred from that label.
+### Install, switch and roll back
+
+Install R1 (a build of this same code, packed without `MATRIX_VLLM_IMAGE`) first,
+then offer the vLLM release with `--min-from <R1 version>` and approve it on the
+Updates tab. R1 prefetches Hugging Face pins into
+`/var/lib/vivesec-matrix-models.incoming`; Ollama pins still go into
+`/var/lib/vivesec-matrix-ollama.incoming`. USB staging uses the same two stores.
+Preflight checks CDI, the image, model disk space and the unused 8091/8093 ports.
+For the measured ~28 GiB image and ~50 GiB models, budget **109 GiB free** on a
+single filesystem for image download/staging or image load plus missing models,
+in addition to old models, existing images and any data backup. Cached files
+reduce that budget. The updater checks combined filesystem budgets and gives each
+image load, installer run and rollback installer run **4 hours**; its request
+unit allows 24 hours for the whole operation.
+
+The phase stays named `ollama` for `--only` and `--resume`. For vLLM it checks the
+pins, materializes their exact trees, resolves the release's `vivesec-vllm` image,
+stops the supervisor before touching containers, parks the old pair if any, and
+sets `vivesec-ollama` to `restart=no` and stops it (never removes it). After
+freeing old model memory, available unified memory must cover both configured
+fractions of total memory plus 2 GiB. It starts embeddings, waits for `/health`,
+then starts generation and waits. Readiness aborts immediately on an exit or
+restart, with the last 30 log lines. Both `/v1/models` names, a one-token chat,
+a strict JSON-schema chat and one finite **1024-dimensional** embedding must
+pass. Only then is the supervisor enabled. Already running containers with the
+same image, arguments and manifest pins are kept, not restarted.
+
+Any startup/probe/unit failure, `KeyboardInterrupt` or `SystemExit` removes the
+replacement containers, restores the previous unit/program and the preserved
+containers, restart policies and running states. A former vLLM pair comes back
+embedding-first; a former Ollama comes back with its original restart policy.
+Old containers are only discarded after all checks passed. An interruption during
+final deletion recreates any already deleted container from its saved Docker
+configuration and immutable image ID before restoring the previous server.
+If Docker/systemd itself prevents recovery, the error includes the failed recovery actions.
+
+Rollback on the Updates tab restores the **previous kit** and runs **that kit's
+installer**: an R1/Ollama kit stops and disables the vLLM supervisor first, stops
+the pair, starts/checks Ollama, and removes the vLLM containers only after those
+checks passed. If Ollama fails, the exact previous pair and supervisor return.
+A later phase failure similarly invokes the updater's previous-kit rollback.
+Neither direction deletes model files. Use the Updates tab for rollback; simply
+changing `MATRIX_VLLM_IMAGE` on an installed box has no effect. For a deliberately
+unpacked, approved kit, run the full installer; `--only ollama` alone does not
+rewire the gate, graph or apps.
+
+The embedding record (`state/embed-model.json`) keeps `model` for R1 readers and
+adds `server`, `name`, the pin's manifest `sha256` as `digest`, and known Ollama
+digests. Only a **server-only bge-m3** change is allowed without
+`MATRIX_ACCEPT_EMBED_CHANGE`: the Ollama digest must come from the old record or
+the kit, never a guessed constant. Another model or an unknown digest on the
+same server still stops. RAG uses `RAG_REEMBED=auto`: it rebuilds incompatible
+corpora from stored chunk text after either switch; their queries report
+re-indexing meanwhile. `/health` reports progress/errors. Installer verification
+logs this state as information, not a failed installation check. Do not delete
+indexes to switch servers.
+
+### Boot, crashes and logs
+
+`vivesec-matrix-vllm.service` runs the standalone
+`/opt/vivesec-matrix/vllm/start.py`: embedding-first readiness, generation
+readiness, then continuous container supervision. Both containers use
+`--restart no`. On a crash the supervisor stops the pair and exits; systemd
+retries after 60 s, at most 3 starts per 30 minutes (no competing Docker restart
+loop or timer). After fixing a repeated failure, use
+`systemctl reset-failed vivesec-matrix-vllm` then `systemctl start`.
+
+An administrator must **stop the unit before `docker stop`**; otherwise the
+supervisor correctly interprets the stop as a crash. The installer always does
+this during switches/updates. `matrix_updater/power.py` shuts down via systemd;
+the service's Docker ordering and `ExecStop` stop the pair before Docker exits.
+An Ollama kit disables/removes the unit, so a reboot cannot start vLLM again.
+
+```bash
+sudo journalctl -u vivesec-matrix-vllm.service -b --no-pager
+sudo docker logs --tail 100 vivesec-vllm-embed
+sudo docker logs --tail 100 vivesec-vllm-llm
+sudo python3 spark_install.py --only verify
+```
+
+Verification checks the enabled/active unit, running restart=no containers,
+127.0.0.1-only listeners, model/chat/schema/embedding probes both directly and
+through the gate, the gate's live upstreams and app wiring, and stopped Ollama.
+Adapters use OpenAI through the GPU gate; RAG uses the embed port with
+`VIVESEC_BACKEND=ollama`, `VIVESEC_EMBED_API=openai`; graph uses OpenAI through
+the adapter's GPU broker. All GPU scheduling boundaries remain in place.
+
+### Reclaim old model space (only after accepting the new server)
+
+Keep the old store and previous images while rollback must work offline. Once
+that requirement ends, with vLLM accepted and Ollama stopped, an administrator
+may delete `/var/lib/vivesec-matrix-ollama` (and its `.incoming` folder). With
+Ollama accepted and the vLLM unit disabled and containers removed, the whole
+`/var/lib/vivesec-matrix-models` store can be removed (including its hard-linked
+trees/cache; removing only `blobs/` does not free all weights). A later switch or
+rollback then needs the previous kit's models again, from its stick or approved
+model source. Never remove the shared/partner Ollama's files or use a blanket
+Docker prune: previous release images are part of rollback.
+
 
 ## Next to the Dokumentum AI
 
@@ -1037,8 +1141,8 @@ Each step is logged with its time (`== [10:00:05] models`):
    new `matrix.conf` without `MATRIX_TIMEZONE` makes `install` ask for the box's time zone on
    a terminal (Enter keeps the host's); `install --timezone Europe/Berlin` names it without
    asking (`deploy.py` runs without a terminal: name it there or in the conf).
-4. **models**: own Ollama: what the stick's `models/` lacks downloaded onto the stick
-   (above), then copied to `/var/lib/vivesec-matrix-ollama.incoming` (blobs the box holds are
+4. **models**: own model server (Ollama or vLLM): what the stick's `models/` lacks downloaded onto the stick
+   (above), then copied to the appropriate `.incoming` store (blobs the box holds are
    skipped); what still lacks (the stick took nothing) downloaded there (`spark_install.py
    models`, `MATRIX_MODEL_SOURCE`), before anything on the box
    changes: a broken download stops here, and the next `install` continues it.
@@ -1216,9 +1320,10 @@ runs its installer from the prebuilt images. When that fails, the previous kit
 and image tags come back and the previous installer runs. Rolling back to a kit
 that builds on the box (a development kit) builds again and needs internet.
 
-A release's models (own Ollama) come with its download, not with its installation:
+A release's models (own Ollama or vLLM) come with its download, not with its installation:
 after the kit, `check` reads the kit's pins and has the installed installer fetch the
-models the box lacks into `/var/lib/vivesec-matrix-ollama.incoming`
+models the box lacks into `/var/lib/vivesec-matrix-ollama.incoming` or, for
+Hugging Face pins, `/var/lib/vivesec-matrix-models.incoming`
 (`spark_install.py models --kit <new kit>`, `MATRIX_MODEL_SOURCE`, resumable; the
 Updates tab counts them in the download size). The release is offered (`ready`) only
 once they are there; a long download stops after 2.5 hours (the check's unit has 3)

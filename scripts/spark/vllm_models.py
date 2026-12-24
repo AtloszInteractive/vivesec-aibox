@@ -1,4 +1,5 @@
 """Pinned Hugging Face model identities and the vLLM model store."""
+import hashlib
 import json
 import os
 import re
@@ -56,66 +57,103 @@ def model_dir(pin, root=None):
     return Path(root or VLLM_DIR) / "models" / (parts[2] + "-" + parts[3][:12])
 
 
+class ModelStoreError(Exception):
+    """The signed model could not be safely materialized."""
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 22), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def validate_pin(pin):
+    try:
+        model_dir(pin)
+        host, org, repo, revision = pin["manifest"].split("/")
+        if pin["name"] != "%s/%s/%s:%s" % (host, org, repo, revision):
+            raise ValueError("model name and manifest do not match")
+        text = pin["manifest_json"]
+        if (not isinstance(text, str) or not re.fullmatch(r"[0-9a-f]{64}", pin["sha256"])
+                or hashlib.sha256(text.encode("utf-8")).hexdigest() != pin["sha256"]):
+            raise ValueError("model manifest does not match the release pin")
+        rows = entries(text)
+        if type(pin["bytes"]) is not int or sum(row["size"] for row in rows) != pin["bytes"]:
+            raise ValueError("model manifest size does not match the release pin")
+    except (ValueError, TypeError, KeyError) as exc:
+        raise ModelStoreError(str(exc)) from exc
+
+
 def materialize(pin, root=None):
+    try:
+        return _materialize(pin, root)
+    except ModelStoreError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise ModelStoreError(str(exc)) from exc
+
+
+def _materialize(pin, root=None):
     """Create the exact read-only model tree after checking every blob against the pin."""
-    import spark_install as si
     root = Path(root or VLLM_DIR)
-    si.kit_models({"models": [pin]})
+    validate_pin(pin)
     manifest = root / "manifests" / pin["manifest"]
     if manifest.is_symlink() or not manifest.is_file():
-        raise si.InstallError("model manifest is missing or is a symlink")
+        raise ModelStoreError("model manifest is missing or is a symlink")
     data = manifest.read_bytes()
-    if si.file_sha256(manifest) != pin["sha256"]:
-        raise si.InstallError("model manifest does not match the release pin")
+    if file_sha256(manifest) != pin["sha256"]:
+        raise ModelStoreError("model manifest does not match the release pin")
     try:
         rows = entries(data)
         dest = model_dir(pin, root)
     except ValueError as exc:
-        raise si.InstallError(str(exc)) from exc
+        raise ModelStoreError(str(exc)) from exc
     files = {r["path"]: r for r in rows}
     for row in rows:
         blob = root / "blobs" / row["digest"].replace(":", "-")
-        if blob.is_symlink() or not blob.is_file() or blob.stat().st_size != row["size"] or si.file_sha256(blob) != row["digest"][7:]:
-            raise si.InstallError("missing or damaged model blob %s" % blob)
+        if blob.is_symlink() or not blob.is_file() or blob.stat().st_size != row["size"] or file_sha256(blob) != row["digest"][7:]:
+            raise ModelStoreError("missing or damaged model blob %s" % blob)
         os.chmod(blob, 0o444)
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             os.chown(blob, 0, 0)
         if hasattr(os, "geteuid") and blob.stat().st_uid != 0:
-            raise si.InstallError("model blob is not owned by root: %s" % blob)
+            raise ModelStoreError("model blob is not owned by root: %s" % blob)
     if dest.exists() or dest.is_symlink():
         if dest.is_symlink() or not dest.is_dir():
-            raise si.InstallError("invalid model directory %s" % dest)
+            raise ModelStoreError("invalid model directory %s" % dest)
         actual = set()
         directories = [dest]
         allowed_dirs = {"/".join(name.split("/")[:i]) for name in files
                         for i in range(1, len(name.split("/")))}
         for path in dest.rglob("*"):
             if path.is_symlink() or not (path.is_dir() or path.is_file()):
-                raise si.InstallError("invalid model path %s" % path)
+                raise ModelStoreError("invalid model path %s" % path)
             relative = path.relative_to(dest).as_posix()
             if path.is_dir():
                 if relative not in allowed_dirs:
-                    raise si.InstallError("model directory contains an unpinned directory: %s" % path)
+                    raise ModelStoreError("model directory contains an unpinned directory: %s" % path)
                 directories.append(path)
             if path.is_file():
                 actual.add(relative)
         if actual != set(files):
-            raise si.InstallError("model directory contains missing or unpinned files: %s" % dest)
+            raise ModelStoreError("model directory contains missing or unpinned files: %s" % dest)
         for directory in directories:
             if hasattr(os, "geteuid") and os.geteuid() == 0:
                 os.chown(directory, 0, 0)
             if hasattr(os, "geteuid") and directory.stat().st_uid != 0:
-                raise si.InstallError("model directory is not owned by root: %s" % directory)
+                raise ModelStoreError("model directory is not owned by root: %s" % directory)
             os.chmod(directory, 0o700)
         for name, row in files.items():
             path = dest.joinpath(*PurePosixPath(name).parts)
             blob = root / "blobs" / row["digest"].replace(":", "-")
-            if path.stat().st_size != row["size"] or (not os.path.samefile(path, blob) and si.file_sha256(path) != row["digest"][7:]):
-                raise si.InstallError("model file differs from its pin: %s" % path)
+            if path.stat().st_size != row["size"] or (not os.path.samefile(path, blob) and file_sha256(path) != row["digest"][7:]):
+                raise ModelStoreError("model file differs from its pin: %s" % path)
             if hasattr(os, "geteuid") and os.geteuid() == 0:
                 os.chown(path, 0, 0)
             if hasattr(os, "geteuid") and path.stat().st_uid != 0:
-                raise si.InstallError("model file is not owned by root: %s" % path)
+                raise ModelStoreError("model file is not owned by root: %s" % path)
             os.chmod(path, 0o444)
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)

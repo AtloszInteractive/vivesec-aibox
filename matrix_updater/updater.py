@@ -84,10 +84,14 @@ MAIN_INSTANCE = "main"
 # As the installer names them (spark_install.py instance_names).
 INSTANCE_ID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 RESERVED_INSTANCE_IDS = ("main", "prev", "all")
-INSTALL_TIMEOUT = 3600
+INSTALL_TIMEOUT = 4 * 3600  # Each install and rollback gets time for image loads, repeated model hashes and cold starts.
 # The own Ollama's models (spark_install.py OLLAMA_DIR) and where a release's models wait until it is installed.
 OLLAMA_DIR = Path("/var/lib/vivesec-matrix-ollama")
 OLLAMA_INCOMING = Path("/var/lib/vivesec-matrix-ollama.incoming")
+VLLM_DIR = Path("/var/lib/vivesec-matrix-models")
+VLLM_INCOMING = Path("/var/lib/vivesec-matrix-models.incoming")
+VLLM_IMAGE = "vivesec-vllm"
+VLLM_IMAGE_BYTES = 28 << 30
 # One check downloads models this long (its unit has 3 h); the next check continues where it stopped.
 MODELS_TIMEOUT = 150 * 60
 
@@ -150,7 +154,7 @@ def containers(instance_ids):
 
 class Settings:
     def __init__(self, values, state_dir=STATE_DIR, share_dir=SHARE_DIR, kit_dir=KIT_DIR, allow_http=False,
-                 root=ROOT, ollama_dirs=(OLLAMA_DIR, OLLAMA_INCOMING)):
+                 root=ROOT, ollama_dirs=(OLLAMA_DIR, OLLAMA_INCOMING), vllm_dirs=(VLLM_DIR, VLLM_INCOMING)):
         self.enabled = values.get("MATRIX_UPDATE", "off").strip().lower() == "on"
         self.channel = values.get("MATRIX_UPDATE_CHANNEL", "stable").strip().lower()
         self.url = values.get("MATRIX_UPDATE_URL", "").strip().rstrip("/")
@@ -158,6 +162,7 @@ class Settings:
         # Only the own Ollama takes a release's models (spark_install.py, MATRIX_OLLAMA).
         self.ollama_own = values.get("MATRIX_OLLAMA", "shared").strip().lower() == "own"
         self.ollama_dirs = tuple(Path(path) for path in ollama_dirs)
+        self.vllm_dirs = tuple(Path(path) for path in vllm_dirs)
         self.problem = None
         scheme = "https?" if allow_http else "https"
         if self.channel not in CHANNELS:
@@ -544,22 +549,105 @@ def check_video_download_space(updater, settings, images):
 
 
 def kit_model_pins(kit_path):
-    """The models a (TUF-checked) release kit pins: its KIT.json "models"."""
+    """The models a (TUF-checked) release kit pins: its KIT.json models, for either store."""
     with tarfile.open(kit_path, "r:gz") as archive:
         info = json.load(archive.extractfile("KIT.json"))
+    if info.get("model_server", "ollama") not in ("ollama", "vllm"):
+        raise UpdateError("unknown release model_server")
     return [pin for pin in info.get("models") or [] if isinstance(pin, dict)]
 
 
+def huggingface(pin):
+    return str(pin.get("manifest", "")).startswith("huggingface.co/")
+
+
 def model_present(settings, pin):
-    """The pinned manifest is installed or waits in the incoming folder (its blobs were checked when it came)."""
-    for folder in settings.ollama_dirs:
+    """No scripts/spark import: R1's updater can prefetch the new server's pinned models."""
+    hf = huggingface(pin)
+    manifest = str(pin.get("manifest", ""))
+    if hf and not re.fullmatch(r"huggingface\.co/[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*/[0-9a-f]{40}", manifest):
+        raise UpdateError("invalid Hugging Face model pin")
+    for folder in settings.vllm_dirs if hf else settings.ollama_dirs:
         try:
-            data = (folder / "manifests" / str(pin.get("manifest", ""))).read_bytes()
-        except OSError:
+            path = folder / "manifests" / manifest
+            if hf and path.is_symlink():
+                continue
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != pin.get("sha256"):
+                continue
+            if hf:
+                obj = json.loads(data)
+                for entry in [obj["config"]] + obj["layers"]:
+                    digest, size = entry["digest"], entry["size"]
+                    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or type(size) is not int or size < 0:
+                        raise UpdateError("invalid Hugging Face model blob")
+                    blob = folder / "blobs" / digest.replace(":", "-")
+                    if blob.is_symlink() or not blob.is_file() or blob.stat().st_size != size:
+                        break
+                else:
+                    return True
+            else:
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
             continue
-        if hashlib.sha256(data).hexdigest() == pin.get("sha256"):
-            return True
     return False
+
+
+def existing_parent(path):
+    path = Path(path)
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def check_space(budgets, label):
+    devices = {}
+    for path, needed in budgets:
+        path = existing_parent(path)
+        device = os.stat(path).st_dev
+        old_path, old_need = devices.get(device, (path, 0))
+        devices[device] = old_path, old_need + needed
+    for path, needed in devices.values():
+        if shutil.disk_usage(path).free < needed:
+            raise UpdateError("not enough disk for %s (%d GiB needed at %s)" %
+                              (label, (needed + (1 << 30) - 1) >> 30, path))
+
+
+def check_vllm_download_space(updater, settings, images, models):
+    vllm = [image for image in images if image.get("name") == VLLM_IMAGE]
+    hf = [pin for pin in models if huggingface(pin)]
+    if not vllm and not hf:
+        return
+    sizes = []
+    for image in vllm:
+        info = updater.get_targetinfo(image["target"])
+        if info is None:
+            raise UpdateError("the release names an unknown vLLM image")
+        if not updater.find_cached_target(info):
+            sizes.append(info.length)
+    budgets = [(settings.state_dir / "targets", sum(sizes) + (1 << 30)),
+               (settings.vllm_dirs[1], sum(int(pin["bytes"]) for pin in hf) + (2 << 30))]
+    if sizes:
+        budgets.append((Path(tempfile.gettempdir()), max(sizes)))
+    check_space(budgets, "vLLM image download and model staging")
+
+
+def check_vllm_load_space(host, settings, images, models):
+    vllm = [image for image in images if image.get("name") == VLLM_IMAGE]
+    hf = [pin for pin in models if huggingface(pin) and not model_present(settings, pin)]
+    if not vllm and not hf:
+        return
+    paths = host.model_storage_paths() if vllm else []
+    if vllm and not paths:
+        raise UpdateError("cannot determine vLLM image storage paths")
+    image_bytes = sum(max(VLLM_IMAGE_BYTES, int(image.get("length") or 0)) for image in vllm)
+    devices = {}
+    for path in paths:
+        path = existing_parent(path)
+        devices.setdefault(os.stat(path).st_dev, path)
+    budgets = [(path, 2 * image_bytes + (1 << 30)) for path in devices.values()]
+    budgets.append((settings.vllm_dirs[0], sum(int(pin["bytes"]) for pin in hf) + (2 << 30)))
+    check_space(budgets, "vLLM image load and model store")
 
 
 def fetch_release_models(settings, kit_path):
@@ -568,6 +656,8 @@ def fetch_release_models(settings, kit_path):
     to do it: the new one downloads them while it installs then."""
     installer = settings.kit_dir / "src" / "scripts" / "spark" / "spark_install.py"
     if not installer.is_file() or "def fetch_release_models" not in installer.read_text(encoding="utf-8"):
+        return False
+    if any(huggingface(pin) for pin in kit_model_pins(kit_path)) and "VLLM_INCOMING" not in installer.read_text(encoding="utf-8"):
         return False
     try:
         result = subprocess.run(["python3", str(installer), "models", "--kit", str(kit_path)],
@@ -696,6 +786,7 @@ def _check(settings, has_image, fetch_models):
             offered["models"] = [pin.get("name") for pin in models]
             offered["download_bytes"] += sum(int(pin.get("bytes") or 0) for pin in models)
             save_state(settings, state)
+        check_vllm_download_space(updater, settings, needed, models)
         for image in needed:
             if image["name"] == VIDEO_CONTAINER:
                 check_video_download_space(updater, settings, [image])
@@ -751,6 +842,29 @@ class Host:
             return paths
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
             raise UpdateError("cannot determine video image storage: %s" % e)
+
+    def model_storage_paths(self):
+        try:
+            endpoint = subprocess.run(["docker", "context", "inspect", "-f", "{{.Endpoints.docker.Host}}"],
+                                      capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+            endpoint = os.environ.get("DOCKER_HOST") or endpoint
+            if not endpoint.startswith("unix://"):
+                raise UpdateError("vLLM needs a local Docker endpoint")
+            result = subprocess.run(["docker", "info", "-f", "{{json .}}"], capture_output=True, text=True,
+                                    timeout=60, check=True)
+            info = json.loads(result.stdout)
+            root = Path(info["DockerRootDir"])
+            if not root.is_absolute() or not root.is_dir():
+                raise UpdateError("invalid Docker storage root")
+            paths = [root]
+            if "io.containerd.snapshotter" in json.dumps(info.get("DriverStatus")):
+                paths.extend(path for path in (Path("/var/lib/containerd"), root / "containerd" / "daemon")
+                             if path.is_dir())
+                if len(paths) == 1:
+                    raise UpdateError("cannot determine containerd image storage")
+            return paths
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            raise UpdateError("cannot determine vLLM image storage: %s" % exc) from exc
 
     def run(self, args, timeout=INSTALL_TIMEOUT):
         log = open(self.log_path, "a", encoding="utf-8") if self.log_path else subprocess.DEVNULL
@@ -963,6 +1077,7 @@ def install(settings, version, host):
         with tarfile.open(files["kit"], "r:gz") as archive:
             kit = json.load(archive.extractfile("KIT.json"))
         check_video_load_space(host, kit, by_name[VIDEO_CONTAINER])
+    check_vllm_load_space(host, settings, [by_name[name] for name in files["images"]], kit_model_pins(files["kit"]))
     previous = {"label": installed_version(settings.kit_dir),
                 "images": {name: host.image_id(name + ":latest") for name in by_name}}
     last = {"version": version, "previous": previous, "snapshot": None, "instances": instance_ids,
@@ -973,6 +1088,8 @@ def install(settings, version, host):
         last["snapshot"] = take_snapshot(settings, host, version, instance_ids)
     set_step(settings, state, "installing", "load")
     for name, path in sorted(files["images"].items()):
+        if name == VLLM_IMAGE:
+            check_vllm_load_space(host, settings, [by_name[name]], kit_model_pins(files["kit"]))
         if name == VIDEO_CONTAINER:
             # The snapshot and earlier images may share Docker's filesystem.
             check_video_load_space(host, kit, by_name[name])
@@ -1232,6 +1349,11 @@ def bootstrap(settings, kit_tgz, host, offline=None):
             image_file = lambda image: fetch_file(updater, image["target"])  # noqa: E731
         if sha256_file(kit_tgz) != release["kit"]["sha256"]:
             raise UpdateError("the kit on the stick is not the signed kit of %s" % version)
+        pins = kit_model_pins(kit_tgz)
+        needed = [image for image in release["images"] if not image_on_box(host.image_id, image)]
+        check_vllm_load_space(host, settings, needed, pins)
+        if offline is None:
+            check_vllm_download_space(updater, settings, needed, [pin for pin in pins if not model_present(settings, pin)])
         set_step(settings, state, "installing", "load")
         for image in release["images"]:
             if image_on_box(host.image_id, image):
@@ -1241,6 +1363,8 @@ def bootstrap(settings, kit_tgz, host, offline=None):
                 if offline is None:
                     check_video_download_space(updater, settings, [image])
             path = image_file(image)
+            if image["name"] == VLLM_IMAGE:
+                check_vllm_load_space(host, settings, [image], pins)
             if image["name"] == VIDEO_CONTAINER:
                 # The download may share a filesystem with Docker's store.
                 check_video_load_space(host, kit, image)
