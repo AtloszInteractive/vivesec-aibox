@@ -80,10 +80,12 @@ Phases:
     verify     every service answers; the gateway refuses what it must refuse
 """
 import argparse
+from decimal import Decimal
 import hashlib
 import http.client
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -98,10 +100,12 @@ import tarfile
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 import zipfile
 from pathlib import Path
 
 from firewall_lan import LAN_SET, lan_addresses, lan_networks, set_commands
+import vllm_models
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 KIT = SRC.parent
@@ -169,6 +173,8 @@ OLLAMA_DIR = Path("/var/lib/vivesec-matrix-ollama")
 # A release's models, copied from its USB stick by aibox-usb.sh (same disk as OLLAMA_DIR):
 # nothing in it is trusted until the ollama phase checked it against the signed kit.
 OLLAMA_INCOMING = Path("/var/lib/vivesec-matrix-ollama.incoming")
+VLLM_DIR = vllm_models.VLLM_DIR
+VLLM_INCOMING = vllm_models.VLLM_INCOMING
 OLLAMA_PULL_TIMEOUT = 6 * 3600
 # MATRIX_MODEL_SOURCE: where a release's pinned models come from when neither the box nor its stick
 # holds them. registry: the registry the model is named after (registry.ollama.ai); an http(s):// URL:
@@ -221,6 +227,13 @@ DEFAULTS = {
     "MATRIX_OLLAMA": "shared",
     "MATRIX_OLLAMA_URL": "http://127.0.0.1:11434",
     "MATRIX_OLLAMA_IMAGE": "ollama/ollama:0.40.18",
+    "MATRIX_EMBED_PORT": "8091",
+    "MATRIX_LLM_PORT": "8093",
+    "MATRIX_EMBED_MEMORY": "0.1",
+    "MATRIX_LLM_MEMORY": "0.5",
+    "MATRIX_LLM_MAX_SEQS": "12",
+    "MATRIX_LLM_MAX_LEN": "131072",
+    "MATRIX_VLLM_START_WAIT": "600",
     "MATRIX_GEN_MODEL": "qwen3.6:35b",
     "MATRIX_EMBED_MODEL": "bge-m3",
     "MATRIX_MODEL_SOURCE": MODEL_SOURCE_REGISTRY,
@@ -542,12 +555,15 @@ def paired_pki(instance):
     return instance_root(instance) / "adapter" / "pki"
 
 
-def settings(conf_text="", env=None, read_instance=None):
+def settings(conf_text="", env=None, read_instance=None, model_server="ollama"):
     """The effective settings. Unknown modes fall back to the safe one (off).
     ADAPTER_* lines of matrix.conf (never of the environment) go to the adapter.
     `read_instance(name)` gives the text of instances/<name>.conf, None when it is missing."""
     env = os.environ if env is None else env
+    if model_server not in ("ollama", "vllm"):
+        raise InstallError("unknown KIT.json model_server %r" % model_server)
     values = dict(DEFAULTS)
+    values["MODEL_SERVER"] = model_server
     from_file = parse_conf(conf_text)
     adapter_extra = {key: value for key, value in from_file.items() if key.startswith("ADAPTER_")}
     owned = sorted(key for key in adapter_extra if ADAPTER_OWNED.match(key))
@@ -557,6 +573,11 @@ def settings(conf_text="", env=None, read_instance=None):
     values.update({key: value for key, value in env.items() if key.startswith("MATRIX_")})
     values["ADAPTER_EXTRA"] = adapter_extra
     values["EXPLICIT"] = frozenset(key for key in list(from_file) + list(env) if key.startswith("MATRIX_"))
+    if model_server == "vllm":
+        for key, default in (("MATRIX_GPU_GATE_SLOTS", "12"), ("MATRIX_GPU_GATE_MAX_TASK", "6"),
+                             ("MATRIX_GPU_GATE_MAX_BACKGROUND", "2")):
+            if key not in values["EXPLICIT"]:
+                values[key] = default
     apply_gen_model(values)
     warnings = []
     values["MATRIX_PARTNER"] = values["MATRIX_PARTNER"].strip().lower()
@@ -613,7 +634,8 @@ def settings(conf_text="", env=None, read_instance=None):
                     or Path(out).is_relative_to(ROOT) or Path(out).is_relative_to(VAULT_MOUNT)):
             raise InstallError("MATRIX_VAULT_RECOVERY_OUT must be an absolute path outside the volume")
     ports = {}
-    for key in PORT_KEYS:
+    port_keys = PORT_KEYS + (("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT") if model_server == "vllm" else ())
+    for key in port_keys:
         ports[key] = port_number("", key, values[key], {port: name for name, port in ports.items()}, reserved)
     values.update(ports)
     if not values["MATRIX_NUM_CTX"].isdigit():
@@ -662,6 +684,28 @@ def settings(conf_text="", env=None, read_instance=None):
         if port in ports.values():
             raise InstallError("MATRIX_OLLAMA_URL port %d is used by another Matrix service" % port)
         values["MATRIX_OLLAMA_PORT"] = port
+    if model_server == "vllm":
+        if values["MATRIX_OLLAMA"] != "own" or values["MATRIX_PARTNER"] != "absent":
+            raise InstallError("vLLM requires MATRIX_OLLAMA=own and MATRIX_PARTNER=absent")
+        memories = []
+        for key in ("MATRIX_EMBED_MEMORY", "MATRIX_LLM_MEMORY"):
+            raw = str(values[key]).strip()
+            if not re.fullmatch(r"(?:0|1)(?:\.\d+)?", raw) or not Decimal("0.03") <= Decimal(raw) <= Decimal("0.8"):
+                raise InstallError("%s must be between 0.03 and 0.8" % key)
+            values[key] = raw
+            memories.append(Decimal(raw))
+        if sum(memories) > Decimal("0.8"):
+            raise InstallError("vLLM memory fractions must total at most 0.8")
+        for key, low, high in (("MATRIX_LLM_MAX_SEQS", 1, 32), ("MATRIX_LLM_MAX_LEN", int(values["MATRIX_NUM_CTX"]), None),
+                               ("MATRIX_VLLM_START_WAIT", 1, None)):
+            raw = str(values[key]).strip()
+            try:
+                number = int(raw) if re.fullmatch(r"[0-9]+", raw) else -1
+            except ValueError:
+                number = -1
+            if number < low or (high is not None and number > high):
+                raise InstallError("%s is outside its permitted range" % key)
+            values[key] = number
     gate_slots(values, warnings)
     source = values["MATRIX_MODEL_SOURCE"].strip()
     if source.lower() in (MODEL_SOURCE_REGISTRY, "off"):
@@ -889,7 +933,8 @@ def instance_names(raw):
 
 
 def instances_of(values, read_instance):
-    taken = {port: key for key, port in values.items() if key in PORT_KEYS}
+    keys = PORT_KEYS + (("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT") if values.get("MODEL_SERVER") == "vllm" else ())
+    taken = {port: key for key, port in values.items() if key in keys}
     if values["MATRIX_OLLAMA_PORT"]:
         taken[values["MATRIX_OLLAMA_PORT"]] = "MATRIX_OLLAMA_URL"
     if values.get("MATRIX_WEB_PORT"):
@@ -981,9 +1026,11 @@ def model_think_values(url, model):
 
 def load_settings():
     text = CONF_FILE.read_text(encoding="utf-8") if CONF_FILE.is_file() else ""
-    values, warnings = settings(text, read_instance=read_instance_file)
-    if (KIT / "KIT.json").is_file():
-        warning = release_gen_model(values, kit_info())
+    info = kit_info() if (KIT / "KIT.json").is_file() else {}
+    values, warnings = settings(text, read_instance=read_instance_file, model_server=info.get("model_server", "ollama"))
+    if info:
+        require_supported_model_server(info)
+        warning = release_gen_model(values, info)
         if warning:
             warnings.append(warning)
     for warning in warnings:
@@ -1031,7 +1078,7 @@ def write_file(path, text, mode=0o644, owner=None):
     temp = path.with_name(".%s.%s.tmp" % (path.name, secrets.token_hex(8)))
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             if hasattr(os, "fchmod"):
                 os.fchmod(handle.fileno(), mode)
                 if owner is not None:
@@ -1133,22 +1180,97 @@ def model_digest(models, name):
     return None, None
 
 
+def embed_pin(conf, info=None):
+    info = kit_info() if info is None else info
+    name = (vllm_models.pin_name(vllm_models.MODELS["bge-m3"])
+            if conf.get("MODEL_SERVER") == "vllm" else conf["MATRIX_EMBED_MODEL"])
+    return next((pin for pin in kit_models(info) if pin["name"] in (name, name + ":latest")), None)
+
+
+def embed_identity(models, conf):
+    if conf.get("MODEL_SERVER") == "vllm":
+        pin = embed_pin(conf)
+        if not pin or conf["MATRIX_EMBED_MODEL"] != "bge-m3":
+            raise InstallError("vLLM requires the pinned bge-m3 embedding model")
+        return "bge-m3", pin["sha256"]
+    return model_digest(models, conf["MATRIX_EMBED_MODEL"])
+
+
+def read_embed_record(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+        for key in ("server", "name", "model", "digest"):
+            if key in data and not isinstance(data[key], str):
+                raise ValueError("invalid " + key)
+        known = data.get("ollama_digests", [])
+        if not isinstance(known, list) or not all(isinstance(digest, str) for digest in known):
+            raise ValueError("invalid known Ollama digests")
+        return data
+    except (OSError, ValueError, TypeError) as exc:
+        raise InstallError("invalid embedding record %s: %s" % (path, exc)) from exc
+
+
 def embed_change_problem(models, conf, record=None):
-    """Why the embedding model may not be used: another digest than the index was built with."""
+    """A server-only bge-m3 switch is safe because the RAG rebuilds its own vectors."""
     record = Path(record or EMBED_RECORD)
-    name, digest = model_digest(models, conf["MATRIX_EMBED_MODEL"])
+    name, digest = embed_identity(models, conf)
     if not digest or not record.is_file() or conf["MATRIX_ACCEPT_EMBED_CHANGE"]:
         return None
-    recorded = json.loads(record.read_text(encoding="utf-8"))
-    if recorded.get("digest") == digest:
+    recorded = read_embed_record(record)
+    server = conf.get("MODEL_SERVER", "ollama")
+    old_server = recorded.get("server", "ollama")
+    old_name = recorded.get("name", recorded.get("model", ""))
+    canonical = lambda value: value.removesuffix(":latest") if isinstance(value, str) else ""
+    same_name = canonical(old_name) == canonical(name)
+    if same_name and old_server == server and recorded.get("digest") == digest:
         return None
-    return ("the embedding model %s changed (%s -> %s): the index was built with the old one; "
+    if same_name and canonical(name) == "bge-m3" and {old_server, server} == {"ollama", "vllm"}:
+        known = set(recorded.get("ollama_digests") or [])
+        if old_server == "ollama" and recorded.get("digest"):
+            known.add(recorded["digest"])
+        if server == "ollama":
+            pin = embed_pin(conf)
+            if pin:
+                known.add(pin["sha256"])
+        ollama_digest = recorded.get("digest") if old_server == "ollama" else digest
+        if ollama_digest and ollama_digest in known:
+            return None
+    return ("the embedding model %s changed (%s/%s -> %s/%s): the index was built with the old one; "
             "reindex first, then set MATRIX_ACCEPT_EMBED_CHANGE=yes once"
-            % (name, recorded.get("digest", "?")[:12], digest[:12]))
+            % (name, old_server, str(recorded.get("digest", "?"))[:12], server, digest[:12]))
+
+
+def write_embed_record(models, conf):
+    name, digest = embed_identity(models, conf)
+    if not name or not digest:
+        raise InstallError("cannot record an unknown embedding model")
+    problem = embed_change_problem(models, conf)
+    if problem:
+        raise InstallError(problem)
+    old = read_embed_record(EMBED_RECORD) if EMBED_RECORD.is_file() else {}
+    known = set(old.get("ollama_digests") or []) if old.get("name", old.get("model", "")).removesuffix(":latest") == "bge-m3" else set()
+    if old.get("server", "ollama") == "ollama" and old.get("model", old.get("name", "")).removesuffix(":latest") == "bge-m3" and old.get("digest"):
+        known.add(old["digest"])
+    if conf.get("MODEL_SERVER", "ollama") == "ollama" and name.removesuffix(":latest") == "bge-m3":
+        known.add(digest)
+    # Keep 'model' for R1's record readers; no synthetic Ollama digest is ever recorded.
+    data = {"server": conf.get("MODEL_SERVER", "ollama"), "name": name, "model": name, "digest": digest,
+            "ollama_digests": sorted(known), "recorded": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    write_file(EMBED_RECORD, json.dumps(data) + "\n", 0o600)
+    return name, digest
 
 
 def kit_info():
     return json.loads((KIT / "KIT.json").read_text(encoding="utf-8"))
+
+
+def require_supported_model_server(info):
+    """Never interpret a release for an unsupported model server as an Ollama release."""
+    server = info.get("model_server", "ollama")
+    if server not in ("ollama", "vllm"):
+        raise InstallError("unsupported KIT.json model_server %r" % server)
 
 
 def kit_images(info):
@@ -1205,13 +1327,21 @@ def model_pin(models_dir, name):
     """What a release kit records of a model: its manifest by hash (and its text, so a box can download
     the blobs it names); the manifest names its blobs by hash."""
     manifest = Path(models_dir) / "manifests" / model_manifest(name)
-    if not manifest.is_file():
+    if not manifest.is_file() or (model_manifest(name).startswith("huggingface.co/") and manifest.is_symlink()):
         raise InstallError("%s is not in %s" % (name, models_dir))
     data = manifest.read_bytes()
     blobs = manifest_blobs(data)
+    huggingface = model_manifest(name).startswith("huggingface.co/")
+    if huggingface:
+        try:
+            vllm_models.model_dir({"manifest": model_manifest(name)})
+            vllm_models.entries(data)
+        except ValueError as exc:
+            raise InstallError(str(exc)) from exc
     for blob, size in blobs:
         path = Path(models_dir) / "blobs" / blob
-        if not path.is_file() or path.stat().st_size != size:
+        if (not path.is_file() or path.stat().st_size != size or
+                (huggingface and (path.is_symlink() or file_sha256(path) != blob[7:]))):
             raise InstallError("%s lacks its blob %s in %s" % (name, blob, models_dir))
     return {"name": name, "manifest": model_manifest(name), "sha256": hashlib.sha256(data).hexdigest(),
             "bytes": sum(size for _, size in blobs), "manifest_json": data.decode("utf-8")}
@@ -1230,14 +1360,44 @@ def kit_models(info):
         if text is not None and (not isinstance(text, str)
                                  or hashlib.sha256(text.encode("utf-8")).hexdigest() != entry["sha256"]):
             raise InstallError("KIT.json: the manifest text of %s does not match its hash" % entry["name"])
+        if entry["manifest"].startswith("huggingface.co/"):
+            try:
+                vllm_models.model_dir(entry)
+                if text is None:
+                    raise ValueError("a Hugging Face model needs its pinned manifest")
+                rows = vllm_models.entries(text)
+                if sum(row["size"] for row in rows) != entry["bytes"]:
+                    raise ValueError("manifest byte count differs from the pin")
+            except ValueError as exc:
+                raise InstallError("KIT.json: %s" % exc) from exc
         models.append(entry)
     return models
+
+
+def is_huggingface(pin):
+    return pin["manifest"].split("/", 1)[0] == "huggingface.co"
+
+
+def model_dirs(pin):
+    return (VLLM_DIR, VLLM_INCOMING) if is_huggingface(pin) else (OLLAMA_DIR, OLLAMA_INCOMING)
+
+
+def model_blob_url(pin, source, data, blob):
+    if is_huggingface(pin) and source == MODEL_SOURCE_REGISTRY:
+        _, org, repo, revision = pin["manifest"].split("/")
+        rows = vllm_models.entries(data)
+        path = next((row["path"] for row in rows if row["digest"].replace(":", "-") == blob), None)
+        if path is None:
+            raise InstallError("blob is not in the model manifest")
+        return "https://huggingface.co/%s/%s/resolve/%s/%s" % (
+            org, repo, revision, urllib.parse.quote(path, safe="/"))
+    return model_urls(pin, source)[1] + blob.split("-", 1)[1]
 
 
 def model_in_place(models_dir, pin):
     """The pinned manifest is installed and its blobs have their sizes (each was hashed when placed)."""
     manifest = Path(models_dir) / "manifests" / pin["manifest"]
-    if not manifest.is_file():
+    if not manifest.is_file() or (is_huggingface(pin) and manifest.is_symlink()):
         return False
     data = manifest.read_bytes()
     if hashlib.sha256(data).hexdigest() != pin["sha256"]:
@@ -1245,6 +1405,8 @@ def model_in_place(models_dir, pin):
     for blob, size in manifest_blobs(data):
         path = Path(models_dir) / "blobs" / blob
         if not path.is_file() or path.stat().st_size != size:
+            return False
+        if is_huggingface(pin) and (path.is_symlink() or file_sha256(path) != blob[7:]):
             return False
     return True
 
@@ -1259,6 +1421,11 @@ def place_model(pin, source, target, move=False):
     data = manifest.read_bytes()
     if hashlib.sha256(data).hexdigest() != pin["sha256"]:
         raise InstallError("the manifest of %s in %s is not the release's" % (pin["name"], source))
+    if is_huggingface(pin):
+        try:
+            vllm_models.entries(data)
+        except ValueError as exc:
+            raise InstallError(str(exc)) from exc
     (target / "blobs").mkdir(parents=True, exist_ok=True)
     placed = 0
     for blob, size in manifest_blobs(data):
@@ -1367,7 +1534,14 @@ class connections_in_turn:
         return False
 
 
-def download_blob(url, part, size, report=None):
+class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
+            raise InstallError("model registry redirect must use HTTPS")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download_blob(url, part, size, report=None, https_only=False):
     """`url` into `part` until it holds `size` bytes, continuing what an earlier try (or run) left there."""
     error = None
     for attempt in range(1, MODEL_DOWNLOAD_TRIES + 1):
@@ -1379,7 +1553,11 @@ def download_blob(url, part, size, report=None):
             return
         request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
         try:
-            with urllib.request.urlopen(request, timeout=MODEL_DOWNLOAD_TIMEOUT) as response:
+            opener = urllib.request.build_opener(HttpsOnlyRedirect()) if https_only else None
+            if https_only and urllib.parse.urlsplit(url).scheme.lower() != "https":
+                raise InstallError("model registry URL must use HTTPS")
+            open_url = opener.open if opener else urllib.request.urlopen
+            with open_url(request, timeout=MODEL_DOWNLOAD_TIMEOUT) as response:
                 if have and response.status != 206:
                     have = 0  # the server does not continue a download: from the start
                 with open(part, "ab" if have else "wb") as handle:
@@ -1422,7 +1600,8 @@ def fetch_model(pin, source, target=None, installed=None):
     """Download a pinned model from MATRIX_MODEL_SOURCE into `target` (an Ollama models folder,
     OLLAMA_INCOMING), each blob checked by its sha256; blobs `installed` (OLLAMA_DIR) holds are not
     fetched again. place_model checks everything against the pin once more. Returns the bytes fetched."""
-    target, installed = Path(target or OLLAMA_INCOMING), Path(installed or OLLAMA_DIR)
+    default_installed, default_target = model_dirs(pin)
+    target, installed = Path(target or default_target), Path(installed or default_installed)
     if source == "off":
         raise InstallError("%s (%d GB) of this release is not on the box and MATRIX_MODEL_SOURCE=off: copy the "
                            "models from the release's USB stick (sudo bash aibox-usb.sh models)"
@@ -1433,15 +1612,17 @@ def fetch_model(pin, source, target=None, installed=None):
 
 def _fetch_model(pin, source, target, installed):
     data = pinned_manifest(pin, source)
-    blob_url = model_urls(pin, source)[1]
     (target / "blobs").mkdir(parents=True, exist_ok=True)
     os.chmod(target, 0o700)
 
     def held(folder, blob, size):
         path = folder / "blobs" / blob
-        return not path.is_symlink() and path.is_file() and path.stat().st_size == size
+        return (not path.is_symlink() and path.is_file() and path.stat().st_size == size
+                and (not is_huggingface(pin) or file_sha256(path) == blob[7:]))
     missing = [(blob, size) for blob, size in manifest_blobs(data)
                if not held(target, blob, size) and not held(installed, blob, size)]
+    if is_huggingface(pin):
+        missing = list(dict.fromkeys(missing))
     partial = sum((target / "blobs" / ("." + blob + ".download")).stat().st_size
                   for blob, _ in missing if (target / "blobs" / ("." + blob + ".download")).is_file())
     need = sum(size for _, size in missing) - partial
@@ -1452,8 +1633,14 @@ def _fetch_model(pin, source, target, installed):
     for blob, size in missing:
         digest = blob.split("-", 1)[1]
         part = target / "blobs" / ("." + blob + ".download")
-        log("MODEL_DOWNLOAD %s %s (%d MB) from %s" % (pin["name"], blob[:19], size >> 20, blob_url.split("/")[2]))
-        download_blob(blob_url + digest, part, size, download_progress(pin["name"], size))
+        if is_huggingface(pin) and part.is_symlink():
+            raise InstallError("model download staging file is a symlink: %s" % part)
+        url = model_blob_url(pin, source, data, blob)
+        log("MODEL_DOWNLOAD %s %s (%d MB) from %s" % (pin["name"], blob[:19], size >> 20, url.split("/")[2]))
+        if is_huggingface(pin) and source == MODEL_SOURCE_REGISTRY:
+            download_blob(url, part, size, download_progress(pin["name"], size), https_only=True)
+        else:
+            download_blob(url, part, size, download_progress(pin["name"], size))
         if file_sha256(part) != digest:
             part.unlink()
             raise InstallError("%s: blob %s from %s is damaged (sha256); run again to download it anew"
@@ -1470,8 +1657,21 @@ def _fetch_model(pin, source, target, installed):
 
 def model_staged(pin, folder=None):
     """The pinned manifest waits in OLLAMA_INCOMING (from a stick or a download)."""
-    manifest = Path(folder or OLLAMA_INCOMING) / "manifests" / pin["manifest"]
-    return manifest.is_file() and hashlib.sha256(manifest.read_bytes()).hexdigest() == pin["sha256"]
+    installed, incoming = model_dirs(pin)
+    incoming = Path(folder or incoming)
+    manifest = incoming / "manifests" / pin["manifest"]
+    if not manifest.is_file() or (is_huggingface(pin) and manifest.is_symlink()):
+        return False
+    data = manifest.read_bytes()
+    if hashlib.sha256(data).hexdigest() != pin["sha256"]:
+        return False
+    if is_huggingface(pin):
+        for blob, size in manifest_blobs(data):
+            paths = [root / "blobs" / blob for root in (incoming, installed)]
+            if not any(not p.is_symlink() and p.is_file() and p.stat().st_size == size
+                       and file_sha256(p) == blob[7:] for p in paths):
+                return False
+    return True
 
 
 def fetch_release_models(conf, kit_tgz=None):
@@ -1486,17 +1686,23 @@ def fetch_release_models(conf, kit_tgz=None):
             raise InstallError("%s is not a release kit: %s" % (kit_tgz, e))
     else:
         info = kit_info()
+    if info.get("model_server", "ollama") not in ("ollama", "vllm"):
+        raise InstallError("unsupported KIT.json model_server %r" % info.get("model_server"))
+    if info.get("model_server") == "vllm" and (conf["MATRIX_OLLAMA"] != "own"
+                                                    or conf.get("MATRIX_PARTNER", "present") != "absent"):
+        raise InstallError("a vLLM release requires MATRIX_OLLAMA=own and MATRIX_PARTNER=absent")
     pins = kit_models(info)
     if conf["MATRIX_OLLAMA"] != "own" or not pins:
         log("MODELS_NONE (%s)" % ("MATRIX_OLLAMA=shared" if pins else "this kit pins no models"))
         return
     for pin in pins:
-        if model_in_place(OLLAMA_DIR, pin) or model_staged(pin):
+        if model_in_place(model_dirs(pin)[0], pin) or model_staged(pin):
             log("MODEL_PRESENT %s" % pin["name"])
             continue
         fetched = fetch_model(pin, conf["MATRIX_MODEL_SOURCE"])
         log("MODEL_FETCHED %s (%d MB downloaded)" % (pin["name"], fetched >> 20))
-    log("MODELS_READY %s in %s" % (", ".join(pin["name"] for pin in pins), OLLAMA_INCOMING))
+    log("MODELS_READY %s in %s" % (", ".join(pin["name"] for pin in pins),
+                                    ", ".join(sorted({str(model_dirs(pin)[1]) for pin in pins}))))
 
 
 def release_image(name, image_id):
@@ -1575,40 +1781,64 @@ def phase_preflight(conf):
         problems.append("MATRIX_OLLAMA=own needs the GPU as a CDI device (nvidia.com/gpu=all): "
                         "nvidia-ctk cdi list shows none")
     pins = kit_models(kit_info()) if own and (KIT / "KIT.json").is_file() else []
-    absent = [pin for pin in pins if not model_in_place(OLLAMA_DIR, pin) and not model_staged(pin)]
+    absent = [pin for pin in pins if not model_in_place(model_dirs(pin)[0], pin) and not model_staged(pin)]
     if absent and conf["MATRIX_MODEL_SOURCE"] == "off":
         problems.append("this release's models %s are not on the box: copy them from its USB stick "
                         "(sudo bash aibox-usb.sh models), or set MATRIX_MODEL_SOURCE=registry"
                         % ", ".join(pin["name"] for pin in absent))
     elif absent:
-        need = sum(pin["bytes"] for pin in absent)
-        disk = OLLAMA_DIR if OLLAMA_DIR.exists() else OLLAMA_DIR.parent
-        if shutil.disk_usage(disk).free < need:
-            problems.append("this release's models %s need up to %d GB, %s has %d GB free"
-                            % (", ".join(pin["name"] for pin in absent), need >> 30, disk,
-                               shutil.disk_usage(disk).free >> 30))
-        else:
-            log("models %s (%d GB) are not on the box: the ollama phase downloads them from %s"
-                % (", ".join(pin["name"] for pin in absent), need >> 30, conf["MATRIX_MODEL_SOURCE"]))
+        for store in {model_dirs(pin)[1] for pin in absent}:
+            need = sum(pin["bytes"] for pin in absent if model_dirs(pin)[1] == store)
+            disk = existing_parent(store)
+            free = shutil.disk_usage(disk).free
+            reserve = (3 << 30) if conf.get("MODEL_SERVER") == "vllm" else (1 << 30)
+            if free < need + reserve:
+                problems.append("this release's models need up to %d GB in %s, %d GB free"
+                                % (need >> 30, disk, free >> 30))
+        log("models %s are not on the box: the ollama phase downloads them from %s"
+            % (", ".join(pin["name"] for pin in absent), conf["MATRIX_MODEL_SOURCE"]))
     models = {}
-    if own and not container_running(OLLAMA_CONTAINER):
-        log("own Ollama not running yet: the ollama phase starts it with %s, %s (%s)"
-            % (conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"],
-               "from the release" if pins else "pulled when missing"))
+    if conf.get("MODEL_SERVER") == "vllm":
+        if "vivesec-vllm" not in images:
+            problems.append("a vLLM kit must carry the signed vivesec-vllm image")
+        disk = existing_parent(VLLM_DIR)
+        if shutil.disk_usage(disk).free < (2 << 30):
+            problems.append("vLLM needs 2 GiB free for runtime caches at %s" % disk)
+        if "vivesec-vllm" in images and not release_image("vivesec-vllm", images["vivesec-vllm"]):
+            result = run("docker", "info", "-f", "{{.DockerRootDir}}", check=False)
+            root = result.stdout.strip()
+            if result.returncode or not root.startswith("/"):
+                problems.append("cannot determine the vLLM image storage directory")
+                root = "/var/lib/docker"
+            disk = existing_parent(Path(root))
+            model_need = sum(pin["bytes"] for pin in absent) if os.stat(disk).st_dev == os.stat(existing_parent(VLLM_DIR)).st_dev else 0
+            if shutil.disk_usage(disk).free < 2 * VLLM_IMAGE_BYTES + (3 << 30) + model_need:
+                problems.append("vLLM image load and missing models need up to %d GiB free at %s"
+                                % ((2 * VLLM_IMAGE_BYTES + (3 << 30) + model_need) >> 30, disk))
+        problem = embed_change_problem({}, conf)
     else:
-        try:
-            models = ollama_models(conf["MATRIX_OLLAMA_URL"])
-        except InstallError as e:
-            problems.append(str(e))
-    for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL"):
-        if models and not own and model_digest(models, conf[key])[0] is None:
-            problems.append("the shared Ollama has no %s (%s); this kit does not pull models there"
-                            % (conf[key], key))
-    problem = embed_change_problem(models, conf)
+        if own and not container_running(OLLAMA_CONTAINER):
+            log("own Ollama not running yet: the ollama phase starts it with %s, %s (%s)"
+                % (conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"],
+                   "from the release" if pins else "pulled when missing"))
+        else:
+            try:
+                models = ollama_models(conf["MATRIX_OLLAMA_URL"])
+            except InstallError as e:
+                problems.append(str(e))
+        for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL"):
+            if models and not own and model_digest(models, conf[key])[0] is None:
+                problems.append("the shared Ollama has no %s (%s); this kit does not pull models there"
+                                % (conf[key], key))
+        problem = embed_change_problem(models, conf)
     if problem:
         problems.append(problem)
     busy = listening_ports()
-    if own and conf["MATRIX_OLLAMA_PORT"] in busy and not container_running(OLLAMA_CONTAINER):
+    if conf.get("MODEL_SERVER") == "vllm":
+        for key, name in zip(("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT"), VLLM_CONTAINERS):
+            if conf[key] in busy and not container_running(name):
+                problems.append("port %d (%s) is taken by something that is not %s" % (conf[key], key, name))
+    if conf.get("MODEL_SERVER") != "vllm" and own and conf["MATRIX_OLLAMA_PORT"] in busy and not container_running(OLLAMA_CONTAINER):
         problems.append("port %d (MATRIX_OLLAMA_URL) is taken by something that is not %s"
                         % (conf["MATRIX_OLLAMA_PORT"], OLLAMA_CONTAINER))
     for key in PORT_KEYS:
@@ -1673,8 +1903,7 @@ def phase_preflight(conf):
             log("WARNING ufw is active too: a port reaches the box only when both firewalls let it in")
     if problems:
         raise InstallError("preflight:\n  - " + "\n  - ".join(problems))
-    log("PREFLIGHT_OK kit=%s ollama=%s (%s)" % (json.loads((KIT / "KIT.json").read_text()).get("label"),
-                                                conf["MATRIX_OLLAMA_URL"], conf["MATRIX_OLLAMA"]))
+    log("PREFLIGHT_OK kit=%s model_server=%s" % (info.get("label"), conf.get("MODEL_SERVER", "ollama")))
 
 
 def vault_settings(conf):
@@ -1809,20 +2038,498 @@ def ollama_pull(url, model):
 
 
 def place_release_models(pins, source):
-    """The models a release pins, from the box, from what aibox-usb.sh brought from the stick (or
-    downloaded), else downloaded now from MATRIX_MODEL_SOURCE."""
+    """Place the release's verified model blobs in their server-specific stores."""
+    incoming_used = set()
     for pin in pins:
-        if model_in_place(OLLAMA_DIR, pin):
-            continue
-        if not model_staged(pin):
-            log("OLLAMA_MODEL_DOWNLOAD %s (%d GB) from %s" % (pin["name"], pin["bytes"] >> 30, source))
-            fetch_model(pin, source)
-        log("OLLAMA_MODEL_IMPORT %s (%d GB, every file checked against the kit)" % (pin["name"], pin["bytes"] >> 30))
-        place_model(pin, OLLAMA_INCOMING, OLLAMA_DIR, move=True)
-    shutil.rmtree(OLLAMA_INCOMING, ignore_errors=True)
+        installed, incoming = model_dirs(pin)
+        incoming_used.add(incoming)
+        if not model_in_place(installed, pin):
+            if not model_staged(pin):
+                log("%s_MODEL_DOWNLOAD %s (%d GB) from %s" %
+                    ("VLLM" if is_huggingface(pin) else "OLLAMA", pin["name"], pin["bytes"] >> 30, source))
+                fetch_model(pin, source)
+            log("%s_MODEL_IMPORT %s (%d GB, every file checked against the kit)" %
+                ("VLLM" if is_huggingface(pin) else "OLLAMA", pin["name"], pin["bytes"] >> 30))
+            place_model(pin, incoming, installed, move=True)
+        if is_huggingface(pin):
+            try:
+                vllm_models.materialize(pin, installed)
+            except vllm_models.ModelStoreError as exc:
+                raise InstallError("vLLM model store: %s" % exc) from exc
+    for incoming in incoming_used:
+        shutil.rmtree(incoming, ignore_errors=True)
+
+
+def vllm_container_spec(conf, served, pin):
+    """The tested vLLM arguments, with the model's manifest-pinned tree mounted read-only."""
+    if (served not in vllm_models.MODELS or pin.get("name") != vllm_models.pin_name(vllm_models.MODELS[served])
+            or pin.get("manifest") != model_manifest(pin["name"])):
+        raise InstallError("the vLLM model does not match the pinned release model %r" % served)
+    embed = served == "bge-m3"
+    name = "vivesec-vllm-embed" if embed else "vivesec-vllm-llm"
+    mount = "/models/bge-m3" if embed else "/models/Qwen4-35B-A3B-NVFP4"
+    try:
+        folder = vllm_models.model_dir(pin, VLLM_DIR)
+    except (ValueError, KeyError) as exc:
+        raise InstallError("invalid vLLM model pin: %s" % exc) from exc
+    args = ["--device", "nvidia.com/gpu=all", "--ipc=host", "-e", "HF_HUB_OFFLINE=1",
+            "-e", "VLLM_NO_USAGE_STATS=1", "-v", "%s:%s:ro" % (folder.as_posix(), mount),
+            "-v", "%s:/root/.cache" % (VLLM_DIR / "cache" / name).as_posix()]
+    if not embed:
+        args += ["-e", "VLLM_USE_RUST_FRONTEND=1"]
+    command = [mount, "--served-model-name", served, "--host", "127.0.0.1", "--port",
+               str(conf["MATRIX_EMBED_PORT"] if embed else conf["MATRIX_LLM_PORT"]),
+               "--gpu-memory-utilization", conf["MATRIX_EMBED_MEMORY"] if embed else conf["MATRIX_LLM_MEMORY"]]
+    if embed:
+        command += ["--no-enable-prefix-caching"]
+    else:
+        command += ["--trust-remote-code", "--enable-prefix-caching", "--disable-flashinfer-autotune",
+                    "--reasoning-parser", "qwen4", "--max-model-len", str(conf["MATRIX_LLM_MAX_LEN"]),
+                    "--max-num-seqs", str(conf["MATRIX_LLM_MAX_SEQS"]), "--max-num-batched-tokens", "8192",
+                    "--scheduling-policy", "priority", "--kv-cache-dtype", "nvfp4",
+                    "--attention-config.indexer_kv_dtype", "fp8",
+                    "--structured-outputs-config", '{"backend":"xgrammar","disable_any_whitespace":true}',
+                    "--speculative-config", '{"method":"mtp","draft_sample_method":"probabilistic",'
+                    '"rejection_sample_method":"standard","num_speculative_tokens":3,'
+                    '"index_share_for_mtp_iteration":true}']
+    return name, args, tuple(command)
+
+
+VLLM_UNIT = "vivesec-matrix-vllm.service"
+VLLM_WATCH_UNIT = "vivesec-matrix-vllm-watch.service"
+VLLM_WATCH_TIMER = "vivesec-matrix-vllm-watch.timer"
+
+
+def vllm_start_unit(conf):
+    # One supervisor owns both restart=no containers; bounded systemd retries avoid a crash storm.
+    return """[Unit]
+Description=Matrix AI vLLM ordered startup and supervision
+Requires=docker.service
+After=docker.service
+StartLimitIntervalSec=1800
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I -B {script} --embed-port {embed} --llm-port {llm} --wait {wait}
+ExecStop=-/usr/bin/docker stop -t 30 vivesec-vllm-llm vivesec-vllm-embed
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
+""".format(script=(OPT / "vllm" / "start.py").as_posix(), embed=conf["MATRIX_EMBED_PORT"],
+           llm=conf["MATRIX_LLM_PORT"], wait=conf["MATRIX_VLLM_START_WAIT"])
+
+
+def vllm_probes(conf, llm_url=None, embedding_url=None):
+    """Check both served names and the measured text, JSON-schema and embedding interfaces."""
+    llm = llm_url or "http://127.0.0.1:%d" % conf["MATRIX_LLM_PORT"]
+    embed = "http://127.0.0.1:%d" % conf["MATRIX_EMBED_PORT"]
+
+    def request(url, payload=None):
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        status, body = http_status(url, timeout=120, method="GET" if data is None else "POST",
+                                   headers={} if data is None else {"Content-Type": "application/json"}, body=data)
+        if status != 200:
+            raise InstallError("vLLM probe %s failed (%s): %s" % (url, status, body[:300]))
+        try:
+            result = json.loads(body)
+            if not isinstance(result, dict):
+                raise ValueError("not an object")
+            return result
+        except (ValueError, TypeError) as exc:
+            raise InstallError("vLLM probe %s returned invalid JSON" % url) from exc
+
+    for url, name in ((embed, "bge-m3"), (llm, "qwen4:35b-a3b")):
+        data = request(url + "/v1/models").get("data")
+        if not isinstance(data, list) or not any(isinstance(item, dict) and item.get("id") == name for item in data):
+            raise InstallError("vLLM %s does not list %s" % (url, name))
+    common = {"model": "qwen4:35b-a3b", "messages": [{"role": "user", "content": "Respond briefly."}],
+              "chat_template_kwargs": {"enable_thinking": False}, "temperature": 0}
+    reply = request(llm + "/v1/chat/completions", dict(common, max_tokens=1))
+    try:
+        if not isinstance(reply["choices"][0]["message"], dict):
+            raise ValueError("message is not an object")
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise InstallError("vLLM one-token chat returned an invalid response") from exc
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}},
+              "required": ["ok"], "additionalProperties": False}
+    reply = request(llm + "/v1/chat/completions", dict(common, max_tokens=64,
+                    response_format={"type": "json_schema", "json_schema":
+                                     {"name": "probe", "strict": True, "schema": schema}}))
+    try:
+        content = json.loads(reply["choices"][0]["message"]["content"])
+        if not isinstance(content, dict) or set(content) != {"ok"} or type(content["ok"]) is not bool:
+            raise ValueError("response does not match schema")
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise InstallError("vLLM JSON-schema probe returned an invalid response") from exc
+    result = request((embedding_url or embed) + "/v1/embeddings", {"model": "bge-m3", "input": ["probe"]})
+    try:
+        vectors = result["data"]
+        vector = vectors[0]["embedding"]
+        if (len(vectors) != 1 or vectors[0].get("index") != 0 or len(vector) != 1024
+                or any(type(value) not in (int, float) or not math.isfinite(value) for value in vector)):
+            raise ValueError("invalid vector")
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError) as exc:
+        raise InstallError("vLLM embedding probe did not return one 1024-dimensional vector") from exc
+
+
+VLLM_CONTAINERS = ("vivesec-vllm-embed", "vivesec-vllm-llm")
+VLLM_SPEC_LABEL = "com.vivesec.model-spec"
+VLLM_IMAGE_BYTES = 28 << 30
+
+
+def vllm_trace():
+    if any((UNIT_DIR / unit).exists() for unit in (VLLM_UNIT, VLLM_WATCH_UNIT, VLLM_WATCH_TIMER)):
+        return True
+    # Read the local Docker inventory without adding commands to the unchanged Ollama-only path.
+    endpoint = os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock")
+    if not endpoint.startswith("unix://"):
+        raise InstallError("the Spark model server needs a local Docker endpoint")
+    path = endpoint[len("unix://"):]
+    if not Path(path).exists():
+        return False
+    connection = http.client.HTTPConnection("localhost", timeout=10)
+    try:
+        connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.sock.settimeout(10)
+        connection.sock.connect(path)
+        filters = urllib.parse.quote(json.dumps({"name": list(VLLM_CONTAINERS)}))
+        connection.request("GET", "/containers/json?all=1&filters=" + filters)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise InstallError("cannot inspect the local Docker inventory")
+        rows = json.loads(response.read())
+        return any(name.lstrip("/") in VLLM_CONTAINERS for row in rows for name in row.get("Names", []))
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise InstallError("cannot inspect vLLM containers: %s" % exc) from exc
+    finally:
+        connection.close()
+
+
+def inspect_container(name):
+    result = run("docker", "container", "inspect", name, check=False)
+    if result.returncode:
+        if "No such" not in result.stderr:
+            raise InstallError("cannot inspect %s: %s" % (name, result.stderr[-600:]))
+        return None
+    try:
+        return json.loads(result.stdout)[0]
+    except (ValueError, IndexError, TypeError) as exc:
+        raise InstallError("cannot read the state of %s" % name) from exc
+
+
+def restore_deleted_container(name, info):
+    """Final cleanup can be interrupted after a delete; recreate the exact saved Docker configuration."""
+    endpoint = os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock")
+    if not endpoint.startswith("unix://"):
+        raise InstallError("model recovery requires a local Docker endpoint")
+    config = dict(info["Config"], Image=info["Image"], HostConfig=info["HostConfig"])
+    connection = http.client.HTTPConnection("localhost", timeout=30)
+    try:
+        connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.sock.settimeout(30)
+        connection.sock.connect(endpoint[len("unix://"):])
+        connection.request("POST", "/containers/create?name=" + urllib.parse.quote(name, safe=""),
+                           body=json.dumps(config).encode("utf-8"), headers={"Content-Type": "application/json"})
+        response = connection.getresponse()
+        body = response.read()
+        if response.status != 201:
+            raise InstallError("recreating %s failed (%d): %s" % (name, response.status, body[:600]))
+    except (OSError, http.client.HTTPException) as exc:
+        raise InstallError("recreating %s failed: %s" % (name, exc)) from exc
+    finally:
+        connection.close()
+
+
+def vllm_signature(image, args, command, pin):
+    return hashlib.sha256(json.dumps([image, args, command, pin["sha256"]], separators=(",", ":")).encode()).hexdigest()
+
+
+def vllm_matches(info, image, args, command, signature):
+    if not info:
+        return False
+    config, host = info.get("Config", {}), info.get("HostConfig", {})
+    environment = [args[i + 1] for i, arg in enumerate(args) if arg == "-e"]
+    binds = [args[i + 1] for i, arg in enumerate(args) if arg == "-v"]
+    return (info.get("State", {}).get("Running") is True and info.get("Image") == image
+            and (config.get("Labels") or {}).get(VLLM_SPEC_LABEL) == signature
+            and config.get("Cmd") == list(command) and set(environment) <= set(config.get("Env") or [])
+            and sorted(host.get("Binds") or []) == sorted(binds) and host.get("NetworkMode") == "host"
+            and host.get("IpcMode") == "host" and host.get("RestartPolicy", {}).get("Name") == "no")
+
+
+def memory_info():
+    try:
+        rows = dict((line.split(":", 1)[0], int(line.split()[1]) * 1024)
+                    for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith(("MemTotal:", "MemAvailable:")))
+        return rows["MemTotal"], rows["MemAvailable"]
+    except (OSError, ValueError, KeyError) as exc:
+        raise InstallError("cannot determine the Spark's available unified memory") from exc
+
+
+def existing_parent(path):
+    path = Path(path)
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def check_vllm_memory(conf):
+    total, available = memory_info()
+    needed = math.ceil(total * float(Decimal(conf["MATRIX_EMBED_MEMORY"]) + Decimal(conf["MATRIX_LLM_MEMORY"]))) + (2 << 30)
+    log("VLLM_MEMORY available=%d MiB needed=%d MiB" % (available >> 20, needed >> 20))
+    if available < needed:
+        raise InstallError("not enough free unified memory for both vLLM servers (%d MiB needed, %d MiB available); "
+                           "stop other model users first" % (needed >> 20, available >> 20))
+
+
+def wait_vllm(name, port, seconds):
+    initial = run("docker", "inspect", "-f", "{{.State.Running}} {{.RestartCount}}", name, check=False)
+    fields = initial.stdout.strip().split()
+    if initial.returncode or len(fields) != 2 or fields[0] != "true" or not fields[1].isdigit():
+        raise InstallError("%s exited before readiness\n%s" % (name, vllm_logs(name)))
+    restarts = fields[1]
+    def ready():
+        result = run("docker", "inspect", "-f", "{{.State.Running}} {{.RestartCount}}", name, check=False)
+        if result.returncode or result.stdout.strip().split() != ["true", restarts]:
+            raise InstallError("%s exited or restarted during readiness\n%s" % (name, vllm_logs(name)))
+        return http_status("http://127.0.0.1:%d/health" % port)[0] == 200
+    try:
+        wait_for(ready, seconds, name)
+    except InstallError as exc:
+        raise InstallError("%s\n%s" % (exc, vllm_logs(name))) from exc
+
+
+def vllm_logs(name):
+    result = run("docker", "logs", "--tail", "30", name, check=False)
+    return (result.stdout + result.stderr)[-2000:]
+
+
+class ModelSwitch:
+    """Keep old containers and supervisor files until the entire replacement passed its probes."""
+    def __init__(self):
+        self.old = {name: inspect_container(name) for name in (OLLAMA_CONTAINER,) + VLLM_CONTAINERS}
+        self.units = (VLLM_UNIT, VLLM_WATCH_UNIT, VLLM_WATCH_TIMER)
+        self.active = {unit: unit_active(unit) for unit in self.units}
+        self.enabled = {unit: unit_enabled(unit) for unit in self.units}
+        self.files = {}
+        for path in [UNIT_DIR / unit for unit in self.units] + [OPT / "vllm" / "start.py"]:
+            self.files[path] = (path.read_bytes(), stat.S_IMODE(path.stat().st_mode)) if path.is_file() else None
+        self.parked = {}
+        self.created = set()
+        self.touched_ollama = False
+        self.stopped = False
+
+    def stop_unit(self):
+        self.stopped = True
+        for unit in self.units:
+            if self.active[unit] or (UNIT_DIR / unit).exists():
+                run("systemctl", "stop", unit)
+            if self.enabled[unit]:
+                run("systemctl", "disable", unit)
+
+    def park(self, name):
+        if self.old[name]:
+            previous = name + "-prev-" + secrets.token_hex(6)
+            self.parked[name] = previous
+            run("docker", "rename", name, previous)
+            run("docker", "update", "--restart", "no", previous)
+            run("docker", "stop", "-t", "30", previous)
+
+    def stop_ollama(self):
+        if self.old[OLLAMA_CONTAINER]:
+            self.touched_ollama = True
+            run("docker", "update", "--restart", "no", OLLAMA_CONTAINER)
+            run("docker", "stop", "-t", "30", OLLAMA_CONTAINER)
+
+    def rollback(self):
+        errors = []
+        def attempt(action):
+            try:
+                action()
+            except BaseException as exc:
+                errors.append(str(exc))
+        if self.stopped:
+            for unit in self.units:
+                attempt(lambda unit=unit: run("systemctl", "stop", unit, check=False))
+                attempt(lambda unit=unit: run("systemctl", "disable", unit, check=False))
+        def remove_new(name):
+            result = run("docker", "rm", "-f", name, check=False)
+            if result.returncode and "No such" not in result.stderr:
+                raise InstallError("cannot remove replacement %s: %s" % (name, result.stderr[-600:]))
+        for name in self.created:
+            attempt(lambda name=name: remove_new(name))
+        def unpark(name, previous):
+            if inspect_container(previous):
+                run("docker", "rename", previous, name)
+            elif not inspect_container(name):
+                restore_deleted_container(name, self.old[name])
+        for name, previous in self.parked.items():
+            attempt(lambda name=name, previous=previous: unpark(name, previous))
+        if self.stopped:
+            for path, saved in self.files.items():
+                if saved:
+                    attempt(lambda path=path, saved=saved: write_file(path, saved[0].decode("utf-8"), saved[1]))
+                else:
+                    attempt(lambda path=path: path.unlink(missing_ok=True))
+            attempt(lambda: run("systemctl", "daemon-reload"))
+        for name in (OLLAMA_CONTAINER,) + VLLM_CONTAINERS:
+            info = self.old[name]
+            if info and (name in self.parked or name in VLLM_CONTAINERS and self.stopped or name == OLLAMA_CONTAINER and self.touched_ollama):
+                if name in VLLM_CONTAINERS and name not in self.parked:
+                    def restore_missing(name=name, info=info):
+                        if not inspect_container(name):
+                            restore_deleted_container(name, info)
+                    attempt(restore_missing)
+                policy = info["HostConfig"]["RestartPolicy"]
+                restart = policy["Name"] or "no"
+                if restart == "on-failure" and policy.get("MaximumRetryCount"):
+                    restart += ":%d" % policy["MaximumRetryCount"]
+                attempt(lambda name=name, restart=restart: run("docker", "update", "--restart", restart, name))
+                if info["State"]["Running"]:
+                    attempt(lambda name=name: run("docker", "start", name))
+                    if name in VLLM_CONTAINERS:
+                        cmd = info["Config"].get("Cmd") or []
+                        if "--port" in cmd:
+                            attempt(lambda name=name, cmd=cmd: wait_vllm(name, int(cmd[cmd.index("--port") + 1]), 600))
+                else:
+                    attempt(lambda name=name: run("docker", "stop", "-t", "30", name))
+        if self.stopped:
+            for unit in self.units:
+                if self.enabled[unit]:
+                    attempt(lambda unit=unit: run("systemctl", "enable", unit))
+                if self.active[unit]:
+                    attempt(lambda unit=unit: run("systemctl", "start", unit))
+        log("MODEL_SERVER_ROLLED_BACK" + ("; recovery errors: " + "; ".join(errors) if errors else ""))
+        return errors
+
+    def commit(self):
+        for previous in self.parked.values():
+            run("docker", "rm", previous)
+
+
+def install_vllm_unit(conf):
+    write_file(OPT / "vllm" / "start.py", (HERE / "vllm_start.py").read_text(encoding="utf-8"), 0o755)
+    write_file(UNIT_DIR / VLLM_UNIT, vllm_start_unit(conf))
+    for unit in (VLLM_WATCH_UNIT, VLLM_WATCH_TIMER):
+        (UNIT_DIR / unit).unlink(missing_ok=True)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "reset-failed", VLLM_UNIT)
+    run("systemctl", "enable", VLLM_UNIT)
+    run("systemctl", "start", VLLM_UNIT)
+    if not unit_active(VLLM_UNIT) or not unit_enabled(VLLM_UNIT):
+        raise InstallError("the vLLM supervisor did not start or is not enabled")
+
+
+def phase_vllm(conf):
+    transaction = None
+    try:
+        transaction = ModelSwitch()
+        if not ollama_cdi_ready():
+            raise InstallError("vLLM needs the GPU as a CDI device (nvidia.com/gpu=all)")
+        info = kit_info()
+        pins = kit_models(info)
+        selected = []
+        for served in ("bge-m3", "qwen4:35b-a3b"):
+            pin = next((pin for pin in pins if pin["name"] == vllm_models.pin_name(vllm_models.MODELS[served])), None)
+            if pin is None:
+                raise InstallError("KIT.json lacks the pinned vLLM model " + served)
+            selected.append((served, pin))
+        if conf["MATRIX_GEN_MODEL"] != "qwen4:35b-a3b":
+            raise InstallError("a vLLM kit must select generation_model=qwen4:35b-a3b")
+        problem = embed_change_problem({}, conf)
+        if problem:
+            raise InstallError(problem)
+        place_release_models(pins, conf["MATRIX_MODEL_SOURCE"])
+        image_id = kit_images(info).get("vivesec-vllm")
+        image = release_image("vivesec-vllm", image_id) if image_id else None
+        if not image:
+            raise InstallError("the release's vivesec-vllm image is not loaded")
+        specs = []
+        for served, pin in selected:
+            name, args, command = vllm_container_spec(conf, served, pin)
+            specs.append((name, args, command, vllm_signature(image, args, command, pin)))
+        reuse = all(vllm_matches(transaction.old[name], image, args, command, signature)
+                    for name, args, command, signature in specs)
+        unit_same = ((UNIT_DIR / VLLM_UNIT).is_file() and (UNIT_DIR / VLLM_UNIT).read_text(encoding="utf-8") == vllm_start_unit(conf)
+                     and (OPT / "vllm" / "start.py").is_file()
+                     and (OPT / "vllm" / "start.py").read_bytes() == (HERE / "vllm_start.py").read_bytes()
+                     and transaction.active[VLLM_UNIT] and transaction.enabled[VLLM_UNIT])
+        if not reuse or not unit_same:
+            transaction.stop_unit()
+        transaction.stop_ollama()
+        if not reuse:
+            for name in VLLM_CONTAINERS:
+                transaction.park(name)
+            check_vllm_memory(conf)
+            for name, args, command, signature in specs:
+                (VLLM_DIR / "cache" / name).mkdir(parents=True, exist_ok=True)
+                transaction.created.add(name)
+                run("docker", "run", "-d", "--name", name, "--network", "host", "--restart", "no",
+                    "--label", VLLM_SPEC_LABEL + "=" + signature, *args, image, *command)
+                port = conf["MATRIX_EMBED_PORT"] if name == VLLM_CONTAINERS[0] else conf["MATRIX_LLM_PORT"]
+                wait_vllm(name, port, conf["MATRIX_VLLM_START_WAIT"])
+        else:
+            for name, port in zip(VLLM_CONTAINERS, (conf["MATRIX_EMBED_PORT"], conf["MATRIX_LLM_PORT"])):
+                # Stopping the supervisor stops its pair too; restart the kept containers in order.
+                if transaction.stopped:
+                    run("docker", "start", name)
+                wait_vllm(name, port, conf["MATRIX_VLLM_START_WAIT"])
+        vllm_probes(conf)
+        if not reuse or not unit_same:
+            install_vllm_unit(conf)
+        if container_running(OLLAMA_CONTAINER):
+            raise InstallError("Ollama must remain stopped while vLLM serves")
+        transaction.commit()
+        log("VLLM_OK ordered embedding and generation servers; Ollama parked, models kept")
+    except BaseException as exc:
+        errors = transaction.rollback() if transaction else []
+        raise InstallError("vLLM switch failed: %s%s" % (exc, "; recovery errors: " + "; ".join(errors) if errors else "")) from exc
 
 
 def phase_ollama(conf):
+    if conf.get("MODEL_SERVER") == "vllm":
+        phase_vllm(conf)
+        return
+    if not vllm_trace():
+        phase_ollama_legacy(conf)
+        return
+    transaction = None
+    try:
+        transaction = ModelSwitch()
+        transaction.stop_unit()
+        for name in VLLM_CONTAINERS:
+            if transaction.old[name]:
+                run("docker", "update", "--restart", "no", name)
+                run("docker", "stop", "-t", "30", name)
+        transaction.park(OLLAMA_CONTAINER)
+        if conf["MATRIX_OLLAMA"] == "own":
+            transaction.created.add(OLLAMA_CONTAINER)
+        phase_ollama_legacy(conf)
+        if conf["MATRIX_OLLAMA"] == "shared":
+            models = ollama_models(conf["MATRIX_OLLAMA_URL"])
+            if not all(model_digest(models, conf[key])[0] for key in ("MATRIX_EMBED_MODEL", "MATRIX_GEN_MODEL")):
+                raise InstallError("the shared Ollama lacks the configured models")
+            problem = embed_change_problem(models, conf)
+            if problem:
+                raise InstallError(problem)
+        for unit in transaction.units:
+            (UNIT_DIR / unit).unlink(missing_ok=True)
+        run("systemctl", "daemon-reload")
+        for name in VLLM_CONTAINERS:
+            if transaction.old[name]:
+                run("docker", "rm", name)
+        transaction.commit()
+        log("OLLAMA_SWITCH_OK vLLM disabled and removed; all model stores kept")
+    except BaseException as exc:
+        errors = transaction.rollback() if transaction else []
+        raise InstallError("Ollama switch failed: %s%s" % (exc, "; recovery errors: " + "; ".join(errors) if errors else "")) from exc
+
+
+def phase_ollama_legacy(conf):
     if conf["MATRIX_OLLAMA"] == "shared":
         if run("docker", "container", "inspect", OLLAMA_CONTAINER, check=False).returncode == 0:
             # Its models stay in OLLAMA_DIR for a later switch back.
@@ -1917,11 +2624,8 @@ def machine_dirs(conf):
     ensure_key(ROOT / "secrets" / "rag-api-key")
     ensure_key(ROOT / "secrets" / "tunnel-forward.key")
     ensure_key(relay_key())
-    models = ollama_models(conf["MATRIX_OLLAMA_URL"])
-    name, digest = model_digest(models, conf["MATRIX_EMBED_MODEL"])
-    write_file(EMBED_RECORD, json.dumps({"model": name, "digest": digest,
-                                         "recorded": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n",
-               0o600)
+    models = {} if conf.get("MODEL_SERVER") == "vllm" else ollama_models(conf["MATRIX_OLLAMA_URL"])
+    name, digest = write_embed_record(models, conf)
     log("DIRS_OK %s (embedding model %s %s)" % (ROOT, name, digest[:12]))
 
 
@@ -2493,6 +3197,9 @@ def adapter_args(conf, rag_key, instance=None):
                 "ADAPTER_GPU_SLOTS": str(conf["MATRIX_GPU_GATE_SLOTS"]),
                 "ADAPTER_GPU_MAX_BACKGROUND": str(conf["MATRIX_GPU_GATE_MAX_BACKGROUND"])})
     env.update(instance["adapter_extra"])
+    if conf.get("MODEL_SERVER") == "vllm":
+        env["ADAPTER_LLM_API"] = "openai"
+        env.setdefault("ADAPTER_TASK_EXCLUSIVE", "off")
     if instance["graph"] == "on":
         if not (GRAPH_SECRETS / "graph_api_key").is_file():
             raise InstallError("MATRIX_GRAPH=on but the graph phase has not run yet (--only graph)")
@@ -2512,6 +3219,9 @@ def rag_args(conf, rag_key, instance=None):
            "RAG_INDEX_PATH": "/data/rag/index.db", "RAG_DEFAULT_TENANT": "default", "RAG_API_KEY": rag_key,
            "OLLAMA_URL": conf["MATRIX_OLLAMA_URL"], "VIVESEC_BACKEND": "ollama",
            "VIVESEC_EMBED_MODEL": conf["MATRIX_EMBED_MODEL"]}
+    if conf.get("MODEL_SERVER") == "vllm":
+        env["OLLAMA_URL"] = "http://127.0.0.1:%d" % conf["MATRIX_EMBED_PORT"]
+        env["VIVESEC_EMBED_API"] = "openai"
     args = ["-v", "%s:/data/rag" % (instance_root(instance) / "rag")]
     for key, value in sorted(env.items()):
         args += ["-e", "%s=%s" % (key, value)]
@@ -2538,7 +3248,8 @@ def ui_args(conf, instance=None):
     return args
 
 
-def replace_container(name, image, args, ready_url, wait=120, network="host"):
+def replace_container(name, image, args, ready_url, wait=120, network="host", restart="unless-stopped",
+                      command=(), fail_fast=False):
     """Start `name` anew; the running one is parked and comes back if the new one fails."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     parked = None
@@ -2547,9 +3258,16 @@ def replace_container(name, image, args, ready_url, wait=120, network="host"):
         run("docker", "rename", name, parked)
         run("docker", "stop", "-t", "30", parked, check=False)
     try:
-        run("docker", "run", "-d", "--name", name, "--network", network, "--restart", "unless-stopped",
-            *args, image)
-        wait_for(lambda: http_status(ready_url)[0] == 200, wait, name)
+        run("docker", "run", "-d", "--name", name, "--network", network, "--restart", restart,
+            *args, image, *command)
+        def ready():
+            if fail_fast:
+                state = run("docker", "inspect", "-f", "{{.State.Running}} {{.RestartCount}}", name, check=False)
+                fields = state.stdout.strip().split()
+                if state.returncode or fields != ["true", "0"]:
+                    raise InstallError("%s stopped or restarted while starting" % name)
+            return http_status(ready_url)[0] == 200
+        wait_for(ready, wait, name)
     except BaseException:
         logs = run("docker", "logs", "--tail", "30", name, check=False)
         run("docker", "rm", "-f", name, check=False)
@@ -2665,6 +3383,8 @@ def phase_graph(conf):
            "GRAPH_PROFILE_PATH": "/data/graph/profile.json", "GRAPH_REVIEW_PATH": "/data/graph/review.jsonl",
            "GRAPH_INGEST": "on", "GRAPH_LLM_URL": "http://127.0.0.1:%d" % conf["MATRIX_BROKER_PORT"],
            "GRAPH_LLM_MODEL": conf["MATRIX_GEN_MODEL"], "GRAPH_LLM_NUM_CTX": conf["MATRIX_NUM_CTX"]}
+    if conf.get("MODEL_SERVER") == "vllm":
+        env["GRAPH_LLM_API"] = "openai"
     level = gen_model_profile(conf["MATRIX_GEN_MODEL"])["think_level"]
     if level:
         env["GRAPH_LLM_THINK_LEVEL"] = level
@@ -2827,9 +3547,10 @@ def gate_url(conf):
 
 
 def gate_unit(conf):
-    """The machine's GPU gate: loopback only, talks to the Ollama only, restarted whenever it stops
-    (while it is down the adapters' model calls fail; nothing goes around it)."""
-    return """[Unit]
+    """The machine's GPU gate: loopback only; nothing goes around it."""
+    upstream = ("http://127.0.0.1:%d" % conf["MATRIX_LLM_PORT"]
+                if conf.get("MODEL_SERVER") == "vllm" else conf["MATRIX_OLLAMA_URL"])
+    unit = """[Unit]
 Description=Matrix AI GPU gate (model calls by class: chat, then task, then background)
 After=network-online.target
 
@@ -2852,10 +3573,13 @@ IPAddressAllow=localhost
 
 [Install]
 WantedBy=multi-user.target
-""".format(port=conf["MATRIX_GPU_GATE_PORT"], upstream=conf["MATRIX_OLLAMA_URL"], grace=conf["MATRIX_GPU_GATE_GRACE"],
+""".format(port=conf["MATRIX_GPU_GATE_PORT"], upstream=upstream, grace=conf["MATRIX_GPU_GATE_GRACE"],
            max_wait=conf["MATRIX_GPU_GATE_MAX_WAIT"], slots=conf["MATRIX_GPU_GATE_SLOTS"],
            max_task=conf["MATRIX_GPU_GATE_MAX_TASK"], max_background=conf["MATRIX_GPU_GATE_MAX_BACKGROUND"],
            opt=OPT.as_posix())
+    if conf.get("MODEL_SERVER") == "vllm":
+        unit = unit.replace("Environment=MATRIX_GPU_GATE_GRACE=", "Environment=MATRIX_GPU_GATE_EMBED_UPSTREAM=http://127.0.0.1:%d\nEnvironment=MATRIX_GPU_GATE_GRACE=" % conf["MATRIX_EMBED_PORT"])
+    return unit
 
 
 def phase_gate(conf):
@@ -2870,8 +3594,10 @@ def phase_gate(conf):
     # A restart drops the calls waiting in it; the adapters report those as model errors.
     run("systemctl", "restart", GATE_UNIT)
     wait_for(lambda: http_status(gate_url(conf) + "/health")[0] == 200, 30, GATE_UNIT)
+    upstream = ("http://127.0.0.1:%d" % conf["MATRIX_LLM_PORT"]
+                if conf.get("MODEL_SERVER") == "vllm" else conf["MATRIX_OLLAMA_URL"])
     log("GATE_OK %s -> %s (%d slots, grace %ss, max wait %ss)" % (
-        gate_url(conf), conf["MATRIX_OLLAMA_URL"], conf["MATRIX_GPU_GATE_SLOTS"],
+        gate_url(conf), upstream, conf["MATRIX_GPU_GATE_SLOTS"],
         conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"]))
 
 
@@ -4275,6 +5001,8 @@ def video_isolation_problems(conf):
         ports.update((instance["MATRIX_RAG_PORT"], instance["MATRIX_ADAPTER_PORT"]))
         if instance["integration"] == PAIRED:
             ports.add(instance["MATRIX_TLS_PORT"])
+    if conf.get("MODEL_SERVER") == "vllm":
+        ports.update((conf["MATRIX_EMBED_PORT"], conf["MATRIX_LLM_PORT"]))
     if conf.get("MATRIX_OLLAMA_PORT"):
         ports.add(conf["MATRIX_OLLAMA_PORT"])
     else:
@@ -4402,6 +5130,67 @@ sys.exit(0 if valid else 1)
           ", ".join(str(item) for item in actual_limits))
 
 
+def verify_vllm(conf, check):
+    check("vLLM supervisor active and enabled", unit_active(VLLM_UNIT) and unit_enabled(VLLM_UNIT))
+    path = UNIT_DIR / VLLM_UNIT
+    check("vLLM supervisor matches the kit", path.is_file() and path.read_text(encoding="utf-8") == vllm_start_unit(conf))
+    program = OPT / "vllm" / "start.py"
+    check("vLLM supervisor program matches the kit", program.is_file() and program.read_bytes() == (HERE / "vllm_start.py").read_bytes())
+    check("Ollama stopped", not container_running(OLLAMA_CONTAINER))
+    ollama = inspect_container(OLLAMA_CONTAINER)
+    check("Ollama cannot restart at boot", not ollama or ollama.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") == "no")
+    info = kit_info()
+    image_id = kit_images(info).get("vivesec-vllm")
+    image = release_image("vivesec-vllm", image_id) if image_id else None
+    pins = kit_models(info)
+    for name, port in zip(VLLM_CONTAINERS, (conf["MATRIX_EMBED_PORT"], conf["MATRIX_LLM_PORT"])):
+        running = inspect_container(name)
+        check(name + " running, restart=no", bool(running and running.get("State", {}).get("Running") is True
+              and running.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") == "no"))
+        served = "bge-m3" if name == VLLM_CONTAINERS[0] else "qwen4:35b-a3b"
+        pin = next((pin for pin in pins if pin["name"] == vllm_models.pin_name(vllm_models.MODELS[served])), None)
+        matches = False
+        if image and pin:
+            _, args, command = vllm_container_spec(conf, served, pin)
+            matches = vllm_matches(running, image, args, command, vllm_signature(image, args, command, pin))
+        check(name + " release image, arguments and model pin", matches)
+        listeners = run("ss", "-Hltn", "sport = :%d" % port, check=False)
+        addresses = [line.split()[3] for line in listeners.stdout.splitlines() if len(line.split()) >= 4]
+        check(name + " loopback only", listeners.returncode == 0 and addresses == ["127.0.0.1:%d" % port], ", ".join(addresses))
+    for label, kwargs in (("vLLM model names, chat, JSON schema and 1024-d embedding", {}),
+                          ("GPU gate model names, JSON schema and embedding routes",
+                           {"llm_url": gate_url(conf), "embedding_url": gate_url(conf)})):
+        try:
+            vllm_probes(conf, **kwargs)
+            check(label, True)
+        except InstallError as exc:
+            check(label, False, str(exc))
+    check("GPU gate active and enabled", unit_active(GATE_UNIT) and unit_enabled(GATE_UNIT))
+    check("GPU gate slots", gate_slots_running(conf) == conf["MATRIX_GPU_GATE_SLOTS"])
+    result = run("systemctl", "show", GATE_UNIT, "--property=Environment", "--value", check=False)
+    environment = shlex.split(result.stdout)
+    check("GPU gate upstreams", result.returncode == 0 and
+          "MATRIX_GPU_GATE_UPSTREAM=http://127.0.0.1:%d" % conf["MATRIX_LLM_PORT"] in environment and
+          "MATRIX_GPU_GATE_EMBED_UPSTREAM=http://127.0.0.1:%d" % conf["MATRIX_EMBED_PORT"] in environment)
+    for instance in selected_instances(conf):
+        adapter = container_name(instance, "adapter")
+        rag = container_name(instance, "rag")
+        check(instance["id"] + " OpenAI adapter through gate", container_env(adapter, "ADAPTER_LLM_API") == "openai"
+              and container_env(adapter, "OLLAMA_URL") == gate_url(conf))
+        check(instance["id"] + " OpenAI embedding wiring", container_env(rag, "VIVESEC_EMBED_API") == "openai"
+              and container_env(rag, "OLLAMA_URL") == "http://127.0.0.1:%d" % conf["MATRIX_EMBED_PORT"]
+              and container_env(rag, "VIVESEC_BACKEND") == "ollama")
+        status, body = http_status("http://127.0.0.1:%d/health" % instance["MATRIX_RAG_PORT"])
+        try:
+            reembedding = json.loads(body).get("reembedding") if status == 200 else None
+        except (ValueError, AttributeError):
+            reembedding = None
+        log("INFO %s RAG re-embedding: %s" % (instance["id"], json.dumps(reembedding)))
+    if conf["MATRIX_GRAPH"] == "on":
+        check("graph OpenAI through adapter broker", container_env("vivesec-graph", "GRAPH_LLM_API") == "openai"
+              and container_env("vivesec-graph", "GRAPH_LLM_URL") == "http://127.0.0.1:%d" % conf["MATRIX_BROKER_PORT"])
+
+
 def phase_verify(conf):
     checks = []
 
@@ -4491,30 +5280,33 @@ def phase_verify(conf):
     if conf["MATRIX_DECK_RENDER"] == "on":
         status = http_status(deck_render_url(conf) + "/health", timeout=10)[0]
         check("deck renderer /health", status == 200, status)
-    models = ollama_models(conf["MATRIX_OLLAMA_URL"])
-    if conf["MATRIX_OLLAMA"] == "own":
-        check("own Ollama %s running" % OLLAMA_CONTAINER, container_running(OLLAMA_CONTAINER))
-        parallel = container_env(OLLAMA_CONTAINER, "OLLAMA_NUM_PARALLEL")
-        check("own Ollama serves %d requests at once (--only ollama)" % conf["MATRIX_GPU_GATE_SLOTS"],
-              parallel == str(conf["MATRIX_GPU_GATE_SLOTS"]), parallel)
-    check("GPU gate %s active and enabled" % GATE_UNIT, unit_active(GATE_UNIT) and unit_enabled(GATE_UNIT))
-    status = http_status(gate_url(conf) + "/health")[0]
-    check("GPU gate /health", status == 200, status)
-    slots = gate_slots_running(conf)
-    check("GPU gate runs %d slots (--only gate)" % conf["MATRIX_GPU_GATE_SLOTS"],
-          slots == conf["MATRIX_GPU_GATE_SLOTS"], slots)
-    check("GPU gate passes the model list", bool(ollama_models(gate_url(conf))))
-    status = http_status(gate_url(conf) + "/api/pull", method="POST", body=b'{"model": "x"}')[0]
-    check("GPU gate refuses model management (/api/pull)", status == 404, status)
-    check("%s Ollama lists %s and %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"]),
-          all(model_digest(models, conf[key])[0] for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL")))
-    levels = think_levels(conf)
-    if levels:
-        # An unknown level name gets the model's default level (qwen4: high), not an error.
-        offered = model_think_values(conf["MATRIX_OLLAMA_URL"], conf["MATRIX_GEN_MODEL"]) or []
-        for level in sorted(levels):
-            check("%s offers the thinking level %s" % (conf["MATRIX_GEN_MODEL"], level), level in offered,
-                  offered)
+    if conf.get("MODEL_SERVER") == "vllm":
+        verify_vllm(conf, check)
+    else:
+        models = ollama_models(conf["MATRIX_OLLAMA_URL"])
+        if conf["MATRIX_OLLAMA"] == "own":
+            check("own Ollama %s running" % OLLAMA_CONTAINER, container_running(OLLAMA_CONTAINER))
+            parallel = container_env(OLLAMA_CONTAINER, "OLLAMA_NUM_PARALLEL")
+            check("own Ollama serves %d requests at once (--only ollama)" % conf["MATRIX_GPU_GATE_SLOTS"],
+                  parallel == str(conf["MATRIX_GPU_GATE_SLOTS"]), parallel)
+        check("GPU gate %s active and enabled" % GATE_UNIT, unit_active(GATE_UNIT) and unit_enabled(GATE_UNIT))
+        status = http_status(gate_url(conf) + "/health")[0]
+        check("GPU gate /health", status == 200, status)
+        slots = gate_slots_running(conf)
+        check("GPU gate runs %d slots (--only gate)" % conf["MATRIX_GPU_GATE_SLOTS"],
+              slots == conf["MATRIX_GPU_GATE_SLOTS"], slots)
+        check("GPU gate passes the model list", bool(ollama_models(gate_url(conf))))
+        status = http_status(gate_url(conf) + "/api/pull", method="POST", body=b'{"model": "x"}')[0]
+        check("GPU gate refuses model management (/api/pull)", status == 404, status)
+        check("%s Ollama lists %s and %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"]),
+              all(model_digest(models, conf[key])[0] for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL")))
+        levels = think_levels(conf)
+        if levels:
+            # An unknown level name gets the model's default level (qwen4: high), not an error.
+            offered = model_think_values(conf["MATRIX_OLLAMA_URL"], conf["MATRIX_GEN_MODEL"]) or []
+            for level in sorted(levels):
+                check("%s offers the thinking level %s" % (conf["MATRIX_GEN_MODEL"], level), level in offered,
+                      offered)
     if conf["MATRIX_TUNNEL_PKI"] == "partner-dev" and not unit_active(PARTNER_ADAPTER_UNIT):
         # The front follows the Dokumentum AI pairing and stays closed without it (pki-sync):
         # the Matrix itself is installed, only the ViVeSecBox cannot reach it now.
@@ -4591,10 +5383,10 @@ def mark_done(phase):
 def status(conf):
     names = [container_name(instance, service) for instance in conf["INSTANCES"] for service in INSTANCE_SERVICES]
     for name in ("vivesec-rag", "vivesec-adapter", "vivesec-ui", "vivesec-auth", "vivesec-clamav",
-                 "vivesec-neo4j", "vivesec-graph", DECK_RENDER_CONTAINER, VIDEO_CONTAINER, OLLAMA_CONTAINER, *names):
+                 "vivesec-neo4j", "vivesec-graph", DECK_RENDER_CONTAINER, VIDEO_CONTAINER, OLLAMA_CONTAINER, *VLLM_CONTAINERS, *names):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
-    for unit in (GATE_UNIT, VIDEO_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
+    for unit in (GATE_UNIT, VLLM_UNIT, VIDEO_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
                  "vivesec-matrix-pki-sync.timer", WEB_UNIT, WEB_REFRESH_TIMER, HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER,
                  *UPDATER_UNITS, *POWER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
@@ -4608,6 +5400,7 @@ def status(conf):
                                                      " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"])))
     else:
         print("web: off (MATRIX_WEB_PORT unset)")
+    print("model server: %s" % conf.get("MODEL_SERVER", "ollama"))
     print("ollama: %s %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_OLLAMA_URL"]))
     print("video: %s port=%d threads=%d" % (conf["MATRIX_VIDEO"], conf["MATRIX_VIDEO_PORT"],
                                             conf["MATRIX_VIDEO_THREADS"]))

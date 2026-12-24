@@ -258,7 +258,10 @@
       "category": "chat",
       "type": "enum",
       "default": "on",
-      "values": ["on", "off"],
+      "values": [
+        "on",
+        "off"
+      ],
       "allowed": "on, off",
       "fail_safe": "Unset, empty or any value other than off/0/false/no: on. A failed, empty or untrusted translation leaves the search as it was.",
       "impact": "AJ16: an Office chat question written in another language than most passages of its first search (e.g. English on a Hungarian knowledge pack) is translated into theirs once (one short model call, ADAPTER_TRANSLATE_TIMEOUT) and every search of the request sends the translation to the RAG as an alternate (one more vector run, its words in the keyword search); the weighed focus is checked in both languages. off: the question is searched as written only. Named files, quick actions, tasks and the Matrix AI are unchanged.",
@@ -1108,7 +1111,7 @@
       "default": "on",
       "allowed": "on | off",
       "fail_safe": "Unknown: on (it only loads the model the next question would load anyway). Never loads when ADAPTER_GENERATE=off or when the model server does not list its loaded models (GET /api/ps).",
-      "impact": "36/4 (M1-4): when the UI opens or a question comes in and the model server has unloaded the generation model (OLLAMA_KEEP_ALIVE), it is loaded through OLLAMA_URL (the GPU gate, chat class) with the answer calls' context size; the poll shows the model_loading phase meanwhile. At most one check a minute, one load at a time.",
+      "impact": "36/4 (M1-4): when the UI opens or a question comes in and the model server has unloaded the generation model (OLLAMA_KEEP_ALIVE), it is loaded through OLLAMA_URL (the GPU gate, chat class) with the answer calls' context size; the poll shows the model_loading phase meanwhile. Ollama: at most one check a minute, one load at a time. OpenAI: at most one readiness check every 3 seconds, no load request.",
       "change": "restart",
       "secret": false,
       "internal": false,
@@ -1359,7 +1362,10 @@
       "category": "generation",
       "type": "enum",
       "default": "standard",
-      "values": ["standard", "strict"],
+      "values": [
+        "standard",
+        "strict"
+      ],
       "allowed": "standard, strict",
       "fail_safe": "Unset, empty or unknown: standard (the prompts as measured on qwen3.6).",
       "impact": "The generation model's extra prompt rules. strict: the answer's language and the Latin alphabet spelt out, the prompt's labels (CONTEXT) kept out of the answer, a short chat answer that does not calculate, task table labels in the request's language. The Spark installer sets it from the model's profile (GEN_MODELS prompt_profile; qwen4:35b-a3b strict). The output guards (foreign script asked again then marked, labels worded, a cut answer noted) run on every profile.",
@@ -1995,9 +2001,9 @@
       "category": "generation",
       "type": "string",
       "default": null,
-      "allowed": "empty | a thinking level name the model lists in /api/show thinking.values (lowercase letters, digits, _ -; e.g. off, low, high)",
-      "fail_safe": "Empty or malformed: ADAPTER_THINK applies. A name the model does not list gets the model's default level from Ollama; the Spark installer's verify phase fails then.",
-      "impact": "For models with named thinking levels (e.g. low, high): sent as think:\"<level>\" in place of ADAPTER_THINK. A level other than off gives the reasoning a token budget of its own, as ADAPTER_THINK=on. The Spark installer sets it from the generation model (MATRIX_GEN_MODEL); unset for qwen3.6 and qwen4, which turn thinking off with think:false.",
+      "allowed": "empty | a thinking level supported by the model server (lowercase letters, digits, _ -; e.g. off, low, high)",
+      "fail_safe": "Empty or malformed: ADAPTER_THINK applies. Unsupported names may be rejected by the server; Ollama may use its default instead.",
+      "impact": "For models with named thinking levels (e.g. low, high): sent as Ollama think or OpenAI reasoning_effort in place of ADAPTER_THINK. A level other than off gives the reasoning a token budget of its own, as ADAPTER_THINK=on. The Spark installer sets it from the generation model (MATRIX_GEN_MODEL); unset for qwen3.6 and qwen4, which turn thinking off with think:false.",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -2323,6 +2329,23 @@
       "secret": false,
       "internal": false,
       "image_default": "0.0.0.0"
+    },
+    {
+      "name": "RAG_REEMBED",
+      "component": "rag",
+      "category": "storage",
+      "type": "enum",
+      "default": "auto",
+      "allowed": "auto | off",
+      "values": [
+        "auto",
+        "off"
+      ],
+      "fail_safe": "Unknown values disable automatic conversion (off).",
+      "impact": "SQLite only: re-embeds an existing corpus when the same model switches between Ollama and OpenAI; JSON indexes continue to report conflicts.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
     },
     {
       "name": "RAG_INDEX_PATH",
@@ -3557,9 +3580,9 @@
       "category": "model",
       "type": "string",
       "default": null,
-      "allowed": "empty | a thinking level name the model lists in /api/show thinking.values",
-      "fail_safe": "Empty or malformed: GRAPH_LLM_THINK applies. A name the model does not list gets the model's default level from Ollama.",
-      "impact": "For models with named thinking levels: sent as think:\"<level>\" in place of GRAPH_LLM_THINK (Ollama API only). The Spark installer sets it from the generation model (MATRIX_GEN_MODEL).",
+      "allowed": "empty | a thinking level supported by the model server",
+      "fail_safe": "Empty or malformed: GRAPH_LLM_THINK applies. Unsupported names may be rejected by the server.",
+      "impact": "For models with named thinking levels: sent as Ollama think or OpenAI reasoning_effort, enabling thinking in place of GRAPH_LLM_THINK. The Spark installer sets it from the generation model (MATRIX_GEN_MODEL).",
       "change": "restart",
       "secret": false,
       "internal": false
@@ -3861,7 +3884,7 @@
       "default": "on",
       "allowed": "on | off",
       "fail_safe": "Unknown value: on (the reproducible task), logged.",
-      "impact": "34/1: an office task's model calls (steps, report, file proposal) send X-GPU-Exclusive: 1 and the machine gate runs them alone on the Ollama, so the same task gives the same plan and questions. A chat may wait for one running task step; off lets them share the model server (batched decoding, results may differ run to run).",
+      "impact": "34/1: an office task's model calls (steps, report, file proposal) send X-GPU-Exclusive: 1 and the machine gate runs them alone on the Ollama, so the same task gives the same plan and questions. A chat may wait for one running task step; off lets them share the model server (batched decoding, results may differ run to run). The Spark installer defaults it to off for vLLM unless the app configuration sets it.",
       "change": "restart",
       "secret": false,
       "internal": false,
@@ -5621,7 +5644,10 @@
       "change": "restart",
       "secret": false,
       "internal": false,
-      "values": ["off", "on"]
+      "values": [
+        "off",
+        "on"
+      ]
     },
     {
       "name": "ADAPTER_VIDEO_URL",
@@ -5674,7 +5700,10 @@
       "change": "restart",
       "secret": false,
       "internal": false,
-      "values": ["off", "on"]
+      "values": [
+        "off",
+        "on"
+      ]
     },
     {
       "name": "ADAPTER_VIDEO_LANGUAGE",
@@ -5688,7 +5717,13 @@
       "change": "restart",
       "secret": false,
       "internal": false,
-      "values": ["auto", "hu", "en", "da", "de"]
+      "values": [
+        "auto",
+        "hu",
+        "en",
+        "da",
+        "de"
+      ]
     },
     {
       "name": "ADAPTER_VIDEO_MAX_BYTES",
@@ -6240,7 +6275,10 @@
       "change": "restart",
       "secret": false,
       "internal": false,
-      "values": ["on", "off"]
+      "values": [
+        "on",
+        "off"
+      ]
     },
     {
       "name": "ADAPTER_DECK_VISION",
@@ -6254,7 +6292,10 @@
       "change": "restart",
       "secret": false,
       "internal": false,
-      "values": ["on", "off"]
+      "values": [
+        "on",
+        "off"
+      ]
     },
     {
       "name": "ADAPTER_DECK_RENDER_URL",
@@ -6764,6 +6805,110 @@
       "internal": false
     },
     {
+      "name": "MATRIX_EMBED_PORT",
+      "component": "install",
+      "category": "model",
+      "type": "int",
+      "default": "8091",
+      "allowed": "an unused loopback port",
+      "fail_safe": "Invalid values stop a vLLM installation before any phase runs; ignored for Ollama.",
+      "impact": "vLLM embedding listener; applies only to a vLLM release.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_LLM_PORT",
+      "component": "install",
+      "category": "model",
+      "type": "int",
+      "default": "8093",
+      "allowed": "an unused loopback port",
+      "fail_safe": "Invalid values stop a vLLM installation before any phase runs; ignored for Ollama.",
+      "impact": "vLLM generation listener; applies only to a vLLM release.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_EMBED_MEMORY",
+      "component": "install",
+      "category": "model",
+      "type": "float",
+      "default": "0.1",
+      "allowed": "0.03-0.8; together at most 0.8",
+      "fail_safe": "Invalid values stop a vLLM installation before any phase runs; ignored for Ollama.",
+      "impact": "vLLM embedding GPU memory fraction; applies only to a vLLM release.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_LLM_MEMORY",
+      "component": "install",
+      "category": "model",
+      "type": "float",
+      "default": "0.5",
+      "allowed": "0.03-0.8; together at most 0.8",
+      "fail_safe": "Invalid values stop a vLLM installation before any phase runs; ignored for Ollama.",
+      "impact": "vLLM generation GPU memory fraction; applies only to a vLLM release.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_LLM_MAX_SEQS",
+      "component": "install",
+      "category": "model",
+      "type": "int",
+      "default": "12",
+      "allowed": "1-32",
+      "fail_safe": "Invalid values stop a vLLM installation before any phase runs; ignored for Ollama.",
+      "impact": "vLLM maximum simultaneous sequences; applies only to a vLLM release.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_LLM_MAX_LEN",
+      "component": "install",
+      "category": "model",
+      "type": "int",
+      "default": "131072",
+      "allowed": "at least MATRIX_NUM_CTX",
+      "fail_safe": "Invalid values stop a vLLM installation before any phase runs; ignored for Ollama.",
+      "impact": "vLLM context limit in tokens; applies only to a vLLM release.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_VLLM_START_WAIT",
+      "component": "install",
+      "category": "model",
+      "type": "int",
+      "default": "600",
+      "allowed": "positive whole seconds",
+      "fail_safe": "Invalid values stop a vLLM installation before any phase runs; ignored for Ollama.",
+      "impact": "vLLM readiness wait per container; applies only to a vLLM release.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_VLLM_IMAGE",
+      "component": "install",
+      "category": "model",
+      "type": "string",
+      "default": "",
+      "allowed": "empty, or an image name pinned with @sha256:<64 lowercase hex>",
+      "fail_safe": "A missing digest or --min-from stops vLLM release packing. The signed KIT.json selects the installed server (missing model_server means Ollama); matrix.conf cannot override it.",
+      "impact": "Build-Spark-only vLLM image pinned by digest; selects a vLLM release instead of Ollama.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "MATRIX_OLLAMA_IMAGE",
       "component": "install",
       "category": "model",
@@ -6808,8 +6953,8 @@
       "category": "model",
       "type": "string",
       "default": "bge-m3",
-      "allowed": "an Ollama model name",
-      "fail_safe": "The installer records its digest; a later change of the digest stops the installation until MATRIX_ACCEPT_EMBED_CHANGE=yes (the index has to be rebuilt).",
+      "allowed": "an Ollama model name; pinned bge-m3 for vLLM",
+      "fail_safe": "The installer records server, model and digest. Another model or an unknown same-server digest stops unless MATRIX_ACCEPT_EMBED_CHANGE=yes. A server-only bge-m3 switch needs a known Ollama digest from the record or kit; RAG_REEMBED=auto rebuilds its vectors.",
       "impact": "The embedding model of every instance's RAG service. Ingest and query must use the same model.",
       "change": "install",
       "secret": false,
@@ -6901,7 +7046,7 @@
       "default": "4",
       "allowed": "1-16",
       "fail_safe": "Out of range or not a number stops the installation. With MATRIX_OLLAMA=shared it is 1 (the shared Ollama is not reconfigured); a value set there on purpose gives a warning.",
-      "impact": "P9: model calls the GPU gate lets through at once, and the own Ollama's OLLAMA_NUM_PARALLEL. With more than one, one slot is kept for chat. Each slot holds its own KV cache of MATRIX_NUM_CTX: measure the memory before raising it. Change with --only ollama, --only gate, --only core.",
+      "impact": "P9: model calls the GPU gate lets through at once, and the own Ollama's OLLAMA_NUM_PARALLEL. With more than one, one slot is kept for chat. Each slot holds its own KV cache of MATRIX_NUM_CTX: measure the memory before raising it. Change with --only ollama, --only gate, --only core. Unset on a vLLM kit: 12 slots; the containers are supervised with restart=no.",
       "change": "install",
       "secret": false,
       "internal": false
@@ -6914,7 +7059,7 @@
       "default": "",
       "allowed": "empty or 1-16 (cut to slots-1)",
       "fail_safe": "Empty means every slot but the chat slot; not a number stops the installation.",
-      "impact": "P9: the most agent task / heavy job model calls running at once.",
+      "impact": "P9: the most agent task / heavy job model calls running at once. Unset on a vLLM kit: 6 task slots.",
       "change": "install",
       "secret": false,
       "internal": false
@@ -6927,7 +7072,7 @@
       "default": "1",
       "allowed": "1-16 (cut to slots-1)",
       "fail_safe": "Not a number in range stops the installation.",
-      "impact": "P9: the most background (graph extraction) model calls running at once; also each adapter broker's ADAPTER_GPU_MAX_BACKGROUND.",
+      "impact": "P9: the most background (graph extraction) model calls running at once; also each adapter broker's ADAPTER_GPU_MAX_BACKGROUND. Unset on a vLLM kit: 2 background slots.",
       "change": "install",
       "secret": false,
       "internal": false
@@ -7668,6 +7813,53 @@
       "fail_safe": "Empty is latest. A bad name, setting it on an instance that does not pair, or a name other than latest with a kit without office-app/ stops the installation. Set another name only once the ViVeSec serves the Office AI bootloader under it: otherwise the tile stays empty.",
       "impact": "The UI version the paired adapter names in GET /api/v1/ui-version (ADAPTER_UI_VERSION), i.e. what the ViVeSecBox loads on its tile: office for the Office AI bootloader (P8), latest for the ViVeSec's own UI.",
       "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "ADAPTER_LLM_API",
+      "component": "adapter",
+      "category": "model",
+      "type": "enum",
+      "default": "ollama",
+      "allowed": "ollama | openai",
+      "fail_safe": "Unknown values use ollama with a warning.",
+      "impact": "Generation protocol; OLLAMA_URL remains the GPU gate.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "ollama",
+        "openai"
+      ]
+    },
+    {
+      "name": "VIVESEC_EMBED_API",
+      "component": "rag",
+      "category": "model",
+      "type": "enum",
+      "default": "ollama",
+      "allowed": "ollama | openai",
+      "fail_safe": "Unknown values use ollama.",
+      "impact": "Embedding protocol; model identity is unchanged, verify vector equivalence before sharing an index.",
+      "change": "restart",
+      "secret": false,
+      "internal": false,
+      "values": [
+        "ollama",
+        "openai"
+      ]
+    },
+    {
+      "name": "MATRIX_GPU_GATE_EMBED_UPSTREAM",
+      "component": "install",
+      "category": "network",
+      "type": "url",
+      "default": "",
+      "allowed": "Empty or loopback http URL with port",
+      "fail_safe": "Invalid URLs prevent the gate from starting.",
+      "impact": "Optional separate upstream for /v1/embeddings only.",
+      "change": "restart",
       "secret": false,
       "internal": false
     }

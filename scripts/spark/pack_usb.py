@@ -220,6 +220,9 @@ def check_conf(text, pins, with_models, offline=False, instances=None):
     if not offline and conf["MATRIX_UPDATE"] != "on":
         raise SystemExit("matrix.conf needs MATRIX_UPDATE=on and the release's channel in MATRIX_UPDATE_URL "
                          "(the images come from there; --offline brings them on the stick)")
+    if any(si.is_huggingface(pin) for pin in pins) and (conf["MATRIX_OLLAMA"] != "own"
+                                                           or conf["MATRIX_PARTNER"] != "absent"):
+        raise SystemExit("vLLM models require MATRIX_OLLAMA=own and MATRIX_PARTNER=absent")
     if conf["MATRIX_OLLAMA"] == "own" and pins and not with_models:
         source = conf["MATRIX_MODEL_SOURCE"]
         if source == "off":
@@ -342,7 +345,7 @@ def main(argv=None):
     parser.add_argument("--conf", required=True, help="the box's matrix.conf (e.g. usb/matrix.conf.bv-pilot, filled in)")
     parser.add_argument("--instance", action="append", default=[], metavar="FILE",
                         help="<name>.conf of an instance matrix.conf names in MATRIX_INSTANCES (repeatable)")
-    parser.add_argument("--models", help="an Ollama models folder holding the kit's models (else: downloaded on the box)")
+    parser.add_argument("--models", help="a model store holding the kit's models (else: downloaded on the box)")
     parser.add_argument("--out", required=True, help="a .zip to write, or a folder (the stick)")
     args = parser.parse_args(argv)
     conf_text = Path(args.conf).read_text(encoding="utf-8")

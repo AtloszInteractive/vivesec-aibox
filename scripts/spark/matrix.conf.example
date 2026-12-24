@@ -25,8 +25,24 @@
 MATRIX_OLLAMA_URL=http://127.0.0.1:11434
 # Unset: the one MATRIX_GEN_MODEL needs. A release kit brings its own.
 #MATRIX_OLLAMA_IMAGE=ollama/ollama:0.40.18
+# Build Spark only: when set, pack_release.py packs vLLM instead of Ollama (digest required).
+#MATRIX_VLLM_IMAGE=vllm/vllm-openai@sha256:c534500999cf8deb479e2951b207196cc1ad692f49007501c7d6de431f9ab258
+# The signed KIT.json selects vLLM (missing field = Ollama), not this configuration.
+# vLLM requires MATRIX_PARTNER=absent, MATRIX_OLLAMA=own and an own loopback URL.
+# Settings of a vLLM release; they do not enable vLLM on their own.
+#MATRIX_EMBED_PORT=8091
+#MATRIX_LLM_PORT=8093
+#MATRIX_EMBED_MEMORY=0.1
+#MATRIX_LLM_MEMORY=0.5
+#MATRIX_LLM_MAX_SEQS=12
+#MATRIX_LLM_MAX_LEN=131072
+#MATRIX_VLLM_START_WAIT=600
+# vLLM defaults: GPU gate slots=12, max task=6, max background=2; explicit limits win.
+# ADAPTER_TASK_EXCLUSIVE defaults to off for vLLM; set in the app configuration to override.
+# Both vLLM containers have restart=no; vivesec-matrix-vllm.service supervises them.
+# Stop that unit before manually stopping the containers. Models stay on a server switch.
 # Where a release's pinned models come from when neither the box nor the stick holds them
-# (own only): registry (default) downloads them from the registry the model is named after,
+# (own only): registry (default) downloads from Ollama or the pinned Hugging Face revision,
 # resumable; http(s)://host/path a copy of a stick's models/ folder on a web server;
 # off only from the stick. Every file is checked against the signed kit's pins first.
 #MATRIX_MODEL_SOURCE=registry

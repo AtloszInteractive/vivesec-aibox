@@ -46,6 +46,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "scripts" / "jetson" / "standalone"))
 
 import spark_install as si  # noqa: E402
+import vllm_models as vm  # noqa: E402
 
 PUBLIC_IMAGES = {"vivesec-clamav": "clamav/clamav-debian:1.4", "vivesec-neo4j": "neo4j:5-community"}
 BUILT_IMAGES = ("vivesec-adapter", "vivesec-rag", "vivesec-ui", "vivesec-auth", "vivesec-graph",
@@ -76,6 +77,8 @@ def check_version(version, kit):
 def public_images(conf):
     """The public images of a release; the Ollama's is the build Spark's MATRIX_OLLAMA_IMAGE (by default
     the one its MATRIX_GEN_MODEL needs), the one its own Ollama pinned the models with."""
+    if str(conf.get("MATRIX_VLLM_IMAGE", "")).strip():
+        return dict(PUBLIC_IMAGES, **{"vivesec-vllm": conf["MATRIX_VLLM_IMAGE"].strip()})
     problem = si.ollama_image_problem(conf["MATRIX_GEN_MODEL"], conf["MATRIX_OLLAMA_IMAGE"])
     if problem:
         raise SystemExit(problem)
@@ -146,7 +149,8 @@ def save_image(ref, out_dir, name):
     return target
 
 
-def release_kit(kit_dir, destination, version, images, models=(), generation_model=None, video_bytes=None):
+def release_kit(kit_dir, destination, version, images, models=(), generation_model=None, video_bytes=None,
+                model_server=None):
     """The build kit without what only a build needs, its KIT.json listing the images
     and pinning the models (they travel on the release's USB stick: pack_models.py);
     generation_model is the one the boxes run (spark_install.release_gen_model)."""
@@ -157,6 +161,8 @@ def release_kit(kit_dir, destination, version, images, models=(), generation_mod
                 "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "files": {},
                 "images": [{"name": name, "id": images[name]} for name in sorted(images)],
                 "models": list(models), "video_image": VIDEO_IMAGE in images})
+    if model_server:
+        out["model_server"] = model_server
     if VIDEO_IMAGE in images:
         if type(video_bytes) is not int or video_bytes <= 0:
             raise SystemExit("the video image needs a positive inspected size")
@@ -192,9 +198,28 @@ def release_json(version, kit, args, image_files):
                        for name, (image_id_, path) in sorted(image_files.items())]}
 
 
+def check_model_server_request(conf, min_from):
+    """Do not silently pack Ollama when the build configuration requests vLLM."""
+    image = str(conf.get("MATRIX_VLLM_IMAGE", "")).strip()
+    if not image:
+        return
+    if not re.fullmatch(r"[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*@sha256:[0-9a-f]{64}", image):
+        raise SystemExit("MATRIX_VLLM_IMAGE must be an image name pinned with @sha256:<64 lowercase hex>")
+    if not min_from:
+        raise SystemExit("a vLLM release requires --min-from")
+    return True
+
+
 def model_pins(conf):
     """The generation and embedding models of this build Spark's own Ollama, as the release pins them."""
     names = list(dict.fromkeys(conf[key] for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL")))
+    if str(conf.get("MATRIX_VLLM_IMAGE", "")).strip():
+        if (conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"]) != ("qwen4:35b-a3b", "bge-m3"):
+            raise SystemExit("vLLM release requires the pinned qwen4:35b-a3b and bge-m3 models")
+        try:
+            return [si.model_pin(vm.VLLM_DIR, vm.pin_name(vm.MODELS[name])) for name in names]
+        except si.InstallError as e:
+            raise SystemExit("%s: import the pinned vLLM models with pack_vllm_models.py add" % e)
     try:
         return [si.model_pin(si.OLLAMA_DIR, name) for name in names]
     except si.InstallError as e:
@@ -238,6 +263,9 @@ def main(argv=None):
     if out.exists() and any(out.iterdir()):
         raise SystemExit("%s is not empty" % out)
     conf = si.load_settings()
+    vllm = bool(check_model_server_request(conf, args.min_from))
+    if vllm:
+        args.reindex = True
     models = model_pins(conf)
     public = public_images(conf)
     if args.video_image:
@@ -256,11 +284,18 @@ def main(argv=None):
         target = save_image(ref, out, name)
         image_files[name] = (image_id(ref), target.relative_to(out).as_posix())
         si.log("SAVED %s %s (%d MB)" % (name, image_files[name][0][:19], target.stat().st_size >> 20))
+    kit_args = {"video_bytes": video_bytes}
+    if vllm:
+        kit_args["model_server"] = "vllm"
     release_kit(si.KIT, out / "matrix-kit.tgz", args.version,
                 {name: value[0] for name, value in image_files.items()}, models, conf["MATRIX_GEN_MODEL"],
-                video_bytes=video_bytes)
+                **kit_args)
     release = release_json(args.version, kit, args, image_files)
     (out / "release.json").write_text(json.dumps(release, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if vllm:
+        si.log("RELEASE_PACKED %s in %s, generation model %s, vLLM %s (USB stick: pack_models.py)" %
+               (args.version, out, conf["MATRIX_GEN_MODEL"], public["vivesec-vllm"]))
+        return 0
     si.log("RELEASE_PACKED %s in %s, generation model %s, models %s, Ollama %s (USB stick: pack_models.py); "
            "next, where the keys are: "
            "python scripts/release/matrix_repo.py publish --repo REPO --keys KEYS --channel CHANNEL %s"

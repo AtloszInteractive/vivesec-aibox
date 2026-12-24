@@ -436,7 +436,7 @@ class ContainerArgsTest(unittest.TestCase):
                 self.assertEqual(conf["MATRIX_TIMEZONE"], "Europe/Berlin")
                 with mock.patch.object(si, "host_timezone", return_value="Etc/UTC"):
                     self.assertEqual(self.env_of(si.adapter_args(conf, "k" * 64))["TZ"], "Europe/Berlin")
-                for bad in ("Europe/Berlín", "Mars/Base", "../etc/passwd", "UTC; reboot"):
+                for bad in ("Europe/BerlĂ­n", "Mars/Base", "../etc/passwd", "UTC; reboot"):
                     with self.assertRaises(si.InstallError, msg=bad):
                         si.settings("MATRIX_TIMEZONE=%s\n" % bad, env={})
         conf, _ = si.settings("", env={})
@@ -956,8 +956,8 @@ class SharedCompanyProfileTest(unittest.TestCase):
     def test_the_own_profiles_are_taken_in_once_the_matrix_first(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            main = self.own_profile(root, "Fenyőliget Kft.", "a" * 16)
-            self.own_profile(root / "instances" / "office", "Más Kft.", "b" * 16)
+            main = self.own_profile(root, "FenyĹ‘liget Kft.", "a" * 16)
+            self.own_profile(root / "instances" / "office", "MĂˇs Kft.", "b" * 16)
             before = main.read_bytes()
             with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "log") as log:
                 # An --instance run of the Office AI still takes the Matrix's profile first.
@@ -969,7 +969,7 @@ class SharedCompanyProfileTest(unittest.TestCase):
                                      "COMPANY_PROFILE main: nothing new", "COMPANY_PROFILE office: nothing new"])
             shared = json.loads((root / "company" / "profile.json").read_text(encoding="utf-8"))
             self.assertEqual([(f["value"], f["state"]) for f in shared["facts"]],
-                             [("Fenyőliget Kft.", "effective"), ("Más Kft.", "draft")])
+                             [("FenyĹ‘liget Kft.", "effective"), ("MĂˇs Kft.", "draft")])
             self.assertEqual(main.read_bytes(), before)
             if os.name == "posix":
                 self.assertEqual((root / "company").stat().st_mode & 0o777, 0o700)
@@ -2127,6 +2127,25 @@ class ReleaseModelsTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+
+class UnsupportedModelServerTest(unittest.TestCase):
+    def test_ollama_vllm_and_legacy_kits_are_accepted(self):
+        si.require_supported_model_server({})
+        si.require_supported_model_server({"model_server": "ollama"})
+        si.require_supported_model_server({"model_server": "vllm"})
+        for server in ("unknown", "", None):
+            with self.subTest(server=server), self.assertRaisesRegex(si.InstallError, "model_server"):
+                si.require_supported_model_server({"model_server": server})
+
+    def test_prefetch_accepts_vllm_but_rejects_an_unknown_server(self):
+        with mock.patch.object(si, "kit_info", return_value={"model_server": "vllm", "models": []}), \
+                mock.patch.object(si, "fetch_model") as fetch:
+            si.fetch_release_models({"MATRIX_OLLAMA": "own", "MATRIX_PARTNER": "absent"})
+            fetch.assert_not_called()
+        with mock.patch.object(si, "kit_info", return_value={"model_server": "unknown"}):
+            with self.assertRaisesRegex(si.InstallError, "model_server"):
+                si.fetch_release_models({"MATRIX_OLLAMA": "own"})
 
 
 if __name__ == "__main__":

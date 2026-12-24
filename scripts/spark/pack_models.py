@@ -4,14 +4,14 @@
     sudo python3 pack_models.py --kit /var/tmp/matrix-rel-26.11.1.2/matrix-kit.tgz \\
         --out /media/<user>/<stick>/models
 
-Runs on the build Spark the release was packed on (pack_release.py): its own
-Ollama (/var/lib/vivesec-matrix-ollama) holds the models the release kit pins.
+Runs on the build Spark the release was packed on (pack_release.py): its Ollama
+or vLLM model store holds the models the release kit pins.
 Every file is checked against the kit's pins before it is copied; a second run
 checks what is on the stick and copies only what is missing or damaged.
 
 The stick then holds, next to aibox-usb.sh, aibox.conf and the kit:
 
-    models/manifests/...   Ollama's layout
+    models/manifests/...   content-addressed model manifests
     models/blobs/sha256-<hex>
 
 The generation model is one file of about 22 GB: FAT32 cannot hold it, format the
@@ -72,7 +72,7 @@ def main(argv=None):
     try:
         for pin in pins:
             si.log("MODEL %s (%d GB) -> %s" % (pin["name"], pin["bytes"] >> 30, out))
-            copied = si.place_model(pin, si.OLLAMA_DIR, out)
+            copied = si.place_model(pin, si.model_dirs(pin)[0], out)
             si.log("MODEL_OK %s (%d MB copied)" % (pin["name"], copied >> 20))
     except si.InstallError as e:
         raise SystemExit("%s (the build Spark must hold the models the release pinned)" % e)

@@ -6162,3 +6162,7 @@ cd adapter; python -m unittest acl_negative_test   # E03 negative suite: real RA
                                                    # (both backends), mocked model
 python sim/vivesecbox_sim.py sync   # drive the adapter with the real simulator
 ```
+
+### OpenAI-compatible generation
+
+`ADAPTER_LLM_API=openai` selects `/v1/chat/completions`; unset or `ollama` preserves Ollama. `OLLAMA_URL` remains the GPU gate; `ADAPTER_GEN_MODEL` must name the served model. The OpenAI warmup checks `/v1/models` at most every 3 seconds and never starts a model load. Refused or reset connections and HTTP 502/503/504 indicate loading; timeouts and other failures retain the previous state. Once a job has produced text, its poll does not report model loading.

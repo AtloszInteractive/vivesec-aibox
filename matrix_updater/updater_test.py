@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
+import uuid
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,6 +80,89 @@ class FakeHost:
         return [Path(tempfile.gettempdir())]
 
 
+class VllmUpdateTest(unittest.TestCase):
+    def setUp(self):
+        self.folder=Path.cwd()/("vllm-update-test-"+uuid.uuid4().hex); self.folder.mkdir()
+        self.addCleanup(shutil.rmtree,self.folder)
+        self.settings=up.Settings({},root=self.folder/"root",state_dir=self.folder/"state",kit_dir=self.folder/"kit",
+            ollama_dirs=(self.folder/"ollama",self.folder/"ollama-incoming"),
+            vllm_dirs=(self.folder/"vllm",self.folder/"vllm-incoming"))
+        self.data=b'config'
+        self.blob="sha256:"+hashlib.sha256(self.data).hexdigest()
+        text=json.dumps({"schemaVersion":2,"config":{"path":"config.json","digest":self.blob,"size":len(self.data)},"layers":[]})
+        self.pin={"name":"huggingface.co/BAAI/bge-m3:"+"a"*40,"manifest":"huggingface.co/BAAI/bge-m3/"+"a"*40,
+                  "sha256":hashlib.sha256(text.encode()).hexdigest(),"manifest_json":text,"bytes":len(self.data)}
+
+    def place(self,root,pin=None):
+        pin=pin or self.pin
+        path=root/"manifests"/pin["manifest"]; path.parent.mkdir(parents=True,exist_ok=True); path.write_text(pin["manifest_json"],newline="")
+        blob=root/"blobs"/self.blob.replace(":","-"); blob.parent.mkdir(parents=True,exist_ok=True); blob.write_bytes(self.data)
+        return path,blob
+
+    def test_huggingface_pins_use_their_own_installed_and_incoming_stores(self):
+        self.place(self.settings.ollama_dirs[0]); self.assertFalse(up.model_present(self.settings,self.pin))
+        for root in self.settings.vllm_dirs:
+            path,blob=self.place(root)
+            self.assertTrue(up.model_present(self.settings,self.pin))
+            blob.unlink(); self.assertFalse(up.model_present(self.settings,self.pin))
+            path.unlink()
+        with self.assertRaises(up.UpdateError):
+            up.model_present(self.settings,dict(self.pin,manifest="huggingface.co/../etc/passwd"))
+
+    def test_legacy_ollama_presence_uses_only_its_original_store(self):
+        pin=dict(self.pin,name="bge-m3",manifest="registry.ollama.ai/library/bge-m3/latest")
+        self.place(self.settings.vllm_dirs[0],pin); self.assertFalse(up.model_present(self.settings,pin))
+        self.place(self.settings.ollama_dirs[1],pin); self.assertTrue(up.model_present(self.settings,pin))
+
+    def kit(self):
+        path=self.folder/"kit.tgz"
+        import io
+        with tarfile.open(path,"w:gz") as archive:
+            data=json.dumps({"model_server":"vllm","models":[self.pin]}).encode()
+            info=tarfile.TarInfo("KIT.json"); info.size=len(data); archive.addfile(info,io.BytesIO(data))
+        return path
+
+    def test_r1_prefetch_executes_its_installer_without_importing_spark(self):
+        kit=self.kit(); self.assertEqual(up.kit_model_pins(kit),[self.pin])
+        installer=self.settings.kit_dir/"src"/"scripts"/"spark"/"spark_install.py"
+        installer.parent.mkdir(parents=True); installer.write_text("def fetch_release_models(): pass\nVLLM_INCOMING = None\n")
+        with mock.patch.object(up.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout="",stderr="")) as run:
+            self.assertTrue(up.fetch_release_models(self.settings,kit))
+        self.assertEqual(run.call_args.args[0],["python3",str(installer),"models","--kit",str(kit)])
+        installer.write_text("def fetch_release_models(): pass\n")
+        with mock.patch.object(up.subprocess,"run") as run:
+            self.assertFalse(up.fetch_release_models(self.settings,kit)); run.assert_not_called()
+
+    def test_download_and_load_budget_combine_image_and_model_bytes_on_one_disk(self):
+        image={"name":up.VLLM_IMAGE,"target":"images/vllm.tar","length":28<<30}
+        model=dict(self.pin,bytes=50<<30)
+        client=mock.Mock(); client.get_targetinfo.return_value=SimpleNamespace(length=28<<30); client.find_cached_target.return_value=None
+        host=mock.Mock(); host.model_storage_paths.return_value=[self.folder,self.folder/"containerd"]
+        for free,ok in ((108<<30,False),(109<<30,True)):
+            with self.subTest(free=free),mock.patch.object(up.shutil,"disk_usage",return_value=SimpleNamespace(free=free)), \
+                    mock.patch.object(up.tempfile,"gettempdir",return_value=str(self.folder)):
+                if ok:
+                    up.check_vllm_download_space(client,self.settings,[image],[model])
+                    up.check_vllm_load_space(host,self.settings,[image],[model])
+                else:
+                    with self.assertRaisesRegex(up.UpdateError,"109 GiB"):
+                        up.check_vllm_download_space(client,self.settings,[image],[model])
+                    with self.assertRaisesRegex(up.UpdateError,"109 GiB"):
+                        up.check_vllm_load_space(host,self.settings,[image],[model])
+        client.find_cached_target.return_value="cached"
+        with mock.patch.object(up.shutil,"disk_usage",return_value=SimpleNamespace(free=53<<30)):
+            up.check_vllm_download_space(client,self.settings,[image],[model])
+
+    def test_install_and_rollback_each_get_the_extended_timeout(self):
+        host=up.Host()
+        with mock.patch.object(up.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(up.run_installer(self.settings,host),0)
+        self.assertEqual(run.call_args.kwargs["timeout"],4*3600)
+        with mock.patch.object(up.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout="",stderr="")) as run:
+            host.load(self.folder/"image")
+        self.assertEqual(run.call_args.kwargs["timeout"],4*3600)
+
+
 class Handler(SimpleHTTPRequestHandler):
     agents = []
 
@@ -140,7 +224,7 @@ class UpdateChainTest(unittest.TestCase):
             entries.append({"name": name, "id": image_id, "file": "images/%s.tar.zst" % name})
         (out / "release.json").write_text(json.dumps({
             "format": 1, "product": "matrix", "version": version, "label": version, "commit": "c" * 40,
-            "min_from": min_from, "security": False, "notes": {"hu": "Javítások", "en": "Fixes"},
+            "min_from": min_from, "security": False, "notes": {"hu": "JavĂ­tĂˇsok", "en": "Fixes"},
             "compat": {"snapshot": snapshot, "reindex": False}, "kit": {"file": "matrix-kit.tgz"},
             "images": entries}))
         return repo_tool.publish(self.repo, self.keys, channel, out, PASSPHRASE)
@@ -581,7 +665,7 @@ class UpdateChainTest(unittest.TestCase):
         self.assertEqual(list(files["images"]), ["vivesec-graph"])  # the box has the adapter image already
         self.assertTrue(Path(files["kit"]).read_bytes().startswith(b"\x1f\x8b"))  # the kit tgz
         shared = json.loads((self.base / "state-share" / "state.json").read_text(encoding="utf-8"))
-        self.assertEqual(shared["available"]["notes"]["hu"], "Javítások")
+        self.assertEqual(shared["available"]["notes"]["hu"], "JavĂ­tĂˇsok")
         self.assertNotIn("files", shared["available"])
         self.assertTrue(any(" box=mx-" in agent and " v=26.10.1-dev+4d28a33 " in agent for agent in Handler.agents))
 

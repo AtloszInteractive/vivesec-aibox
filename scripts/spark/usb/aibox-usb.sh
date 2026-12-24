@@ -51,6 +51,8 @@ CONF=/etc/vivesec-matrix/matrix.conf
 KIT_DIR=/opt/vivesec-matrix-kit
 OLLAMA_DIR=/var/lib/vivesec-matrix-ollama
 INCOMING=/var/lib/vivesec-matrix-ollama.incoming
+VLLM_DIR=/var/lib/vivesec-matrix-models
+VLLM_INCOMING=/var/lib/vivesec-matrix-models.incoming
 OFFLINE_DIR="$HERE/offline"
 ADMIN_FILE=/root/matrix-admin-password.txt
 MANAGE=(docker exec vivesec-auth python /app/auth_service/manage.py)
@@ -113,44 +115,77 @@ ensure_tools() {
 
 blob_size() { stat -c %s "$1" 2>/dev/null || echo -1; }
 
-stage_models() {
-  # The stick's models onto the disk, where the installer checks each file against the
-  # signed kit (sha256) before Ollama sees it. Blobs the box holds already are skipped.
-  local src="$HERE/models" blob name size need=0 free done_=0
-  [ -d "$src/manifests" ] && [ -d "$src/blobs" ] || return 1
-  echo "== models: $src -> $INCOMING"
-  mkdir -p "$INCOMING/blobs"
-  chmod 700 "$INCOMING"
-  rm -rf "$INCOMING/manifests"
-  cp -rP "$src/manifests" "$INCOMING/manifests"
-  for blob in "$src"/blobs/sha256-*; do
-    [ -f "$blob" ] && [ ! -L "$blob" ] || continue
-    name=${blob##*/}
-    size=$(blob_size "$blob")
-    [ "$(blob_size "$OLLAMA_DIR/blobs/$name")" = "$size" ] || [ "$(blob_size "$INCOMING/blobs/$name")" = "$size" ] \
+stage_store() {
+  # Namespace decides the store; the signed installer rechecks every blob before serving it.
+  local namespace=$1 installed=$2 incoming=$3 src="$HERE/models" rows name size need=0 free done_=0
+  [ -d "$src/manifests/$namespace" ] || return 0
+  [ ! -L "$src/manifests/$namespace" ] || die "model namespace is a symlink"
+  rows=$(python3 - "$src/manifests/$namespace" <<'PY'
+import json, re, sys
+from pathlib import Path
+blobs = {}
+for path in Path(sys.argv[1]).rglob('*'):
+    if path.is_symlink():
+        raise SystemExit('a model manifest is a symlink')
+    if not path.is_file():
+        continue
+    obj = json.loads(path.read_bytes())
+    for entry in [obj['config']] + obj['layers']:
+        digest, size = entry['digest'], entry['size']
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest) or type(size) is not int or size < 0:
+            raise SystemExit('invalid model blob')
+        if digest in blobs and blobs[digest] != size:
+            raise SystemExit('conflicting model blob sizes')
+        blobs[digest] = size
+for digest, size in sorted(blobs.items()):
+    print(digest.replace(':', '-'), size)
+PY
+  ) || die "invalid $namespace manifests on the stick"
+  echo "== models: $src ($namespace) -> $incoming"
+  mkdir -p "$incoming/blobs" "$incoming/manifests"
+  chmod 700 "$incoming"
+  rm -rf "$incoming/manifests/$namespace"
+  cp -rP "$src/manifests/$namespace" "$incoming/manifests/$namespace"
+  while read -r name size; do
+    [ -n "$name" ] || continue
+    [ -f "$src/blobs/$name" ] && [ ! -L "$src/blobs/$name" ] || die "missing model blob $name"
+    [ "$(blob_size "$installed/blobs/$name")" = "$size" ] || [ "$(blob_size "$incoming/blobs/$name")" = "$size" ] \
       || need=$((need + size))
-  done
-  free=$(df --output=avail -B1 "$INCOMING" | tail -1)
-  [ "$need" -lt "$free" ] || die "$INCOMING has $((free >> 30)) GB free, the models need $((need >> 30)) GB"
-  for blob in "$src"/blobs/sha256-*; do
-    [ -f "$blob" ] && [ ! -L "$blob" ] || continue
-    name=${blob##*/}
-    size=$(blob_size "$blob")
-    if [ "$(blob_size "$OLLAMA_DIR/blobs/$name")" = "$size" ] || [ "$(blob_size "$INCOMING/blobs/$name")" = "$size" ]; then
+  done <<< "$rows"
+  free=$(df --output=avail -B1 "$incoming" | tail -1)
+  [ "$((need + 1073741824))" -lt "$free" ] || die "$incoming has $((free >> 30)) GB free, the models need $((need >> 30)) GB"
+  while read -r name size; do
+    [ -n "$name" ] || continue
+    if [ "$(blob_size "$installed/blobs/$name")" = "$size" ] || [ "$(blob_size "$incoming/blobs/$name")" = "$size" ]; then
       continue
     fi
     echo "   $name ($((size >> 20)) MB)"
-    cp "$blob" "$INCOMING/blobs/.$name.part"
-    mv "$INCOMING/blobs/.$name.part" "$INCOMING/blobs/$name"
+    cp "$src/blobs/$name" "$incoming/blobs/.$name.part"
+    mv "$incoming/blobs/.$name.part" "$incoming/blobs/$name"
     done_=$((done_ + size))
+  done <<< "$rows"
+  echo "== models copied ($((done_ >> 20)) MB); the installer checks them against the kit"
+}
+
+stage_models() {
+  [ -d "$HERE/models/manifests" ] && [ -d "$HERE/models/blobs" ] || return 1
+  local folder namespace
+  for folder in "$HERE"/models/manifests/*; do
+    [ -d "$folder" ] || continue
+    namespace=${folder##*/}
+    if [ "$namespace" = huggingface.co ]; then
+      stage_store "$namespace" "$VLLM_DIR" "$VLLM_INCOMING"
+    else
+      stage_store "$namespace" "$OLLAMA_DIR" "$INCOMING"
+    fi
   done
   sync
-  echo "== models copied ($((done_ >> 20)) MB); the installer checks them against the kit"
 }
 
 models_present() {
   [ -d "$HERE/models/manifests" ] || [ -d "$INCOMING/manifests" ] \
-    || [ -d "$OLLAMA_DIR/manifests/registry.ollama.ai" ]
+    || [ -d "$OLLAMA_DIR/manifests/registry.ollama.ai" ] || [ -d "$VLLM_INCOMING/manifests" ] \
+    || [ -d "$VLLM_DIR/manifests/huggingface.co" ]
 }
 
 conf_value() {
@@ -166,7 +201,7 @@ unpack_kit() {
 fetch_models() {
   # The models the stick lacks, from MATRIX_MODEL_SOURCE into $INCOMING (resumable: run again
   # after a broken connection). The pins come from the stick's kit; the installer checks every
-  # file against the signed kit again before Ollama sees it.
+  # file against the signed kit again before either model server sees it.
   echo "== models: download what the box lacks (MATRIX_MODEL_SOURCE=$(conf_value MATRIX_MODEL_SOURCE))"
   python3 -B "$WORK/src/scripts/spark/spark_install.py" models
 }
