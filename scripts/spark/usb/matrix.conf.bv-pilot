@@ -1,10 +1,10 @@
 # Matrix AI - BV pilot / test Spark next to the Dokumentum AI (E07).
-# Copied to the stick as matrix.conf; matrix-usb.sh installs it as
+# Copied to the stick as matrix.conf; aibox-usb.sh installs it as
 # /etc/vivesec-matrix/matrix.conf when that file does not exist yet.
 # partner-dev and dropin-dev are for test and demo Sparks only (see matrix.conf.example).
 
 # Its own Ollama (vivesec-ollama on loopback): the models come on the stick
-# (matrix-models/, pack_models.py) or are downloaded when it has none
+# (models/, pack_models.py) or are downloaded when it has none
 # (MATRIX_MODEL_SOURCE), checked against the signed release kit's pins.
 # The release kit's generation model runs (README "Model swap"); MATRIX_GEN_MODEL counts for
 # a release kit from before that only.
