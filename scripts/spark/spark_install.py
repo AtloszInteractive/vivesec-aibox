@@ -265,6 +265,7 @@ DEFAULTS = {
     "MATRIX_HEAVY_WORKERS": "2",
     "MATRIX_NEO4J_IMAGE": "neo4j:5-community",
     "MATRIX_GRAPH_START_WAIT": "600",
+    "MATRIX_LICENSE": "off",
     "MATRIX_UPDATE": "off",
     "MATRIX_UPDATE_URL": "",
     "MATRIX_UPDATE_CHANNEL": "stable",
@@ -575,6 +576,9 @@ def settings(conf_text="", env=None, read_instance=None):
         if values[key] not in allowed:
             warnings.append("unknown %s=%r -> off" % (key, values[key]))
             values[key] = "off"
+    values["MATRIX_LICENSE"] = values["MATRIX_LICENSE"].strip().lower()
+    if values["MATRIX_LICENSE"] not in ("off", "required"):
+        raise InstallError("MATRIX_LICENSE must be off or required")
     channel = values["MATRIX_UPDATE_CHANNEL"].strip().lower()
     values["MATRIX_UPDATE_URL"] = values["MATRIX_UPDATE_URL"].strip().rstrip("/")
     if channel not in UPDATE_CHANNELS:
@@ -1513,7 +1517,51 @@ def release_image(name, image_id):
 
 # ---------------------------------------------------------------- phases
 
+LICENSE_FILE = Path("/etc/vivesec-matrix/license.json")
+LICENSE_KEYS = SRC / "matrix_updater" / "license_keys.json"
+
+LICENSE_PROBE = r"""
+import datetime
+import json
+import sys
+from pathlib import Path
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+Ed25519PublicKey.from_public_bytes(bytes(32))
+sys.path.insert(0, sys.argv[1])
+import product_license
+keys = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")).get("keys", {})
+today = datetime.date.today()
+try:
+    state = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
+    today = max(today, datetime.date.fromisoformat(state.get("license_seen_date", "")))
+except (OSError, ValueError, TypeError, AttributeError):
+    pass
+print(product_license.load(sys.argv[4], keys, today=today, ids=product_license.machine_ids())["state"])
+"""
+
+
+def license_warning(conf):
+    if conf.get("MATRIX_LICENSE") != "required":
+        return
+    if not UPDATER_LIB.is_dir():
+        log("MATRIX_LICENSE=required: licence not checked yet (updater libraries are not installed)")
+        return
+    try:
+        probe = run(sys.executable, "-S", "-B", "-c", LICENSE_PROBE, str(SRC / "matrix_updater"),
+                    str(LICENSE_KEYS), str(ROOT / "updater" / "state.json"),
+                    str(LICENSE_FILE), check=False,
+                    env=dict(os.environ, PYTHONPATH=str(UPDATER_LIB), PYTHONDONTWRITEBYTECODE="1"))
+        state = probe.stdout.strip()
+        if probe.returncode or state not in ("valid", "grace", "expired", "not_yet_valid", "invalid", "missing"):
+            log("WARNING MATRIX_LICENSE=required: licence could not be checked (updater library or probe error)")
+        elif state not in ("valid", "grace"):
+            log("WARNING MATRIX_LICENSE=required: no usable licence; updates are blocked, not installation")
+    except (OSError, AttributeError):
+        log("WARNING MATRIX_LICENSE=required: licence could not be checked (updater library or probe error)")
+
+
 def phase_preflight(conf):
+    license_warning(conf)
     problems = []
     machine = os.uname().machine
     if machine != "aarch64":
@@ -4403,6 +4451,7 @@ sys.exit(0 if valid else 1)
 
 
 def phase_verify(conf):
+    license_warning(conf)
     checks = []
 
     def check(name, ok, detail=""):

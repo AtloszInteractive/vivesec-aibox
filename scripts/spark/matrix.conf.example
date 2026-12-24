@@ -158,6 +158,9 @@ MATRIX_GRAPH_ADMINS=admin
 #ADAPTER_CASE_REF_PATTERN='(?:19|20)\d{2}/\d{1,7}(?:/\d{1,5})?'
 #ADAPTER_CASE_REF_EXAMPLE=2026/1113/2310
 
+# Standalone sales may require a product licence for updates; keep off until company keys exist.
+#MATRIX_LICENSE=off
+
 # --- Signed updates (matrix_updater) -------------------------------------------
 # off (default) or on; anything else falls back to off. on needs an https:// URL
 # and a kit packed with --wheels and --trusted-root. Every installation is

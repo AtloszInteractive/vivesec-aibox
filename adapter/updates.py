@@ -13,6 +13,7 @@ name a release the updater already verified and offered.
 The state file comes from another process: only known fields of known types
 reach the web UI, strings are cut to length.
 """
+import base64
 import datetime
 import json
 import os
@@ -70,6 +71,27 @@ def clean_state(raw):
                          and re.match(r"^[a-z][a-z0-9]{1,15}$", name)][:16]
            if isinstance(raw.get("instances"), list) else [],
            "available": None, "last": None, "history": []}
+    license_info = raw.get("license")
+    out["license"] = None
+    if isinstance(license_info, dict):
+        out["license"] = {
+            "required": license_info.get("required") is True,
+            "state": _text(license_info.get("state"), 32),
+            "reason": _text(license_info.get("reason"), 40),
+            "license_id": _text(license_info.get("license_id"), 200),
+            "licensee": _text(license_info.get("licensee"), 200),
+            "expires": _text(license_info.get("expires"), 10),
+            "grace_until": _text(license_info.get("grace_until"), 10),
+            "days_left": license_info.get("days_left") if type(license_info.get("days_left")) is int else None,
+            "bound": license_info.get("bound") is True,
+            "machine_ids": [_text(item, 256) for item in license_info.get("machine_ids", [])[:32]
+                            if isinstance(item, str)] if isinstance(license_info.get("machine_ids"), list) else [],
+        }
+    result = raw.get("license_upload")
+    out["license_upload"] = {"accepted": result.get("accepted") is True,
+                             "reason": _text(result.get("reason"), 40),
+                             "id": _text(result.get("id"), 32)} if isinstance(result, dict) else None
+    out["blocked_reason"] = "license" if raw.get("blocked_reason") == "license" else None
     available = raw.get("available")
     if isinstance(available, dict) and _version(available.get("version")):
         notes = available.get("notes") if isinstance(available.get("notes"), dict) else {}
@@ -125,7 +147,10 @@ class UpdateChannel:
         out = clean_state(raw)
         try:
             with open(self._path("request.json"), "r", encoding="utf-8") as handle:
-                pending = json.loads(handle.read(4096))
+                try:
+                    pending = json.loads(handle.read(4096))
+                except ValueError:
+                    pending = {}
             at = pending.get("at") if isinstance(pending, dict) and isinstance(pending.get("at"), int) else None
             if at is None:
                 at = os.stat(self._path("request.json")).st_mtime
@@ -135,7 +160,7 @@ class UpdateChannel:
             out["pending"] = None
         return out
 
-    def request(self, action, by, version=None, restore_data=False):
+    def request(self, action, by, version=None, restore_data=False, license_bytes=None):
         """Hand an approved action to the updater; refused unless the state allows it."""
         if not self.enabled:
             raise UpdateRefused("updates_unavailable", 404)
@@ -150,7 +175,7 @@ class UpdateChannel:
             body = {"action": "install", "version": version}
         elif action == "rollback":
             last = state["last"]
-            if state["status"] not in ("current", "failed", "broken") or not last:
+            if state["status"] not in ("current", "failed", "broken", "blocked") or not last:
                 raise UpdateRefused("nothing_to_roll_back")
             if restore_data and not last["data_copy"]:
                 raise UpdateRefused("no_data_copy")
@@ -160,6 +185,10 @@ class UpdateChannel:
                     and state["status"] != "broken" and not state["interrupted"]):
                 raise UpdateRefused("already_previous")
             body = {"action": "rollback", "restore_data": bool(restore_data)}
+        elif action == "license":
+            if not isinstance(license_bytes, bytes) or not 0 < len(license_bytes) <= 256 * 1024:
+                raise UpdateRefused("invalid_content", 400)
+            body = {"action": "license", "license": base64.b64encode(license_bytes).decode("ascii")}
         elif action == "check":
             if state["status"] in ("off", "installing", "rolling_back"):
                 raise UpdateRefused("check_unavailable")
@@ -174,4 +203,4 @@ class UpdateChannel:
         with open(temp, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(body))
         os.replace(temp, self._path("request.json"))
-        return body
+        return {key: value for key, value in body.items() if key != "license"}

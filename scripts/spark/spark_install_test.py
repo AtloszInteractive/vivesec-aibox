@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import threading
 import socket
+import sys
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -41,7 +43,76 @@ class FilesTest(unittest.TestCase):
             self.assertEqual(key.read_text(), first)
 
 
+class LicenseWarningTest(unittest.TestCase):
+    def test_not_checked_missing_libraries_and_distinct_probe_failures(self):
+        conf = {"MATRIX_LICENSE": "required"}
+        before = list(sys.path)
+        library = mock.Mock()
+        library.__str__ = mock.Mock(return_value="isolated-library")
+        library.is_dir.return_value = False
+        with mock.patch.object(si, "UPDATER_LIB", library), mock.patch.object(si, "run") as probe, \
+             mock.patch.object(si, "log") as log:
+            si.license_warning(conf)
+            probe.assert_not_called()
+            self.assertIn("not checked yet", log.call_args.args[0])
+            library.is_dir.return_value = True
+            for stdout, code, expected in (("valid", 0, None), ("grace", 0, None),
+                                            ("expired", 0, "no usable licence"),
+                                            ("", 1, "could not be checked")):
+                log.reset_mock()
+                probe.return_value = SimpleNamespace(stdout=stdout, returncode=code)
+                si.license_warning(conf)
+                if expected:
+                    self.assertIn(expected, log.call_args.args[0])
+                else:
+                    log.assert_not_called()
+                self.assertIn("-S", probe.call_args.args)
+                self.assertEqual(probe.call_args.kwargs["env"]["PYTHONPATH"], "isolated-library")
+        self.assertEqual(sys.path, before)
+
+    def test_real_probe_checks_signed_licence_with_isolated_python(self):
+        try:
+            import base64
+            import hashlib
+            import cryptography
+            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        except ImportError:
+            self.skipTest("cryptography not installed")
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            key = Ed25519PrivateKey.generate()
+            raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+            kid = hashlib.sha256(raw).hexdigest()[:16]
+            keys = base / "keys.json"
+            keys.write_text(json.dumps({"keys": {kid: base64.b64encode(raw).decode()}}))
+            body = {"format": "license/1", "expires": "2999-12-01", "products": {"vivesec-aibox": {}}}
+            canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+            body["signature"] = {"alg": "Ed25519", "kid": kid,
+                                 "sig": base64.b64encode(key.sign(canonical)).decode()}
+            license_file = base / "license.json"
+            license_file.write_text(json.dumps(body))
+            library = Path(cryptography.__file__).resolve().parent.parent
+            before = list(sys.path)
+            with mock.patch.object(si, "UPDATER_LIB", library), mock.patch.object(si, "LICENSE_KEYS", keys), \
+                 mock.patch.object(si, "LICENSE_FILE", license_file), mock.patch.object(si, "ROOT", base), \
+                 mock.patch.object(si, "log") as log:
+                si.license_warning({"MATRIX_LICENSE": "required"})
+                log.assert_not_called()
+                body["expires"] = "2998-12-01"
+                license_file.write_text(json.dumps(body))
+                si.license_warning({"MATRIX_LICENSE": "required"})
+                self.assertIn("no usable licence", log.call_args.args[0])
+            self.assertEqual(sys.path, before)
+
+
 class SettingsTest(unittest.TestCase):
+    def test_product_license_mode(self):
+        self.assertEqual(si.settings(env={})[0]["MATRIX_LICENSE"], "off")
+        self.assertEqual(si.settings("MATRIX_LICENSE=required", env={})[0]["MATRIX_LICENSE"], "required")
+        with self.assertRaises(si.InstallError):
+            si.settings("MATRIX_LICENSE=typo", env={})
+
     def test_video_settings_are_validated(self):
         conf, _ = si.settings("", env={})
         self.assertEqual((conf["MATRIX_VIDEO"], conf["MATRIX_VIDEO_PORT"], conf["MATRIX_VIDEO_THREADS"]),

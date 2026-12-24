@@ -5,6 +5,90 @@ import { SCHEDULE_TEXT } from "./schedule-i18n";
    and AI agent output text. Keyed by the English source string. */
 export type Tri = [hu: string, da: string, de: string];
 const M: Record<string, Tri> = {
+  "No expiry": [
+    "Nincs lejárat",
+    "Ingen udløbsdato",
+    "Kein Ablaufdatum",
+  ],
+  "Licence grace period ends on {date}.": [
+    "A licenc türelmi ideje {date} napján lejár.",
+    "Licensens henstandsperiode udløber den {date}.",
+    "Die Nachfrist der Lizenz endet am {date}.",
+  ],
+  "Licence accepted, but the update check could not be started.": [
+    "A licenc elfogadva, de a frissítések keresése nem indult el.",
+    "Licensen er godkendt, men opdateringssøgningen kunne ikke startes.",
+    "Die Lizenz wurde angenommen, aber die Updateprüfung konnte nicht gestartet werden.",
+  ],
+  "Product licence": ["Terméklicenc", "Produktlicens", "Produktlizenz"],
+  "The AI Box keeps working but receives no updates without a usable licence, including security updates.":
+    [
+      "Az AI Box tovább működik, de használható licenc nélkül nem kap frissítéseket, biztonsági frissítéseket sem.",
+      "AI Box fungerer fortsat, men modtager ingen opdateringer uden en gyldig licens, heller ikke sikkerhedsopdateringer.",
+      "Die AI Box funktioniert weiter, erhält ohne nutzbare Lizenz jedoch keine Updates, auch keine Sicherheitsupdates.",
+    ],
+  "Version {v} requires a usable licence.": [
+    "A(z) {v} verzióhoz használható licenc szükséges.",
+    "Version {v} kræver en gyldig licens.",
+    "Version {v} benötigt eine nutzbare Lizenz.",
+  ],
+  Valid: ["Érvényes", "Gyldig", "Gültig"],
+  "Grace period": ["Türelmi idő", "Henstandsperiode", "Nachfrist"],
+  "Not yet valid": ["Még nem érvényes", "Ikke gyldig endnu", "Noch nicht gültig"],
+  Invalid: ["Érvénytelen", "Ugyldig", "Ungültig"],
+  "Licence accepted": ["Elfogadva", "Godkendt", "Angenommen"],
+  "Invalid licence document": [
+    "Hibás licencdokumentum",
+    "Ugyldigt licensdokument",
+    "Ungültiges Lizenzdokument",
+  ],
+  "Invalid licence JSON": ["Hibás licenc-JSON", "Ugyldig licens-JSON", "Ungültiges Lizenz-JSON"],
+  "Invalid licence signature": [
+    "Hibás licencaláírás",
+    "Ugyldig licenssignatur",
+    "Ungültige Lizenzsignatur",
+  ],
+  "Untrusted signing key": [
+    "Nem megbízható aláírókulcs",
+    "Ikke-betroet signeringsnøgle",
+    "Nicht vertrauenswürdiger Signaturschlüssel",
+  ],
+  "Unknown licence format": [
+    "Ismeretlen licencformátum",
+    "Ukendt licensformat",
+    "Unbekanntes Lizenzformat",
+  ],
+  "Licence could not be saved": [
+    "A licenc nem menthető",
+    "Licensen kunne ikke gemmes",
+    "Lizenz konnte nicht gespeichert werden",
+  ],
+  "Invalid licence upload": [
+    "Hibás licencfeltöltés",
+    "Ugyldig licensupload",
+    "Ungültiger Lizenz-Upload",
+  ],
+  "Licence does not cover this product": [
+    "A licenc nem erre a termékre szól",
+    "Licensen dækker ikke dette produkt",
+    "Lizenz gilt nicht für dieses Produkt",
+  ],
+  "Licence does not match this AI Box": [
+    "A licenc nem ehhez az AI Boxhoz tartozik",
+    "Licensen passer ikke til denne AI Box",
+    "Lizenz passt nicht zu dieser AI Box",
+  ],
+  "Licence cannot be read": [
+    "A licenc nem olvasható",
+    "Licensen kan ikke læses",
+    "Lizenz kann nicht gelesen werden",
+  ],
+  "Licence is too large": ["A licenc túl nagy", "Licensen er for stor", "Lizenz ist zu groß"],
+  Holder: ["Licenctulajdonos", "Indehaver", "Lizenznehmer"],
+  Expiry: ["Lejárat", "Udløb", "Ablauf"],
+  "Grace until": ["Türelmi idő vége", "Henstand til", "Nachfrist bis"],
+  "Machine IDs": ["Gépazonosítók", "Maskin-id'er", "Gerätekennungen"],
+  "Upload licence": ["Licenc feltöltése", "Upload licens", "Lizenz hochladen"],
   // E71: video analysis and search
   "Video search": ["Videókeresés", "Videosøgning", "Videosuche"],
   "Video analysis is waiting": [

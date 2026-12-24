@@ -21,6 +21,14 @@ class SourceKitTest(unittest.TestCase):
         self.assertIn("video_service/server.py", files)
         self.assertNotIn("video_service/__pycache__/x.pyc", files)
 
+    def test_public_license_keys_are_included(self):
+        listed = b"matrix_updater/license_keys.json\0matrix_updater/product_license.py\0"
+        with mock.patch.object(pack_kit.subprocess, "check_output", return_value=listed):
+            with mock.patch.object(pack_kit.Path, "is_file", return_value=True):
+                files = pack_kit.source_files()
+        self.assertIn("matrix_updater/license_keys.json", files)
+        self.assertIn("matrix_updater/product_license.py", files)
+
     def test_video_source_is_in_archive_with_manifest_hash(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

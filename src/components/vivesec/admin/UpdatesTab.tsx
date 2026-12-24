@@ -17,6 +17,7 @@ import {
   installUpdate,
   readUpdate,
   rollbackUpdate,
+  uploadLicense,
   type UpdateState,
   type UpdateStep,
 } from "@/lib/auth/admin-client";
@@ -45,6 +46,47 @@ const NOTE_LANG: Record<Lang, "en" | "hu" | "da" | "de"> = {
   DE: "de",
 };
 
+const LICENSE_TEXT: Record<string, string> = {
+  valid: "Valid",
+  grace: "Grace period",
+  expired: "Expired",
+  not_yet_valid: "Not yet valid",
+  invalid: "Invalid",
+  missing: "Missing",
+  ok: "Licence accepted",
+  invalid_document: "Invalid licence document",
+  invalid_json: "Invalid licence JSON",
+  invalid_signature: "Invalid licence signature",
+  untrusted_key: "Untrusted signing key",
+  invalid_format: "Unknown licence format",
+  invalid_upload: "Invalid licence upload",
+  write_failed: "Licence could not be saved",
+  check_start_failed: "Licence accepted, but the update check could not be started.",
+  product_missing: "Licence does not cover this product",
+  machine_mismatch: "Licence does not match this AI Box",
+  unreadable: "Licence cannot be read",
+  too_large: "Licence is too large",
+};
+
+async function copyMachineId(value: string) {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(value);
+      return;
+    }
+  } catch {
+    // Embedded frames may not have clipboard permission.
+  }
+  const field = document.createElement("textarea");
+  field.value = value;
+  field.style.position = "fixed";
+  field.style.opacity = "0";
+  document.body.appendChild(field);
+  field.select();
+  document.execCommand("copy");
+  field.remove();
+}
+
 const seconds = (iso: string | null | undefined) => (iso ? Date.parse(iso) / 1000 : null);
 
 export function UpdatesTab() {
@@ -58,7 +100,12 @@ export function UpdatesTab() {
   const [restoreData, setRestoreData] = useState(false);
   // The last check time when "check now" was asked, until it changes.
   const [checking, setChecking] = useState<{ from: string | null } | null>(null);
+  const [uploading, setUploading] = useState<{
+    from: string | null;
+    checkedAt: string | null;
+  } | null>(null);
   const last = useRef<UpdateState | null>(null);
+  const licenseInput = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -97,9 +144,23 @@ export function UpdatesTab() {
     return () => window.clearTimeout(timer);
   }, [checking]);
 
+  useEffect(() => {
+    if (uploading && state?.license_upload?.id && state.license_upload.id !== uploading.from) {
+      if (state.license_upload.accepted && state.license_upload.reason === "ok")
+        setChecking({ from: uploading.checkedAt });
+      setUploading(null);
+    }
+  }, [uploading, state]);
+  useEffect(() => {
+    if (!uploading) return;
+    const timer = window.setTimeout(() => setUploading(null), CHECK_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [uploading]);
+
   const polling =
     restarting ||
     checking !== null ||
+    uploading !== null ||
     (state !== null && (ACTIVE.has(state.status) || state.pending !== null));
   useEffect(() => {
     if (!polling) return;
@@ -122,6 +183,20 @@ export function UpdatesTab() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const sendLicense = async (file: File) => {
+    if (file.size > 256 * 1024) {
+      setError(tm("Licence is too large"));
+      return;
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 8192)
+      binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    const from = state?.license_upload?.id ?? null;
+    const checkedAt = state?.checked_at ?? null;
+    if (await act(() => uploadLicense(btoa(binary)))) setUploading({ from, checkedAt });
   };
 
   const checkNow = async () => {
@@ -149,6 +224,7 @@ export function UpdatesTab() {
     state !== null &&
     available !== null &&
     (state.status === "ready" || state.status === "failed") &&
+    (!state.license?.required || ["valid", "grace"].includes(state.license.state)) &&
     !state.interrupted &&
     !state.pending;
   // After a failed installation the previous version runs again: going back once
@@ -162,7 +238,10 @@ export function UpdatesTab() {
   const canRollBack =
     state !== null &&
     state.last !== null &&
-    (state.status === "current" || state.status === "failed" || state.status === "broken") &&
+    (state.status === "current" ||
+      state.status === "failed" ||
+      state.status === "broken" ||
+      state.status === "blocked") &&
     !state.pending &&
     (!onlyData || state.last.data_copy);
 
@@ -225,14 +304,22 @@ export function UpdatesTab() {
                 {fill(tm("Downloading version {v}…"), { v: available.version })}
               </Notice>
             )}
-            {state.status === "blocked" && available && (
+            {state.status === "blocked" && available && state.blocked_reason !== "license" && (
               <Notice tone="warn">
                 {fill(tm("Version {v} needs version {min} installed first."), {
                   v: available.version,
-                  min: available.min_from ?? "?",
+                  min: available.min_from ?? "–",
                 })}
               </Notice>
             )}
+            {state.status === "blocked" &&
+              available &&
+              state.blocked_reason === "license" &&
+              (!state.license || !["valid", "grace"].includes(state.license.state)) && (
+                <Notice tone="warn">
+                  {fill(tm("Version {v} requires a usable licence."), { v: available.version })}
+                </Notice>
+              )}
             {state.status === "installing" && (
               <Notice tone="warn">
                 {fill(tm("Installing: {step}"), { step: tm(STEP_TEXT[state.step ?? "verify"]) })}
@@ -334,7 +421,7 @@ export function UpdatesTab() {
                 <span className="text-ink/50">
                   {fill(tm("Last update: {v}, before it: {prev}"), {
                     v: state.last.version,
-                    prev: state.last.previous ?? "?",
+                    prev: state.last.previous ?? "–",
                   })}
                 </span>
               </div>
@@ -342,6 +429,85 @@ export function UpdatesTab() {
           </div>
         )}
       </Card>
+
+      {state?.license && (state.license.required || state.license.state !== "missing") && (
+        <Card title={tm("Product licence")}>
+          <div className="space-y-3 text-xs">
+            {state.license.required && !["valid", "grace"].includes(state.license.state) && (
+              <Notice tone="warn">
+                {tm(
+                  "The AI Box keeps working but receives no updates without a usable licence, including security updates.",
+                )}
+              </Notice>
+            )}
+            {state.license.state === "grace" && state.license.grace_until && (
+              <Notice tone="warn">
+                {fill(tm("Licence grace period ends on {date}."), {
+                  date: state.license.grace_until,
+                })}
+              </Notice>
+            )}
+            <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+              <dt>{tm("State")}</dt>
+              <dd>
+                {tm(LICENSE_TEXT[state.license.state] ?? "Invalid")}
+                {state.license.state === "invalid" &&
+                  `: ${tm(LICENSE_TEXT[state.license.reason] ?? "Invalid licence document")}`}
+              </dd>
+              <dt>{tm("Holder")}</dt>
+              <dd>{state.license.licensee || "–"}</dd>
+              <dt>{tm("Expiry")}</dt>
+              <dd>{state.license.expires ?? tm("No expiry")}</dd>
+              {state.license.grace_until && (
+                <>
+                  <dt>{tm("Grace until")}</dt>
+                  <dd>{state.license.grace_until}</dd>
+                </>
+              )}
+              <dt>{tm("Machine IDs")}</dt>
+              <dd className="space-y-1">
+                {state.license.machine_ids.map((id) => (
+                  <div key={id} className="flex items-center gap-2">
+                    <span className="break-all font-mono">{id}</span>
+                    <Button onClick={() => void copyMachineId(id)}>{tm("Copy")}</Button>
+                  </div>
+                ))}
+              </dd>
+            </dl>
+            {uploading && <Notice tone="warn">{tm("Waiting for the updater…")}</Notice>}
+            {state.license_upload && !state.pending && !uploading && (
+              <Notice
+                tone={
+                  !state.license_upload.accepted
+                    ? "error"
+                    : state.license_upload.reason === "check_start_failed"
+                      ? "warn"
+                      : "ok"
+                }
+              >
+                {tm(LICENSE_TEXT[state.license_upload.reason] ?? "Invalid licence document")}
+              </Notice>
+            )}
+            <input
+              ref={licenseInput}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) void sendLicense(file);
+              }}
+            />
+            <Button
+              disabled={busy || !!state.pending || !!uploading}
+              onClick={() => licenseInput.current?.click()}
+            >
+              {tm("Upload licence")}
+            </Button>
+          </div>
+        </Card>
+      )}
 
       {state && state.history.length > 0 && (
         <Card title={tm("History")} icon={<History className="h-4 w-4" />}>
@@ -394,7 +560,7 @@ export function UpdatesTab() {
 
       {confirm === "rollback" && state?.last && (
         <Dialog
-          title={fill(tm("Go back to version {v}?"), { v: state.last.previous ?? "?" })}
+          title={fill(tm("Go back to version {v}?"), { v: state.last.previous ?? "–" })}
           onClose={() => setConfirm(null)}
           footer={
             <>
