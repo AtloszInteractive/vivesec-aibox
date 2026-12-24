@@ -25,8 +25,10 @@
 MATRIX_OLLAMA_URL=http://127.0.0.1:11434
 # Unset: the one MATRIX_GEN_MODEL needs. A release kit brings its own.
 #MATRIX_OLLAMA_IMAGE=ollama/ollama:0.40.18
+# Build Spark only: when set, pack_release.py packs vLLM instead of Ollama (digest required).
+#MATRIX_VLLM_IMAGE=vllm/vllm-openai@sha256:c534500999cf8deb479e2951b207196cc1ad692f49007501c7d6de431f9ab258
 # Where a release's pinned models come from when neither the box nor the stick holds them
-# (own only): registry (default) downloads them from the registry the model is named after,
+# (own only): registry (default) downloads from Ollama or the pinned Hugging Face revision,
 # resumable; http(s)://host/path a copy of a stick's models/ folder on a web server;
 # off only from the stick. Every file is checked against the signed kit's pins first.
 #MATRIX_MODEL_SOURCE=registry

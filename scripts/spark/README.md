@@ -22,19 +22,50 @@ adapter ──▶ clamav :3310          ui :8080 (loopback; the web front on :84
 adapter ──▶ deck renderer :8086 (vivesec-deck-render, LibreOffice; MATRIX_DECK_RENDER=on)
 ```
 
-## Model-server migration status
+## Preparing a vLLM release (model store and packer)
 
-A kit without `model_server` continues to use Ollama. This installer does not yet
-install vLLM: it rejects a kit requesting it, and the release packer rejects a
-nonempty `MATRIX_VLLM_IMAGE` rather than producing an Ollama release by mistake.
-Do not publish or install a vLLM release with this kit.
+This kit can pack vLLM models and an image, but its installer still refuses a
+`model_server=vllm` kit until the server integration arrives. Do not deploy the
+vLLM release to a box using this installer. Existing releases without this field
+continue to use Ollama.
+
+On the build Spark, download each pinned revision into its own local folder
+(`hf download <repo> --revision <revision> --local-dir <folder>`), then:
+
+```bash
+sudo python3 pack_vllm_models.py add qwen4:35b-a3b <qwen-folder>
+sudo python3 pack_vllm_models.py add bge-m3 <bge-folder>
+python3 pack_vllm_models.py list
+```
+
+The revisions are `00b1f612ea8c24739c2fc38d010d92ce54349e22` for
+`nvidia/Qwen4-35B-A3B-NVFP4` and `5617a9f61b028005a4858fdac845db406aefb181`
+for `BAAI/bge-m3`. Import checks the whole snapshot against the Hugging Face
+revision, ignoring `.cache/` and bge's `onnx/` and `imgs/`. `--offline` is an
+explicit trust of the local folder, without that check. The content-addressed
+store is `/var/lib/vivesec-matrix-models`, outside the vault; each model mount
+is an exact, pinned tree of read-only blob hard links. No model is deleted on a
+server switch.
+
+Set `MATRIX_GEN_MODEL=qwen4:35b-a3b`, `MATRIX_EMBED_MODEL=bge-m3` and the
+build-only `MATRIX_VLLM_IMAGE=<name>@sha256:<digest>` in the build Spark's
+`matrix.conf`, then run `pack_release.py --version <version> --min-from
+<preparatory-version> --out <directory> --notes-en <notes>`. The release carries
+`vivesec-vllm`, not `vivesec-ollama`, pins both manifests, and declares
+`compat.reindex=true`. The preparatory version must be installed everywhere first:
+it knows how to prefetch the models before an update.
+
+`pack_models.py --kit <kit> --out <stick>/models` copies the pinned model blobs.
+The same stick can hold Ollama and vLLM models. Use exFAT or ext4, not FAT32:
+the largest file is over 20 GB. `MATRIX_MODEL_SOURCE=registry` fetches the
+pinned Hugging Face revision over HTTPS; an HTTP(S) mirror serves the usual
+`blobs/sha256-<hash>` layout; `off` requires the stick. Downloads resume and
+are checked before use.
 
 The RAG distinguishes `ollama:<model>` and `openai:<model>` indexes. Switching
-the embedding API in either direction makes an existing incompatible corpus
-return an embedding conflict for searches and ingest; it does not automatically
-rebuild the corpus. An index created with an earlier OpenAI client may have been
-labelled `ollama:<model>`; its provenance cannot be inferred from that label and
-it must be rebuilt before use with Ollama.
+the embedding API makes an incompatible corpus return an embedding conflict
+until rebuilt. An index created with an older OpenAI client may have been
+labelled `ollama:<model>`; its provenance cannot be inferred from that label.
 
 ## Next to the Dokumentum AI
 

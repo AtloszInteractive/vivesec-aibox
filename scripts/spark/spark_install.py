@@ -98,10 +98,12 @@ import tarfile
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 import zipfile
 from pathlib import Path
 
 from firewall_lan import LAN_SET, lan_addresses, lan_networks, set_commands
+import vllm_models
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 KIT = SRC.parent
@@ -169,6 +171,8 @@ OLLAMA_DIR = Path("/var/lib/vivesec-matrix-ollama")
 # A release's models, copied from its USB stick by aibox-usb.sh (same disk as OLLAMA_DIR):
 # nothing in it is trusted until the ollama phase checked it against the signed kit.
 OLLAMA_INCOMING = Path("/var/lib/vivesec-matrix-ollama.incoming")
+VLLM_DIR = vllm_models.VLLM_DIR
+VLLM_INCOMING = vllm_models.VLLM_INCOMING
 OLLAMA_PULL_TIMEOUT = 6 * 3600
 # MATRIX_MODEL_SOURCE: where a release's pinned models come from when neither the box nor its stick
 # holds them. registry: the registry the model is named after (registry.ollama.ai); an http(s):// URL:
@@ -1214,13 +1218,21 @@ def model_pin(models_dir, name):
     """What a release kit records of a model: its manifest by hash (and its text, so a box can download
     the blobs it names); the manifest names its blobs by hash."""
     manifest = Path(models_dir) / "manifests" / model_manifest(name)
-    if not manifest.is_file():
+    if not manifest.is_file() or (model_manifest(name).startswith("huggingface.co/") and manifest.is_symlink()):
         raise InstallError("%s is not in %s" % (name, models_dir))
     data = manifest.read_bytes()
     blobs = manifest_blobs(data)
+    huggingface = model_manifest(name).startswith("huggingface.co/")
+    if huggingface:
+        try:
+            vllm_models.model_dir({"manifest": model_manifest(name)})
+            vllm_models.entries(data)
+        except ValueError as exc:
+            raise InstallError(str(exc)) from exc
     for blob, size in blobs:
         path = Path(models_dir) / "blobs" / blob
-        if not path.is_file() or path.stat().st_size != size:
+        if (not path.is_file() or path.stat().st_size != size or
+                (huggingface and (path.is_symlink() or file_sha256(path) != blob[7:]))):
             raise InstallError("%s lacks its blob %s in %s" % (name, blob, models_dir))
     return {"name": name, "manifest": model_manifest(name), "sha256": hashlib.sha256(data).hexdigest(),
             "bytes": sum(size for _, size in blobs), "manifest_json": data.decode("utf-8")}
@@ -1239,14 +1251,44 @@ def kit_models(info):
         if text is not None and (not isinstance(text, str)
                                  or hashlib.sha256(text.encode("utf-8")).hexdigest() != entry["sha256"]):
             raise InstallError("KIT.json: the manifest text of %s does not match its hash" % entry["name"])
+        if entry["manifest"].startswith("huggingface.co/"):
+            try:
+                vllm_models.model_dir(entry)
+                if text is None:
+                    raise ValueError("a Hugging Face model needs its pinned manifest")
+                rows = vllm_models.entries(text)
+                if sum(row["size"] for row in rows) != entry["bytes"]:
+                    raise ValueError("manifest byte count differs from the pin")
+            except ValueError as exc:
+                raise InstallError("KIT.json: %s" % exc) from exc
         models.append(entry)
     return models
+
+
+def is_huggingface(pin):
+    return pin["manifest"].split("/", 1)[0] == "huggingface.co"
+
+
+def model_dirs(pin):
+    return (VLLM_DIR, VLLM_INCOMING) if is_huggingface(pin) else (OLLAMA_DIR, OLLAMA_INCOMING)
+
+
+def model_blob_url(pin, source, data, blob):
+    if is_huggingface(pin) and source == MODEL_SOURCE_REGISTRY:
+        _, org, repo, revision = pin["manifest"].split("/")
+        rows = vllm_models.entries(data)
+        path = next((row["path"] for row in rows if row["digest"].replace(":", "-") == blob), None)
+        if path is None:
+            raise InstallError("blob is not in the model manifest")
+        return "https://huggingface.co/%s/%s/resolve/%s/%s" % (
+            org, repo, revision, urllib.parse.quote(path, safe="/"))
+    return model_urls(pin, source)[1] + blob.split("-", 1)[1]
 
 
 def model_in_place(models_dir, pin):
     """The pinned manifest is installed and its blobs have their sizes (each was hashed when placed)."""
     manifest = Path(models_dir) / "manifests" / pin["manifest"]
-    if not manifest.is_file():
+    if not manifest.is_file() or (is_huggingface(pin) and manifest.is_symlink()):
         return False
     data = manifest.read_bytes()
     if hashlib.sha256(data).hexdigest() != pin["sha256"]:
@@ -1254,6 +1296,8 @@ def model_in_place(models_dir, pin):
     for blob, size in manifest_blobs(data):
         path = Path(models_dir) / "blobs" / blob
         if not path.is_file() or path.stat().st_size != size:
+            return False
+        if is_huggingface(pin) and (path.is_symlink() or file_sha256(path) != blob[7:]):
             return False
     return True
 
@@ -1268,6 +1312,11 @@ def place_model(pin, source, target, move=False):
     data = manifest.read_bytes()
     if hashlib.sha256(data).hexdigest() != pin["sha256"]:
         raise InstallError("the manifest of %s in %s is not the release's" % (pin["name"], source))
+    if is_huggingface(pin):
+        try:
+            vllm_models.entries(data)
+        except ValueError as exc:
+            raise InstallError(str(exc)) from exc
     (target / "blobs").mkdir(parents=True, exist_ok=True)
     placed = 0
     for blob, size in manifest_blobs(data):
@@ -1376,7 +1425,14 @@ class connections_in_turn:
         return False
 
 
-def download_blob(url, part, size, report=None):
+class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
+            raise InstallError("model registry redirect must use HTTPS")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download_blob(url, part, size, report=None, https_only=False):
     """`url` into `part` until it holds `size` bytes, continuing what an earlier try (or run) left there."""
     error = None
     for attempt in range(1, MODEL_DOWNLOAD_TRIES + 1):
@@ -1388,7 +1444,11 @@ def download_blob(url, part, size, report=None):
             return
         request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
         try:
-            with urllib.request.urlopen(request, timeout=MODEL_DOWNLOAD_TIMEOUT) as response:
+            opener = urllib.request.build_opener(HttpsOnlyRedirect()) if https_only else None
+            if https_only and urllib.parse.urlsplit(url).scheme.lower() != "https":
+                raise InstallError("model registry URL must use HTTPS")
+            open_url = opener.open if opener else urllib.request.urlopen
+            with open_url(request, timeout=MODEL_DOWNLOAD_TIMEOUT) as response:
                 if have and response.status != 206:
                     have = 0  # the server does not continue a download: from the start
                 with open(part, "ab" if have else "wb") as handle:
@@ -1431,7 +1491,8 @@ def fetch_model(pin, source, target=None, installed=None):
     """Download a pinned model from MATRIX_MODEL_SOURCE into `target` (an Ollama models folder,
     OLLAMA_INCOMING), each blob checked by its sha256; blobs `installed` (OLLAMA_DIR) holds are not
     fetched again. place_model checks everything against the pin once more. Returns the bytes fetched."""
-    target, installed = Path(target or OLLAMA_INCOMING), Path(installed or OLLAMA_DIR)
+    default_installed, default_target = model_dirs(pin)
+    target, installed = Path(target or default_target), Path(installed or default_installed)
     if source == "off":
         raise InstallError("%s (%d GB) of this release is not on the box and MATRIX_MODEL_SOURCE=off: copy the "
                            "models from the release's USB stick (sudo bash aibox-usb.sh models)"
@@ -1442,15 +1503,17 @@ def fetch_model(pin, source, target=None, installed=None):
 
 def _fetch_model(pin, source, target, installed):
     data = pinned_manifest(pin, source)
-    blob_url = model_urls(pin, source)[1]
     (target / "blobs").mkdir(parents=True, exist_ok=True)
     os.chmod(target, 0o700)
 
     def held(folder, blob, size):
         path = folder / "blobs" / blob
-        return not path.is_symlink() and path.is_file() and path.stat().st_size == size
+        return (not path.is_symlink() and path.is_file() and path.stat().st_size == size
+                and (not is_huggingface(pin) or file_sha256(path) == blob[7:]))
     missing = [(blob, size) for blob, size in manifest_blobs(data)
                if not held(target, blob, size) and not held(installed, blob, size)]
+    if is_huggingface(pin):
+        missing = list(dict.fromkeys(missing))
     partial = sum((target / "blobs" / ("." + blob + ".download")).stat().st_size
                   for blob, _ in missing if (target / "blobs" / ("." + blob + ".download")).is_file())
     need = sum(size for _, size in missing) - partial
@@ -1461,8 +1524,14 @@ def _fetch_model(pin, source, target, installed):
     for blob, size in missing:
         digest = blob.split("-", 1)[1]
         part = target / "blobs" / ("." + blob + ".download")
-        log("MODEL_DOWNLOAD %s %s (%d MB) from %s" % (pin["name"], blob[:19], size >> 20, blob_url.split("/")[2]))
-        download_blob(blob_url + digest, part, size, download_progress(pin["name"], size))
+        if is_huggingface(pin) and part.is_symlink():
+            raise InstallError("model download staging file is a symlink: %s" % part)
+        url = model_blob_url(pin, source, data, blob)
+        log("MODEL_DOWNLOAD %s %s (%d MB) from %s" % (pin["name"], blob[:19], size >> 20, url.split("/")[2]))
+        if is_huggingface(pin) and source == MODEL_SOURCE_REGISTRY:
+            download_blob(url, part, size, download_progress(pin["name"], size), https_only=True)
+        else:
+            download_blob(url, part, size, download_progress(pin["name"], size))
         if file_sha256(part) != digest:
             part.unlink()
             raise InstallError("%s: blob %s from %s is damaged (sha256); run again to download it anew"
@@ -1479,8 +1548,21 @@ def _fetch_model(pin, source, target, installed):
 
 def model_staged(pin, folder=None):
     """The pinned manifest waits in OLLAMA_INCOMING (from a stick or a download)."""
-    manifest = Path(folder or OLLAMA_INCOMING) / "manifests" / pin["manifest"]
-    return manifest.is_file() and hashlib.sha256(manifest.read_bytes()).hexdigest() == pin["sha256"]
+    installed, incoming = model_dirs(pin)
+    incoming = Path(folder or incoming)
+    manifest = incoming / "manifests" / pin["manifest"]
+    if not manifest.is_file() or (is_huggingface(pin) and manifest.is_symlink()):
+        return False
+    data = manifest.read_bytes()
+    if hashlib.sha256(data).hexdigest() != pin["sha256"]:
+        return False
+    if is_huggingface(pin):
+        for blob, size in manifest_blobs(data):
+            paths = [root / "blobs" / blob for root in (incoming, installed)]
+            if not any(not p.is_symlink() and p.is_file() and p.stat().st_size == size
+                       and file_sha256(p) == blob[7:] for p in paths):
+                return False
+    return True
 
 
 def fetch_release_models(conf, kit_tgz=None):
@@ -1495,18 +1577,23 @@ def fetch_release_models(conf, kit_tgz=None):
             raise InstallError("%s is not a release kit: %s" % (kit_tgz, e))
     else:
         info = kit_info()
-    require_supported_model_server(info)
+    if info.get("model_server", "ollama") not in ("ollama", "vllm"):
+        raise InstallError("unsupported KIT.json model_server %r" % info.get("model_server"))
+    if info.get("model_server") == "vllm" and (conf["MATRIX_OLLAMA"] != "own"
+                                                    or conf.get("MATRIX_PARTNER", "present") != "absent"):
+        raise InstallError("a vLLM release requires MATRIX_OLLAMA=own and MATRIX_PARTNER=absent")
     pins = kit_models(info)
     if conf["MATRIX_OLLAMA"] != "own" or not pins:
         log("MODELS_NONE (%s)" % ("MATRIX_OLLAMA=shared" if pins else "this kit pins no models"))
         return
     for pin in pins:
-        if model_in_place(OLLAMA_DIR, pin) or model_staged(pin):
+        if model_in_place(model_dirs(pin)[0], pin) or model_staged(pin):
             log("MODEL_PRESENT %s" % pin["name"])
             continue
         fetched = fetch_model(pin, conf["MATRIX_MODEL_SOURCE"])
         log("MODEL_FETCHED %s (%d MB downloaded)" % (pin["name"], fetched >> 20))
-    log("MODELS_READY %s in %s" % (", ".join(pin["name"] for pin in pins), OLLAMA_INCOMING))
+    log("MODELS_READY %s in %s" % (", ".join(pin["name"] for pin in pins),
+                                    ", ".join(sorted({str(model_dirs(pin)[1]) for pin in pins}))))
 
 
 def release_image(name, image_id):
@@ -1819,17 +1906,23 @@ def ollama_pull(url, model):
 
 
 def place_release_models(pins, source):
-    """The models a release pins, from the box, from what aibox-usb.sh brought from the stick (or
-    downloaded), else downloaded now from MATRIX_MODEL_SOURCE."""
+    """Place the release's verified model blobs in their server-specific stores."""
+    incoming_used = set()
     for pin in pins:
-        if model_in_place(OLLAMA_DIR, pin):
-            continue
-        if not model_staged(pin):
-            log("OLLAMA_MODEL_DOWNLOAD %s (%d GB) from %s" % (pin["name"], pin["bytes"] >> 30, source))
-            fetch_model(pin, source)
-        log("OLLAMA_MODEL_IMPORT %s (%d GB, every file checked against the kit)" % (pin["name"], pin["bytes"] >> 30))
-        place_model(pin, OLLAMA_INCOMING, OLLAMA_DIR, move=True)
-    shutil.rmtree(OLLAMA_INCOMING, ignore_errors=True)
+        installed, incoming = model_dirs(pin)
+        incoming_used.add(incoming)
+        if not model_in_place(installed, pin):
+            if not model_staged(pin):
+                log("%s_MODEL_DOWNLOAD %s (%d GB) from %s" %
+                    ("VLLM" if is_huggingface(pin) else "OLLAMA", pin["name"], pin["bytes"] >> 30, source))
+                fetch_model(pin, source)
+            log("%s_MODEL_IMPORT %s (%d GB, every file checked against the kit)" %
+                ("VLLM" if is_huggingface(pin) else "OLLAMA", pin["name"], pin["bytes"] >> 30))
+            place_model(pin, incoming, installed, move=True)
+        if is_huggingface(pin):
+            vllm_models.materialize(pin, installed)
+    for incoming in incoming_used:
+        shutil.rmtree(incoming, ignore_errors=True)
 
 
 def phase_ollama(conf):

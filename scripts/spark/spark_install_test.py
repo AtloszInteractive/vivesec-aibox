@@ -2137,12 +2137,14 @@ class UnsupportedModelServerTest(unittest.TestCase):
             with self.subTest(server=server), self.assertRaisesRegex(si.InstallError, "model_server"):
                 si.require_supported_model_server({"model_server": server})
 
-    def test_prefetch_refuses_unsupported_kit_before_fetching(self):
-        with mock.patch.object(si, "kit_info", return_value={"model_server": "vllm"}), \
+    def test_prefetch_accepts_vllm_but_rejects_an_unknown_server(self):
+        with mock.patch.object(si, "kit_info", return_value={"model_server": "vllm", "models": []}), \
                 mock.patch.object(si, "fetch_model") as fetch:
+            si.fetch_release_models({"MATRIX_OLLAMA": "own", "MATRIX_PARTNER": "absent"})
+            fetch.assert_not_called()
+        with mock.patch.object(si, "kit_info", return_value={"model_server": "unknown"}):
             with self.assertRaisesRegex(si.InstallError, "model_server"):
                 si.fetch_release_models({"MATRIX_OLLAMA": "own"})
-            fetch.assert_not_called()
 
 
 if __name__ == "__main__":

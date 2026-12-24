@@ -139,8 +139,10 @@ class UnsupportedVllmReleaseTest(unittest.TestCase):
             pr.check_model_server_request({"MATRIX_VLLM_IMAGE": "vllm/vllm-openai:nightly"}, "26.12.1")
         with self.assertRaisesRegex(SystemExit, "--min-from"):
             pr.check_model_server_request({"MATRIX_VLLM_IMAGE": pin}, None)
-        with self.assertRaisesRegex(SystemExit, "not implemented"):
-            pr.check_model_server_request({"MATRIX_VLLM_IMAGE": pin}, "26.12.1")
+        self.assertTrue(pr.check_model_server_request({"MATRIX_VLLM_IMAGE": pin}, "26.12.1"))
+        images = pr.public_images({"MATRIX_VLLM_IMAGE": pin})
+        self.assertEqual(images["vivesec-vllm"], pin)
+        self.assertNotIn("vivesec-ollama", images)
 
 
 if __name__ == "__main__":

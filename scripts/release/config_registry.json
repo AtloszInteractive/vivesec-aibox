@@ -2325,6 +2325,23 @@
       "image_default": "0.0.0.0"
     },
     {
+      "name": "RAG_REEMBED",
+      "component": "rag",
+      "category": "storage",
+      "type": "enum",
+      "default": "auto",
+      "allowed": "auto | off",
+      "values": [
+        "auto",
+        "off"
+      ],
+      "fail_safe": "Unknown values disable automatic conversion (off).",
+      "impact": "SQLite only: re-embeds an existing corpus when the same model switches between Ollama and OpenAI; JSON indexes continue to report conflicts.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "RAG_INDEX_PATH",
       "component": "rag",
       "category": "storage",
@@ -6770,8 +6787,8 @@
       "type": "string",
       "default": "",
       "allowed": "empty, or an image name pinned with @sha256:<64 lowercase hex>",
-      "fail_safe": "A nonempty value stops the release packer; vLLM release packaging is not implemented yet.",
-      "impact": "Build-Spark request for a vLLM release; never silently produces an Ollama release.",
+      "fail_safe": "A missing digest or --min-from stops vLLM release packing; the installer refuses vLLM until its server integration is available.",
+      "impact": "Build-Spark-only vLLM image pinned by digest; selects a vLLM release instead of Ollama.",
       "change": "install",
       "secret": false,
       "internal": false
