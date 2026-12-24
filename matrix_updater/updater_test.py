@@ -518,13 +518,13 @@ class UpdateChainTest(unittest.TestCase):
         self.assertEqual(len([c for c in host.commands if c[:2] == ["docker", "load"]]), 2)
 
     def offline_stick(self, version):
-        """matrix-offline/ as pack_usb.py --offline writes it from the repository."""
+        """offline/ as pack_usb.py --offline writes it from the repository."""
         release = pack_usb.repo_release(self.repo, version)
         stick = self.base / ("offline-" + version)
         for path, name in pack_usb.offline_copies(release, None):
             (stick / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, stick / name)
-        return release["kit"], stick / "matrix-offline"
+        return release["kit"], stick / "offline"
 
     def test_an_offline_stick_installs_without_the_channel_and_is_checked_like_it(self):
         self.release("26.11.1")
