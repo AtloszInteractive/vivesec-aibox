@@ -654,6 +654,59 @@ closed for other stores. Only `/api/v1/ui/store/upload` gets the video byte
 limit plus 1 MiB; other routes retain 64 MiB. Uploads are streamed, and video
 playback has a longer proxy timeout.
 
+### ViveFlow (`MATRIX_SUPERAGENT`)
+
+`MATRIX_SUPERAGENT=on` runs ViveFlow, AI1Q's SuperAgent, unchanged, in the container
+`vivesec-superagent`. `off` (the default) removes it and keeps its data in
+`/var/lib/vivesec-matrix/superagent`. It needs a vLLM release (its tool calls are only
+tested there), the image `vivesec-superagent`, and in `/etc/vivesec-matrix/superagent/`:
+
+| File | What |
+| --- | --- |
+| `license.json` | AI1Q's licence; it names the brand, so without the brand folder it is invalid |
+| `brand/` | the `vivesec` brand: `brand.json` and its pictures |
+| `brave-search.key` | only for the web search: the customer's own Brave Search key |
+
+The container has `network none`, a read-only root, no capabilities, 8 GB of memory and
+512 processes at most. `vivesec-matrix-superagent.service` (`viveflow_relay.py`) starts it
+and is its only way in and out: `127.0.0.1:MATRIX_SUPERAGENT_PORT` (8089) reaches the
+program, and the program reaches the chat, embedding and model-list routes of the GPU
+gate, always as class `task`. It does not reach the adapters, the RAG or the network.
+After a rollback to a release without ViveFlow the relay stops the container.
+
+The installer writes its own part of the program's `config.json` at every run (model,
+context size, web search) and leaves the rest; the first run starts from AI1Q's delivered
+settings (`viveflow-defaults.json`, without its secrets and addresses). The delivered password, integration key
+and Brave key are never used: the box makes its own (`secrets/superagent-*.key`), and the
+emergency administrator is `viveflow-breakglass`, so an `admin` of the box does not
+collide with it. Nothing publishes the port on the network yet, and the box's users are
+not signed in to it yet.
+
+#### Web search (`MATRIX_SUPERAGENT_WEB_SEARCH`)
+
+Off by default: ViveFlow then has no internet at all. To turn it on for a customer, with
+the customer's own key (never the one in AI1Q's package):
+
+```bash
+sudo install -m 600 /dev/null /etc/vivesec-matrix/superagent/brave-search.key
+sudoedit /etc/vivesec-matrix/superagent/brave-search.key     # one line: the key
+# matrix.conf: MATRIX_SUPERAGENT_WEB_SEARCH=on
+sudo python3 spark_install.py --only superagent
+```
+
+A missing or malformed key stops the installation; an unknown value of the setting is off.
+On opens one address, `api.search.brave.com:443`: the relay checks the name the TLS
+connection asks for and refuses an address of the box or its network. The program's own
+settings pages cannot open more, because the network decides. So ViveFlow sees Brave's
+result list with its excerpts but **cannot open the pages found**. The search terms, which
+the model writes from the user's request and may take from an attached document, leave the
+box: tell the customer before turning it on. `verify` makes one real search; when Brave
+does not answer or refuses the key it warns and the installation stands. Turning it off
+takes the key out of the program's settings; delete the key file as well.
+
+ViveFlow's own settings page shows the key in clear to a ViveFlow administrator: give that
+role only to people who may know the customer's key.
+
 ### Time zone (`MATRIX_TIMEZONE`)
 
 Everything that follows the clock runs in the box's own zone: the schedules and their

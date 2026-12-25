@@ -7623,6 +7623,45 @@
       "internal": false
     },
     {
+      "name": "MATRIX_SUPERAGENT",
+      "component": "install",
+      "category": "install",
+      "type": "string",
+      "default": "off",
+      "allowed": "on | off",
+      "fail_safe": "Anything else stops the installation, as does a release without a vLLM model server, the ViveFlow image, the licence or the brand folder.",
+      "impact": "Runs ViveFlow (AI1Q's SuperAgent) in a container without a network, on the box's loopback. Turning it off removes the program but keeps its data.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_SUPERAGENT_PORT",
+      "component": "install",
+      "category": "network",
+      "type": "int",
+      "default": "8089",
+      "allowed": "1024-65535, unique, loopback",
+      "fail_safe": "An invalid, reserved or duplicate port stops the installation.",
+      "impact": "Loopback port of ViveFlow (viveflow_relay.py).",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "MATRIX_SUPERAGENT_WEB_SEARCH",
+      "component": "install",
+      "category": "network",
+      "type": "string",
+      "default": "off",
+      "allowed": "on | off",
+      "fail_safe": "Anything else is off. On without a usable key in /etc/vivesec-matrix/superagent/brave-search.key (root, 0600) stops the installation.",
+      "impact": "Lets ViveFlow reach the Brave search (api.search.brave.com:443) with the customer's own key, and no other address. The search terms, which the model writes from the user's request, then leave the box. Off: ViveFlow has no internet at all.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "MATRIX_UPDATE_URL",
       "component": "install",
       "category": "install",

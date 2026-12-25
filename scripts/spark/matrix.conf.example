@@ -86,6 +86,16 @@ MATRIX_NUM_CTX=65536
 #MATRIX_CLAMAV_PORT=3310
 #MATRIX_GATEWAY_PORT=18476
 
+# --- ViveFlow (AI1Q's SuperAgent) ----------------------------------------------
+# on needs a vLLM release with the ViveFlow image, and in /etc/vivesec-matrix/superagent/
+# license.json and brand/ (README "ViveFlow"). off (default) removes it, its data stays.
+#MATRIX_SUPERAGENT=off
+#MATRIX_SUPERAGENT_PORT=8089
+# off (default): no internet at all. on: the Brave web search and nothing else, with the
+# customer's OWN key in /etc/vivesec-matrix/superagent/brave-search.key (root, 0600; never
+# here). The search terms then leave the box. Changing it: --only superagent.
+#MATRIX_SUPERAGENT_WEB_SEARCH=off
+
 # --- ViVeSecBox tunnel front --------------------------------------------------
 # off          no front: the gateway runs, nothing listens on the network
 # files        certificate, key and the ViVeSecBox CA in /etc/vivesec-matrix/tunnel-pki/
