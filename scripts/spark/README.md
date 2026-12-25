@@ -94,8 +94,8 @@ freeing old model memory, available unified memory must cover both configured
 fractions of total memory plus 2 GiB. It starts embeddings, waits for `/health`,
 then starts generation and waits. Readiness aborts immediately on an exit or
 restart, with the last 30 log lines. Both `/v1/models` names, a one-token chat,
-a strict JSON-schema chat and one finite **1024-dimensional** embedding must
-pass. Only then is the supervisor enabled. Already running containers with the
+a strict JSON-schema chat, a tool call (`--tool-call-parser qwen4`) and one finite
+**1024-dimensional** embedding must pass. Only then is the supervisor enabled. Already running containers with the
 same image, arguments and manifest pins are kept, not restarted.
 
 Any startup/probe/unit failure, `KeyboardInterrupt` or `SystemExit` removes the

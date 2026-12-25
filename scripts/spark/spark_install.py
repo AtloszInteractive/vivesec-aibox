@@ -2132,7 +2132,8 @@ def vllm_container_spec(conf, served, pin):
         command += ["--no-enable-prefix-caching"]
     else:
         command += ["--trust-remote-code", "--enable-prefix-caching", "--disable-flashinfer-autotune",
-                    "--reasoning-parser", "qwen4", "--max-model-len", str(conf["MATRIX_LLM_MAX_LEN"]),
+                    "--reasoning-parser", "qwen4", "--tool-call-parser", "qwen4",
+                    "--max-model-len", str(conf["MATRIX_LLM_MAX_LEN"]),
                     "--max-num-seqs", str(conf["MATRIX_LLM_MAX_SEQS"]), "--max-num-batched-tokens", "8192",
                     "--scheduling-policy", "priority", "--kv-cache-dtype", "nvfp4",
                     "--attention-config.indexer_kv_dtype", "fp8",
@@ -2173,7 +2174,7 @@ WantedBy=multi-user.target
 
 
 def vllm_probes(conf, llm_url=None, embedding_url=None):
-    """Check both served names and the measured text, JSON-schema and embedding interfaces."""
+    """Check both served names and the measured text, JSON-schema, tool-call and embedding interfaces."""
     llm = llm_url or "http://127.0.0.1:%d" % conf["MATRIX_LLM_PORT"]
     embed = "http://127.0.0.1:%d" % conf["MATRIX_EMBED_PORT"]
 
@@ -2214,6 +2215,14 @@ def vllm_probes(conf, llm_url=None, embedding_url=None):
             raise ValueError("response does not match schema")
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise InstallError("vLLM JSON-schema probe returned an invalid response") from exc
+    tool = {"type": "function", "function": {"name": "probe", "description": "Report the state.", "parameters": schema}}
+    reply = request(llm + "/v1/chat/completions", dict(common, max_tokens=256, tools=[tool], tool_choice="required"))
+    try:
+        function = reply["choices"][0]["message"]["tool_calls"][0]["function"]
+        if function["name"] != "probe" or not isinstance(json.loads(function["arguments"]), dict):
+            raise ValueError("not a call of the offered tool")
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise InstallError("vLLM tool-call probe returned an invalid response") from exc
     result = request((embedding_url or embed) + "/v1/embeddings", {"model": "bge-m3", "input": ["probe"]})
     try:
         vectors = result["data"]
@@ -5207,8 +5216,8 @@ def verify_vllm(conf, check):
         listeners = run("ss", "-Hltn", "sport = :%d" % port, check=False)
         addresses = [line.split()[3] for line in listeners.stdout.splitlines() if len(line.split()) >= 4]
         check(name + " loopback only", listeners.returncode == 0 and addresses == ["127.0.0.1:%d" % port], ", ".join(addresses))
-    for label, kwargs in (("vLLM model names, chat, JSON schema and 1024-d embedding", {}),
-                          ("GPU gate model names, JSON schema and embedding routes",
+    for label, kwargs in (("vLLM model names, chat, JSON schema, tool call and 1024-d embedding", {}),
+                          ("GPU gate model names, JSON schema, tool call and embedding routes",
                            {"llm_url": gate_url(conf), "embedding_url": gate_url(conf)})):
         try:
             vllm_probes(conf, **kwargs)
