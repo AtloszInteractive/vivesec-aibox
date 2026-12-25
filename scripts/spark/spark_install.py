@@ -2150,6 +2150,8 @@ VLLM_WATCH_TIMER = "vivesec-matrix-vllm-watch.timer"
 
 def vllm_start_unit(conf):
     # One supervisor owns both restart=no containers; bounded systemd retries avoid a crash storm.
+    # No ExecStop: Ubuntu's unattended upgrades restart services whose libraries changed (needrestart), and a
+    # restarted supervisor finds the running pair and only goes on watching it. The installer stops the containers itself.
     return """[Unit]
 Description=Matrix AI vLLM ordered startup and supervision
 Requires=docker.service
@@ -2160,7 +2162,6 @@ StartLimitBurst=3
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 -I -B {script} --embed-port {embed} --llm-port {llm} --wait {wait}
-ExecStop=-/usr/bin/docker stop -t 30 vivesec-vllm-llm vivesec-vllm-embed
 TimeoutStopSec=90
 Restart=on-failure
 RestartSec=60
@@ -2465,7 +2466,8 @@ def install_vllm_unit(conf):
     for unit in (VLLM_WATCH_UNIT, VLLM_WATCH_TIMER):
         (UNIT_DIR / unit).unlink(missing_ok=True)
     run("systemctl", "daemon-reload")
-    run("systemctl", "reset-failed", VLLM_UNIT)
+    # systemd answers 1 for a unit it has never loaded: the first installation.
+    run("systemctl", "reset-failed", VLLM_UNIT, check=False)
     run("systemctl", "enable", VLLM_UNIT)
     run("systemctl", "start", VLLM_UNIT)
     if not unit_active(VLLM_UNIT) or not unit_enabled(VLLM_UNIT):
@@ -2522,7 +2524,7 @@ def phase_vllm(conf):
                 wait_vllm(name, port, conf["MATRIX_VLLM_START_WAIT"])
         else:
             for name, port in zip(VLLM_CONTAINERS, (conf["MATRIX_EMBED_PORT"], conf["MATRIX_LLM_PORT"])):
-                # Stopping the supervisor stops its pair too; restart the kept containers in order.
+                # A release whose unit still had an ExecStop stopped the pair with it: start the kept containers in order.
                 if transaction.stopped:
                     run("docker", "start", name)
                 wait_vllm(name, port, conf["MATRIX_VLLM_START_WAIT"])

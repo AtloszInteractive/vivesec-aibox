@@ -138,10 +138,12 @@ retries after 60 s, at most 3 starts per 30 minutes (no competing Docker restart
 loop or timer). After fixing a repeated failure, use
 `systemctl reset-failed vivesec-matrix-vllm` then `systemctl start`.
 
-An administrator must **stop the unit before `docker stop`**; otherwise the
-supervisor correctly interprets the stop as a crash. The installer always does
-this during switches/updates. `matrix_updater/power.py` shuts down via systemd;
-the service's Docker ordering and `ExecStop` stop the pair before Docker exits.
+Stopping or restarting the unit leaves the two models running: Ubuntu's unattended
+upgrades restart services whose libraries changed (needrestart), and that must not
+cost a model reload. To stop vLLM by hand, **stop the unit first**, then
+`docker stop vivesec-vllm-llm vivesec-vllm-embed`; the other way round the
+supervisor takes it for a crash. The installer does both during switches and
+updates. At a shutdown Docker stops the containers itself.
 An Ollama kit disables/removes the unit, so a reboot cannot start vLLM again.
 
 ```bash

@@ -405,10 +405,11 @@ class VllmRebootTest(unittest.TestCase):
         unit = si.vllm_start_unit(conf)
         for value in ("After=docker.service", "Type=simple", "Restart=on-failure", "RestartSec=60",
                       "StartLimitIntervalSec=1800", "StartLimitBurst=3", "TimeoutStopSec=90",
-                      "ExecStop=-/usr/bin/docker stop -t 30 vivesec-vllm-llm vivesec-vllm-embed",
                       "/vllm/start.py --embed-port 8091 --llm-port 8093 --wait 600"):
             self.assertIn(value, unit)
         self.assertNotIn("RemainAfterExit", unit)
+        # needrestart restarts the supervisor after a library update: the models must go on.
+        self.assertNotIn("ExecStop", unit)
 
     def test_exit_and_restart_fail_before_http(self):
         for later in ((False, 0), (True, 1)):
@@ -577,6 +578,7 @@ class FakeModelHost:
         self.containers = {}
         self.active = set()
         self.enabled = set()
+        self.loaded = set()  # units systemd has loaded before; empty: the first installation
         self.calls = []
         self.fail_at = None
         self.interrupt = False
@@ -633,6 +635,11 @@ class FakeModelHost:
             self.add(name, image=self.IMAGE, restart=args[args.index("--restart")+1], args=args[:i], command=args[i+1:], label=label)
         elif args[:2] == ("docker", "logs"):
             output = "inference compute library=CUDA GPU"
+        elif args[:2] == ("systemctl", "reset-failed") and args[2] not in self.loaded:
+            # As systemd answers for a unit it has never loaded.
+            if kwargs.get("check", True):
+                raise si.InstallError("systemctl reset-failed %s failed (1)" % args[2])
+            return SimpleNamespace(returncode=1, stdout="", stderr="Unit %s not loaded." % args[2])
         elif args[:2] == ("systemctl", "stop"):
             self.active.discard(args[-1])
             if args[-1] == si.VLLM_UNIT:
