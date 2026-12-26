@@ -1388,7 +1388,7 @@ images, retags `:latest` of adapter, rag and ui there):
 
 ```bash
 sudo python3 pack_release.py --version 26.11.1.1 --out /var/tmp/matrix-26.11.1.1 \
-  --notes-hu "..." --notes-en "..." [--min-from 26.10.1] [--security] [--data-copy] [--reindex] [--video-image]
+  --notes-hu "..." --notes-en "..." [--min-from 26.10.1] [--security] [--data-copy] [--reindex] [--video-image] [--viveflow-image REF]
 ```
 
 For a video-enabled release, build and test `vivesec-video:latest` first, then
@@ -1396,6 +1396,14 @@ pass `--video-image`. The large optional image is downloaded only by releases
 that include it; a release without the switch does not include the image or its
 build sources. Check the image download size and available disk before rollout.
 The updater's existing check and installer time limits still apply.
+
+`--viveflow-image` takes AI1Q's image as it was delivered (checksum compared, `docker load`)
+under the name given, and ships it as `vivesec-superagent`; a vLLM release only. Before a
+new version of it goes out, look through its files for keys: the update channel's address is
+the only thing that protects them. AI1Q's licence, the brand folder and the customer's Brave
+key never go into a release; they are put on the box ("ViveFlow"). A box with
+`MATRIX_SUPERAGENT=on` needs every later release to carry the image: the preflight of one
+without it stops, and the box stays on the release it has.
 
 `YY.MM.N` is a release (stable channel) and needs a kit built at the release
 tag; `YY.MM.N.B` is a pilot or labor build. The build Spark runs its own Ollama
@@ -1442,7 +1450,8 @@ One release updates the whole machine, all or nothing:
 - its `verify` phase checks each instance (`INSTANCE_CHECKS <id> n/m` in the log),
   including that its rag, adapter and ui run the release's images; one failed check
   fails the installation, and the previous kit and images come back for all of them;
-- the data copy (`--data-copy`) holds `adapter`, `rag`, `auth`, `graph`, `neo4j` and
+- the data copy (`--data-copy`) holds `adapter`, `rag`, `auth`, `graph`, `neo4j`, `company`,
+  `superagent` (ViveFlow's accounts, chats and files, its program stopped meanwhile) and
   each instance's `instances/<id>/adapter` and `instances/<id>/rag`, taken with every
   instance stopped. A rollback with the data copy replaces only these folders (what
   they held is kept beside the copy, `backups/replaced-*`): an instance's `secrets/`

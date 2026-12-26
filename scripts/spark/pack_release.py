@@ -56,6 +56,8 @@ VERSION = re.compile(r"^(\d{2}\.\d{2}\.\d{1,3})(?:\.\d{1,4})?$")
 BUILD_ONLY = ("ui-output.tgz",)
 VIDEO_IMAGE = "vivesec-video"
 VIDEO_REF = VIDEO_IMAGE + ":latest"
+# What the installer's container settings count on (spark_install.py SUPERAGENT_OWNER, the Spark).
+VIVEFLOW_CONFIG = "arm64 %d:%d" % si.SUPERAGENT_OWNER
 
 
 def sha256(data):
@@ -85,7 +87,7 @@ def public_images(conf):
     return dict(PUBLIC_IMAGES, **{"vivesec-ollama": conf["MATRIX_OLLAMA_IMAGE"]})
 
 
-def build_images(kit_dir, src, public, video_image=False):
+def build_images(kit_dir, src, public, video_image=False, viveflow_image=None):
     """Build and tag every image as <name>:release-<stamp>; returns {name: ref}."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     si.phase_images(None)
@@ -99,6 +101,9 @@ def build_images(kit_dir, src, public, video_image=False):
     if video_image:
         # Explicitly selected, already built and tested on the build Spark.
         refs[VIDEO_IMAGE] = VIDEO_REF
+    if viveflow_image:
+        # AI1Q's image as delivered (docker load), named on the command line.
+        refs[si.SUPERAGENT_IMAGE] = viveflow_image
     for name, ref in public.items():
         si.run("docker", "pull", "-q", ref)
         refs[name] = ref
@@ -108,6 +113,15 @@ def build_images(kit_dir, src, public, video_image=False):
         si.run("docker", "tag", ref, tag)
         tagged[name] = tag
     return tagged
+
+
+def check_viveflow_image(out, ref):
+    """AI1Q's image is on this Spark, for it, and with the user the installer runs it as."""
+    result = si.run("docker", "image", "inspect", "-f", "{{.Architecture}} {{.Config.User}}", ref, check=False)
+    if result.returncode or result.stdout.strip() != VIVEFLOW_CONFIG:
+        raise SystemExit("--viveflow-image %s: expected an image for %s, found %s (docker load it first)"
+                         % (ref, VIVEFLOW_CONFIG, result.stdout.strip() or "none"))
+    check_video_space(out, ref)
 
 
 def check_video_space(out, ref=VIDEO_REF):
@@ -237,6 +251,8 @@ def main(argv=None):
     parser.add_argument("--reindex", action="store_true", help="the release rebuilds the search index")
     parser.add_argument("--video-image", action="store_true",
                         help="include the prebuilt local vivesec-video:latest image")
+    parser.add_argument("--viveflow-image", metavar="REF",
+                        help="include ViveFlow: AI1Q's image as loaded here, e.g. viveflow:1.3.20")
     for lang in ("hu", "en", "da", "de"):
         parser.add_argument("--notes-" + lang, default="")
     parser.add_argument("--notes-file", help='UTF-8 JSON {"hu": "...", "en": "..."}; wins over --notes-*')
@@ -270,9 +286,13 @@ def main(argv=None):
     public = public_images(conf)
     if args.video_image:
         check_video_space(out)
+    if args.viveflow_image:
+        if not vllm:
+            raise SystemExit("--viveflow-image needs a vLLM release (MATRIX_VLLM_IMAGE): ViveFlow does not run beside Ollama")
+        check_viveflow_image(out, args.viveflow_image)
     out.mkdir(parents=True, exist_ok=True)
     try:
-        refs = build_images(si.KIT, si.SRC, public, video_image=args.video_image)
+        refs = build_images(si.KIT, si.SRC, public, video_image=args.video_image, viveflow_image=args.viveflow_image)
     except si.InstallError as e:
         raise SystemExit("build failed: %s" % e)
     image_files = {}

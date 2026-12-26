@@ -421,6 +421,25 @@ class UpdateChainTest(unittest.TestCase):
         self.assertEqual((replaced / "instances" / "office" / "rag" / "meta.json").read_text(), "after")
         self.assertEqual(host.installers, ["26.11.1", "26.10.1-dev+4d28a33"])
 
+    def test_viveflow_s_data_is_copied_with_its_unit_stopped_and_comes_back(self):
+        self.release("26.11.1", snapshot=True)
+        chats = self.base / "data" / "superagent" / "data" / "sessions"
+        chats.mkdir(parents=True)
+        (chats / "1.json").write_text("before")
+        settings = self.settings()
+        host = FakeHost({})
+        up.check(settings, has_image=lambda _: False)
+        state = self.request(settings, host, action="install", version="26.11.1")
+        self.assertEqual(state["status"], "current", state.get("error"))
+        steps = [c for c in host.commands if up.VIVEFLOW_UNIT in c or up.VIVEFLOW_CONTAINER in c or c[0] == "cp"]
+        # The unit starts the container again within seconds: it must stop first and start last.
+        self.assertEqual([c[:2] for c in steps], [["systemctl", "stop"], ["docker", "stop"], ["cp", "-a"], ["systemctl", "start"]])
+        (chats / "1.json").write_text("after")
+        host.commands.clear()
+        self.request(settings, host, action="rollback", restore_data=True)
+        self.assertEqual((chats / "1.json").read_text(), "before")
+        self.assertEqual(host.commands[0], ["systemctl", "stop", up.VIVEFLOW_UNIT])
+
     def test_a_bad_instance_name_stops_the_install_before_anything_changes(self):
         self.release("26.11.1", snapshot=True)
         settings = self.settings(MATRIX_INSTANCES="office main")

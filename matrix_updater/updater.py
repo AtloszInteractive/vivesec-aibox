@@ -78,11 +78,15 @@ VERSION = re.compile(r"^(\d{2})\.(\d{2})\.(\d{1,3})(?:\.(\d{1,4}))?(-dev\b.*)?$"
 AGENT_VERSION = "1"
 # What a data copy holds (below ROOT), and the containers stopped while it is taken.
 # company: the company profile the instances share (spark_install.py prepare_company).
-DATA_DIRS = ("adapter", "rag", "auth", "graph", "neo4j", "company")
+# superagent: ViveFlow's accounts, chats and files; its account names are in auth, so both go together.
+DATA_DIRS = ("adapter", "rag", "auth", "graph", "neo4j", "company", "superagent")
 # The further instances' data: ROOT/instances/<id>/<dir>, copied to <copy>/instances/<id>/<dir>.
 INSTANCES = "instances"
 INSTANCE_DATA_DIRS = ("adapter", "rag")
 VIDEO_CONTAINER = "vivesec-video"
+# ViveFlow: its unit starts the container again whenever it stops, so the unit goes first.
+VIVEFLOW_UNIT = "vivesec-matrix-superagent.service"
+VIVEFLOW_CONTAINER = "vivesec-superagent"
 # The first instance (the Matrix) in a request's record; never a further instance's name.
 MAIN_INSTANCE = "main"
 # As the installer names them (spark_install.py instance_names).
@@ -154,6 +158,15 @@ def containers(instance_ids):
     def each(service):
         return ["vivesec-%s" % service] + ["vivesec-%s-%s" % (service, name) for name in instance_ids]
     return each("ui") + each("adapter") + ["vivesec-graph"] + each("rag") + ["vivesec-neo4j", "vivesec-auth"]
+
+
+def pause_viveflow(settings, host):
+    """Stop ViveFlow while its data is copied or replaced; whether it was there."""
+    if not (settings.root / "superagent").is_dir():
+        return False
+    host.run(["systemctl", "stop", VIVEFLOW_UNIT], timeout=120)
+    host.run(["docker", "stop", "-t", "60", VIVEFLOW_CONTAINER], timeout=120)
+    return True
 
 
 class Settings:
@@ -1020,6 +1033,7 @@ def take_snapshot(settings, host, version, instance_ids):
     target = backups / ("pre-%s-%s-%s" % (version, time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(3)))
     target.mkdir()
     names = containers(instance_ids)
+    viveflow = pause_viveflow(settings, host)
     for name in names:
         host.run(["docker", "stop", "-t", "60", name], timeout=120)
     try:
@@ -1030,6 +1044,9 @@ def take_snapshot(settings, host, version, instance_ids):
     finally:
         for name in reversed(names):
             host.run(["docker", "start", name], timeout=120)
+        if viveflow:
+            # Off (MATRIX_SUPERAGENT=off, data kept): there is no unit, and nothing starts.
+            host.run(["systemctl", "start", VIVEFLOW_UNIT], timeout=120)
     return str(target)
 
 
@@ -1058,6 +1075,7 @@ def restore_snapshot(settings, host, snapshot, instance_ids):
     copied = sorted({entry.parts[1] for entry in entries if entry.parts[0] == INSTANCES})
     aside = settings.root / "backups" / ("replaced-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), secrets.token_hex(3)))
     aside.mkdir(parents=True)
+    pause_viveflow(settings, host)  # the installer starts it again
     for name in containers(list(instance_ids) + [name for name in copied if name not in instance_ids]):
         host.run(["docker", "stop", "-t", "60", name], timeout=120)
     for entry in entries:
