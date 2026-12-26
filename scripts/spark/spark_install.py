@@ -68,7 +68,8 @@ Phases:
                pairs with the ViVeSecBox (pairing over plain HTTP, the rest over mutual TLS)
     superagent MATRIX_SUPERAGENT=on: ViveFlow (AI1Q's SuperAgent) in a container without a network, reached
                and served by one relay (viveflow_relay.py); MATRIX_SUPERAGENT_WEB_SEARCH=on lets it reach
-               the Brave search with the customer's own key and nothing else; off (default) removes it
+               the Brave search with the customer's own key and nothing else; off (default) removes it.
+               The web front serves it on a TLS port of its own (MATRIX_SUPERAGENT_TLS_PORT)
     tunnel     tunnel gateway + front (MATRIX_TUNNEL_PKI), optional dev firewall rule
     web        MATRIX_WEB_PORT: one HTTPS front for the local accounts of every instance (the
                matrix_app cookie, set by /_app/<name>, picks the instance); its certificate from
@@ -255,6 +256,7 @@ DEFAULTS = {
     "MATRIX_VIDEO_THREADS": "10",
     "MATRIX_SUPERAGENT": "off",
     "MATRIX_SUPERAGENT_PORT": "8089",
+    "MATRIX_SUPERAGENT_TLS_PORT": "8444",
     "MATRIX_SUPERAGENT_WEB_SEARCH": "off",
     # IANA zone of the box ("Europe/Berlin"). Empty: the host's zone stays (no guess; UTC is warned about).
     "MATRIX_TIMEZONE": "",
@@ -370,6 +372,11 @@ SUPERAGENT_OWNER = (1000, 3000)
 SUPERAGENT_ADMIN = "viveflow-breakglass"
 SUPERAGENT_SEARCH_HOST = "api.search.brave.com"
 SUPERAGENT_MODES = ("on", "off")
+# Closed on the TLS port. The integration API (only the box calls it, on loopback) and the password sign-in:
+# the box's own sign-in is the only way in, the emergency administrator uses an SSH tunnel. Then the doors
+# for other programs: their keys and tokens would outlive a user's sign-out or suspension.
+SUPERAGENT_CLOSED = (r"^/(api/integration/|api/auth/(login|oidc)|openapi\.json|docs|redoc|v1/|mcp|a2a|\.well-known/|"
+                     r"api/(device|endpoints|triggers|actions|addin)(/|$)|addin/)")
 SUPERAGENT_ABOUT = """[product]
 name = "ViveFlow"
 security_support_until = "2027-11"
@@ -777,6 +784,7 @@ def settings(conf_text="", env=None, read_instance=None, model_server="ollama"):
     firewall_settings(values)
     web_settings(values, ports, warnings)
     values["INSTANCES"] = instances_of(values, read_instance)
+    superagent_tls_port(values, warnings)
     video_settings(values)
     values["MATRIX_APP_LABELS"] = app_labels(values["MATRIX_APP_LABELS"],
                                              [instance["id"] for instance in all_instances(values)])
@@ -968,6 +976,34 @@ def web_settings(values, ports, warnings):
         addresses.extend(lan_addresses())
 
 
+def superagent_tls_port(values, warnings):
+    """MATRIX_SUPERAGENT_TLS_PORT: ViveFlow's port on the network, None when it stays on loopback (ViveFlow
+    off, the setting empty, or no web front, whose certificate and nginx it uses)."""
+    raw = values["MATRIX_SUPERAGENT_TLS_PORT"].strip()
+    values["MATRIX_SUPERAGENT_TLS_PORT"] = None
+    if values["MATRIX_SUPERAGENT"] == "off" or not raw:
+        return
+    if not values["MATRIX_WEB_PORT"]:
+        warnings.append("ViveFlow stays on loopback: its TLS port needs the web front (MATRIX_WEB_PORT)")
+        return
+    values["MATRIX_SUPERAGENT_TLS_PORT"] = port_number("", "MATRIX_SUPERAGENT_TLS_PORT", raw, taken_ports(values),
+                                                       reserved_ports(values))
+
+
+def taken_ports(values):
+    """{port: holder} of the machine's services and of every instance."""
+    keys = PORT_KEYS + (("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT") if values.get("MODEL_SERVER") == "vllm" else ())
+    taken = {port: key for key, port in values.items() if key in keys}
+    if values["MATRIX_OLLAMA_PORT"]:
+        taken[values["MATRIX_OLLAMA_PORT"]] = "MATRIX_OLLAMA_URL"
+    if values.get("MATRIX_WEB_PORT"):
+        taken[values["MATRIX_WEB_PORT"]] = "MATRIX_WEB_PORT"
+    for instance in values.get("INSTANCES", ()):
+        taken.update({instance[key]: "%s %s" % (instance["id"], key)
+                      for key in INSTANCE_PORT_KEYS + ("MATRIX_TLS_PORT",) if key in instance})
+    return taken
+
+
 def instance_names(raw):
     """MATRIX_INSTANCES: names separated by commas or blanks; a bad or doubled one stops."""
     names = [name for name in re.split(r"[\s,]+", raw.strip()) if name]
@@ -981,12 +1017,7 @@ def instance_names(raw):
 
 
 def instances_of(values, read_instance):
-    keys = PORT_KEYS + (("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT") if values.get("MODEL_SERVER") == "vllm" else ())
-    taken = {port: key for key, port in values.items() if key in keys}
-    if values["MATRIX_OLLAMA_PORT"]:
-        taken[values["MATRIX_OLLAMA_PORT"]] = "MATRIX_OLLAMA_URL"
-    if values.get("MATRIX_WEB_PORT"):
-        taken[values["MATRIX_WEB_PORT"]] = "MATRIX_WEB_PORT"
+    taken = taken_ports(values)
     instances = []
     for name in instance_names(values["MATRIX_INSTANCES"]):
         text = read_instance(name) if read_instance else None
@@ -1977,6 +2008,10 @@ def phase_preflight(conf):
         if conf["MATRIX_WEB_PORT"] in busy and not unit_active(WEB_UNIT):
             problems.append("port %d (MATRIX_WEB_PORT) is taken by something that is not %s"
                             % (conf["MATRIX_WEB_PORT"], WEB_UNIT))
+        port = conf["MATRIX_SUPERAGENT_TLS_PORT"]
+        # The web front already holds it when ViveFlow was on before.
+        if port and port in busy and not (unit_active(WEB_UNIT) and "listen %d ssl" % port in web_conf_installed()):
+            problems.append("port %d (MATRIX_SUPERAGENT_TLS_PORT) is taken by something that is not %s" % (port, WEB_UNIT))
         if conf["MATRIX_WEB_PKI"] == "files":
             for name in ("server.crt", "server.key"):
                 if not (WEB_FILES_PKI / name).is_file():
@@ -3898,6 +3933,8 @@ def firewall_rules(conf):
         rules.append((conf["MATRIX_TUNNEL_PORT"], FIREWALL_COMMENT))
     if conf.get("MATRIX_WEB_PORT"):
         rules.append((conf["MATRIX_WEB_PORT"], FIREWALL_WEB_COMMENT))
+    if conf.get("MATRIX_SUPERAGENT_TLS_PORT"):
+        rules.append((conf["MATRIX_SUPERAGENT_TLS_PORT"], "vivesec-matrix-viveflow"))
     return rules
 
 
@@ -4147,7 +4184,7 @@ def firewall_ports(conf):
             box["udp"].append(SSDP_PORT)
     if conf["MATRIX_TUNNEL_PKI"] != "off":
         box["tcp"].append(conf["MATRIX_TUNNEL_PORT"])
-    users = [conf["MATRIX_WEB_PORT"]] if conf.get("MATRIX_WEB_PORT") else []
+    users = [conf[key] for key in ("MATRIX_WEB_PORT", "MATRIX_SUPERAGENT_TLS_PORT") if conf.get(key)]
     return {"admin": {"tcp": [SSH_PORT], "udp": []}, "box": box, "users": {"tcp": users, "udp": []}}
 
 
@@ -4668,6 +4705,88 @@ def web_video_locations(conf, served):
     return upload + playback
 
 
+def web_conf_installed():
+    path = WEB_DIR / "nginx.conf"
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def web_superagent(conf, names):
+    """ViveFlow on a TLS port of its own (its pages use absolute /api addresses): the same certificate and
+    names as the web front. Only its own cookie passes, because the browser sends the cookies of every port
+    of the host. The program takes a WebSocket from any page, so a foreign Origin is refused here."""
+    port = conf.get("MATRIX_SUPERAGENT_TLS_PORT")
+    if not port:
+        return ""
+    return """    map $http_upgrade $viveflow_connection {{
+        default "";
+        ~*^websocket$ upgrade;
+    }}
+    map $cookie_superagent_token $viveflow_cookie {{
+        "" "";
+        default "superagent_token=$cookie_superagent_token";
+    }}
+    map "$request_method$http_upgrade" $viveflow_acts {{
+        GET 0;
+        HEAD 0;
+        default 1;
+    }}
+    map "$http_origin|https://$host:{port}" $viveflow_foreign {{
+        "~^\\|" 0;
+        "~^([^|]+)\\|\\1$" 0;
+        default 1;
+    }}
+    map $viveflow_acts$viveflow_foreign $viveflow_refused {{
+        11 1;
+        default 0;
+    }}
+    server {{
+        listen {port} ssl default_server;
+        server_name _;
+        return 444;
+    }}
+    server {{
+        listen {port} ssl;
+        server_name {names};
+        absolute_redirect off;
+        client_max_body_size 256m;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options SAMEORIGIN always;
+        add_header Content-Security-Policy "frame-ancestors 'self'" always;
+        add_header Referrer-Policy no-referrer always;
+        if ($viveflow_refused) {{
+            return 403;
+        }}
+        location ~* "{closed}" {{
+            return 404;
+        }}
+        # Without a session the program shows its password page; the box's own sign-in stands there instead.
+        location = /login {{
+            return 302 https://$host:{web};
+        }}
+        location / {{
+            proxy_pass http://127.0.0.1:{program};
+            proxy_http_version 1.1;
+            proxy_buffering off;
+            proxy_request_buffering off;
+            proxy_read_timeout 3600s;
+            proxy_send_timeout 3600s;
+            proxy_set_header Host "$host:{port}";
+            proxy_set_header X-Forwarded-Host "$host:{port}";
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header Forwarded "";
+            proxy_set_header Authorization "";
+            proxy_set_header Cookie $viveflow_cookie;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $viveflow_connection;
+            proxy_hide_header X-Powered-By;
+        }}
+    }}
+""".format(port=port, names=names, web=conf["MATRIX_WEB_PORT"], program=conf["MATRIX_SUPERAGENT_PORT"],
+           closed=SUPERAGENT_CLOSED)
+
+
 def web_conf(conf):
     """nginx of the box's own web UI: one TLS port for every instance, the app chosen by a cookie
     that /_app/<id> sets. It strips the integration headers: the web channel signs in with a token."""
@@ -4761,8 +4880,8 @@ http {{
             proxy_hide_header X-Powered-By;
         }}
     }}
-}}
-""".format(pki=WEB_PKI, main=main_instance(conf)["MATRIX_UI_PORT"], upstreams=upstreams, port=port, names=names,
+{superagent}}}
+""".format(pki=WEB_PKI, superagent=web_superagent(conf, names), main=main_instance(conf)["MATRIX_UI_PORT"], upstreams=upstreams, port=port, names=names,
            headers=headers, apps=apps, ca=ca, served=served, video_locations=video_locations)
 
 
@@ -4916,6 +5035,8 @@ def phase_web(conf):
         % (conf["MATRIX_WEB_PORT"], conf["MATRIX_WEB_PKI"], " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"]),
            " and any address (MATRIX_WEB_IPS unset)" if conf["WEB_IPS_AUTO"] else "",
            pem_fingerprint(WEB_PKI / "server.crt")))
+    if conf["MATRIX_SUPERAGENT_TLS_PORT"]:
+        log("WEB_VIVEFLOW https :%d" % conf["MATRIX_SUPERAGENT_TLS_PORT"])
     if conf["MATRIX_WEB_PKI"] == "own":
         log("WEB_CA users trust the box's CA once: https://<box>:%d/%s (sha256 %s)"
             % (conf["MATRIX_WEB_PORT"], WEB_CA_NAME, pem_fingerprint(WEB_TLS / "ca" / "ca.crt")
@@ -4953,7 +5074,7 @@ def tls_status(port, path, headers=None):
         return 0
 
 
-def web_request(port, path, host):
+def web_request(port, path, host, headers=None):
     """(status, headers, body) of a loopback HTTPS call to the web front with this Host; (0, {}, b"") when
     it is dropped."""
     context = ssl.create_default_context()
@@ -4961,7 +5082,7 @@ def web_request(port, path, host):
     context.verify_mode = ssl.CERT_NONE
     connection = http.client.HTTPSConnection("127.0.0.1", port, timeout=10, context=context)
     try:
-        connection.request("GET", path, headers={"Host": "%s:%d" % (host, port)})
+        connection.request("GET", path, headers=dict(headers or {}, Host="%s:%d" % (host, port)))
         response = connection.getresponse()
         body = response.read()
         return response.status, {name.lower(): value for name, value in response.getheaders()}, body
@@ -4996,6 +5117,39 @@ def verify_web(conf, check):
               status == 200 and hashlib.sha256(body).hexdigest() == expected, status)
     status = web_request(port, "/login", "unknown.invalid")[0]
     check("web front drops an unknown host name", status == 0, status)
+    if conf["MATRIX_SUPERAGENT_TLS_PORT"]:
+        verify_web_superagent(conf, host, check)
+
+
+def verify_web_superagent(conf, host, check):
+    port = conf["MATRIX_SUPERAGENT_TLS_PORT"]
+    try:
+        presented = front_certificate(port)
+    except OSError as exc:
+        check("ViveFlow TLS port :%d answers" % port, False, "%s, --only web" % type(exc).__name__)
+        return
+    check("ViveFlow TLS port presents the web front's certificate",
+          presented == pem_fingerprint(WEB_PKI / "server.crt"), presented[:16])
+    status = web_request(port, "/api/about", host)[0]
+    check("ViveFlow answers on :%d" % port, status == 200, status)
+    status, headers, _ = web_request(port, "/login", host)
+    check("ViveFlow sends a visitor to the box's own sign-in", status == 302
+          and headers.get("location", "").rstrip("/") == "https://%s:%d" % (host, conf["MATRIX_WEB_PORT"]), status)
+    seen = [web_request(port, path, host)[0] for path in ("/api/integration/users", "/api//integration/users",
+                                                          "/api/auth/login", "/v1/models", "/openapi.json")]
+    check("ViveFlow keeps its integration API, password sign-in and program access off the network",
+          set(seen) == {404}, seen)
+    # The program itself answers 403 to a WebSocket without a session, 404 when the upgrade got lost.
+    upgrade = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+               "Sec-WebSocket-Key": "dml2ZXNlYy1wcm9iZS0wMQ==", "Origin": "https://%s:%d" % (host, port)}
+    status, headers, _ = web_request(port, "/api/notifications/ws", host, upgrade)
+    check("ViveFlow WebSocket reaches the program and needs a session",
+          status == 403 and "text/plain" in headers.get("content-type", ""), status)
+    status, headers, _ = web_request(port, "/api/notifications/ws", host, dict(upgrade, Origin="https://other.invalid"))
+    check("ViveFlow WebSocket from another site is refused",
+          status == 403 and "text/html" in headers.get("content-type", ""), status)
+    status = web_request(port, "/api/about", "unknown.invalid")[0]
+    check("ViveFlow drops an unknown host name", status == 0, status)
 
 
 UPDATER_DIR = OPT / "updater"
@@ -5846,8 +6000,9 @@ def status(conf):
     print("ollama: %s %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_OLLAMA_URL"]))
     print("video: %s port=%d threads=%d" % (conf["MATRIX_VIDEO"], conf["MATRIX_VIDEO_PORT"],
                                             conf["MATRIX_VIDEO_THREADS"]))
-    print("viveflow: %s port=%d web search %s" % (conf["MATRIX_SUPERAGENT"], conf["MATRIX_SUPERAGENT_PORT"],
-                                                  conf["MATRIX_SUPERAGENT_WEB_SEARCH"]))
+    print("viveflow: %s port=%d tls=%s web search %s" % (
+        conf["MATRIX_SUPERAGENT"], conf["MATRIX_SUPERAGENT_PORT"], conf["MATRIX_SUPERAGENT_TLS_PORT"] or "off",
+        conf["MATRIX_SUPERAGENT_WEB_SEARCH"]))
     print("gpu gate: %s slots=%d max_task=%d max_background=%d grace=%ss max_wait=%ss heavy_workers=%d" % (
         gate_url(conf), conf["MATRIX_GPU_GATE_SLOTS"], conf["MATRIX_GPU_GATE_MAX_TASK"],
         conf["MATRIX_GPU_GATE_MAX_BACKGROUND"], conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"],

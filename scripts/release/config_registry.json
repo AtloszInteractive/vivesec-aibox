@@ -7649,6 +7649,19 @@
       "internal": false
     },
     {
+      "name": "MATRIX_SUPERAGENT_TLS_PORT",
+      "component": "install",
+      "category": "network",
+      "type": "int",
+      "default": "8444",
+      "allowed": "empty, or 1024-65535, unique",
+      "fail_safe": "Empty, or no web front (MATRIX_WEB_PORT): ViveFlow stays on loopback. An invalid, reserved or duplicate port stops the installation. Read only with MATRIX_SUPERAGENT=on.",
+      "impact": "ViveFlow's HTTPS port on the network, served by the web front with its certificate and names and open to MATRIX_FIREWALL_USERS. The integration API, the password sign-in and the access for other programs (API keys, MCP, webhooks) stay closed there.",
+      "change": "install",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "MATRIX_SUPERAGENT_WEB_SEARCH",
       "component": "install",
       "category": "network",

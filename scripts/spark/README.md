@@ -679,8 +679,27 @@ context size, web search) and leaves the rest; the first run starts from AI1Q's 
 settings (`viveflow-defaults.json`, without its secrets and addresses). The delivered password, integration key
 and Brave key are never used: the box makes its own (`secrets/superagent-*.key`), and the
 emergency administrator is `viveflow-breakglass`, so an `admin` of the box does not
-collide with it. Nothing publishes the port on the network yet, and the box's users are
-not signed in to it yet.
+collide with it.
+
+#### TLS port (`MATRIX_SUPERAGENT_TLS_PORT`)
+
+ViveFlow's pages use absolute `/api` addresses, so it cannot share the web front's port. The
+web front's nginx serves it on a port of its own, 8444 by default, with the same certificate
+and names, WebSockets included, and the host firewall opens that port to
+`MATRIX_FIREWALL_USERS`. Without a web front (`MATRIX_WEB_PORT` empty), or with this
+setting empty, ViveFlow stays on loopback. What the port does not serve (404):
+
+- `/api/integration/*`: only the box calls it, on loopback, with its key;
+- the password sign-in: `/login` leads to the box's own sign-in. The emergency
+  administrator signs in through an SSH tunnel to `127.0.0.1:MATRIX_SUPERAGENT_PORT`;
+- the access for other programs (`/v1`, `/mcp`, `/a2a`, `/api/actions`, webhooks, the
+  desktop and Word clients): their keys would keep working after a user signed out.
+
+The browser sends the cookies of every port of a host, so only ViveFlow's own cookie is
+passed on to it. ViveFlow accepts a WebSocket from any page; the front refuses a WebSocket or
+a change (anything but GET and HEAD) whose `Origin` is another site.
+
+After changing the setting on an installed box: `--only firewall`, then `--only web`.
 
 #### Web search (`MATRIX_SUPERAGENT_WEB_SEARCH`)
 
@@ -978,6 +997,7 @@ Office AI, `/_app/main` the Matrix; without the cookie it is the Matrix.
 - The front never passes `VVS-*` headers on and sets the forwarding headers itself.
   No HSTS: the host name is shared with the Dokumentum AI.
 - `MATRIX_TUNNEL_FIREWALL=dropin-dev` opens this port on the LAN too (dev Spark only).
+- With ViveFlow on, the same nginx serves its TLS port ("ViveFlow").
 - Verify: the unit runs, presents its certificate, `/_app/<id>` sets the cookie for
   every instance, `/login` answers and an unknown host name is dropped.
 

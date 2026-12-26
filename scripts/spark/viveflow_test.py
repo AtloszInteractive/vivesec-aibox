@@ -2,12 +2,15 @@
 import http.client
 import json
 import os
+import shutil
 import socket
 import ssl
+import subprocess
 import tempfile
 import threading
+import time
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -159,6 +162,154 @@ class SettingsTest(unittest.TestCase):
             self.assertEqual("CAP_NET_BIND_SERVICE" in unit, search)
         self.assertEqual([a for a in si.superagent_args(on) if a not in si.superagent_args(off)],
                          ["--add-host", "api.search.brave.com:127.0.0.1"])
+
+
+class TlsPortTest(unittest.TestCase):
+    WEB = "MATRIX_WEB_PORT=8443\nMATRIX_WEB_DNS=spark-one\nMATRIX_WEB_IPS=192.168.0.161\n"
+
+    def test_the_port_follows_the_program_and_the_web_front(self):
+        off, _ = conf_of(self.WEB)
+        on, _ = conf_of(self.WEB + "MATRIX_SUPERAGENT=on\n")
+        self.assertEqual((off["MATRIX_SUPERAGENT_TLS_PORT"], on["MATRIX_SUPERAGENT_TLS_PORT"]), (None, 8444))
+        self.assertEqual(si.firewall_ports(off)["users"]["tcp"], [8443])
+        self.assertEqual(si.firewall_ports(on)["users"]["tcp"], [8443, 8444])
+        self.assertIn('ip saddr @lan4 tcp dport { 8443, 8444 } accept comment "users"', si.firewall_ruleset(on))
+        self.assertNotIn("viveflow", si.web_conf(off))
+        self.assertTrue(si.web_conf(on).startswith(si.web_conf(off).rstrip()[:-1]))
+        empty, _ = conf_of(self.WEB + "MATRIX_SUPERAGENT=on\nMATRIX_SUPERAGENT_TLS_PORT=\n")
+        self.assertEqual(si.web_conf(empty), si.web_conf(off))
+        alone, warnings = conf_of("MATRIX_SUPERAGENT=on\n")
+        self.assertIsNone(alone["MATRIX_SUPERAGENT_TLS_PORT"])
+        self.assertTrue(any("stays on loopback" in warning for warning in warnings))
+
+    def test_a_port_in_use_stops(self):
+        office = "MATRIX_RAG_PORT=8190\nMATRIX_ADAPTER_PORT=8188\nMATRIX_UI_PORT=8444\n"
+        for port in ("8443", "8089", "7476", "8093", "11435", "443", "x"):
+            self.assertRaises(si.InstallError, conf_of,
+                              self.WEB + "MATRIX_SUPERAGENT=on\nMATRIX_SUPERAGENT_TLS_PORT=%s\n" % port)
+        with self.assertRaisesRegex(si.InstallError, "office MATRIX_UI_PORT"):
+            si.settings(BASE + self.WEB + "MATRIX_INSTANCES=office\nMATRIX_SUPERAGENT=on\n", env={},
+                        read_instance={"office": office}.get, model_server="vllm")
+
+
+@unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+class TlsFrontTest(unittest.TestCase):
+    """The written nginx configuration in a real nginx, before a program that answers what it received."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        base = Path(folder.name)
+
+        class Program(BaseHTTPRequestHandler):
+            def answer(self):
+                if self.headers.get("Upgrade"):
+                    self.send_response(101)
+                    self.send_header("Upgrade", self.headers["Upgrade"])
+                    self.send_header("Connection", self.headers["Connection"])
+                    self.end_headers()
+                    self.wfile.write(self.rfile.readline())
+                    self.close_connection = True
+                    return
+                data = json.dumps({"path": self.path, "headers": dict(self.headers)}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            do_GET = do_POST = answer
+
+            def log_message(self, *args):
+                pass
+        program = ThreadingHTTPServer(("127.0.0.1", 0), Program)
+        threading.Thread(target=program.serve_forever, daemon=True).start()
+        cls.addClassCleanup(program.server_close)
+        cls.addClassCleanup(program.shutdown)
+        ports = []
+        for _ in range(2):
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                ports.append(probe.getsockname()[1])
+        cls.web, cls.port = ports
+        conf, _ = conf_of("MATRIX_WEB_PORT=%d\nMATRIX_WEB_DNS=spark-one\nMATRIX_WEB_IPS=127.0.0.1\nMATRIX_SUPERAGENT=on\n"
+                          "MATRIX_SUPERAGENT_PORT=%d\nMATRIX_SUPERAGENT_TLS_PORT=%d\n"
+                          % (cls.web, program.server_address[1], cls.port))
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=spark-one", "-days", "2",
+                        "-keyout", str(base / "server.key"), "-out", str(base / "server.crt")], check=True, capture_output=True)
+        with mock.patch.object(si, "WEB_PKI", base):
+            text = si.web_conf(conf)
+        for source in ("/run/vivesec-matrix-web", "/var/log/vivesec-matrix-web"):
+            text = text.replace(source, str(base))
+        if os.geteuid():
+            text = text.replace("user www-data;\n", "")
+        (base / "nginx.conf").write_text(text)
+        os.chmod(base, 0o755)
+        nginx = subprocess.Popen(["nginx", "-p", str(base), "-c", str(base / "nginx.conf"), "-g", "daemon off;"])
+        cls.addClassCleanup(nginx.wait)
+        cls.addClassCleanup(nginx.terminate)
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", cls.port), timeout=1).close()
+                return
+            except OSError:
+                time.sleep(0.05)
+        raise RuntimeError("nginx did not start")
+
+    def call(self, method, path, headers=None, host="spark-one"):
+        context = ssl.create_default_context()
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+        connection = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=10, context=context)
+        self.addCleanup(connection.close)
+        connection.request(method, path, headers={"Host": "%s:%d" % (host, self.port), **(headers or {})})
+        response = connection.getresponse()
+        return response.status, response.headers, response.read()
+
+    def test_only_its_own_cookie_and_no_key_reach_the_program(self):
+        status, _, body = self.call("GET", "/api/auth/me", {
+            "Cookie": "__Host-aibox_session=secret; superagent_token=abc; matrix_app=office", "Authorization": "Bearer sa-1",
+            "X-Forwarded-For": "10.0.0.1"})
+        seen = json.loads(body)["headers"]
+        self.assertEqual((status, seen["Cookie"], seen["X-Forwarded-Proto"], seen["X-Forwarded-For"], seen["Host"]),
+                         (200, "superagent_token=abc", "https", "127.0.0.1", "spark-one:%d" % self.port))
+        self.assertNotIn("Authorization", seen)
+        self.assertNotIn("Cookie", json.loads(self.call("GET", "/", {"Cookie": "matrix_app=main"})[2])["headers"])
+
+    def test_the_closed_routes_and_the_password_page(self):
+        for path in ("/api/integration/users", "/api//integration/launch", "/api/x/../integration/users",
+                     "/api/%69ntegration/users", "/API/integration/users", "/api/auth/login", "/api/auth/oidc/login",
+                     "/v1/chat/completions", "/mcp", "/a2a", "/openapi.json", "/api/triggers/webhook/1", "/api/actions"):
+            self.assertEqual(self.call("POST", path)[0], 404, path)
+        for path in ("/", "/integration/launch?code=1", "/api/auth/me", "/api/auth/logout", "/api/mcp/servers",
+                     "/api/sessions/1/files/download?path=a%2Fb.docx"):
+            status, _, body = self.call("GET", path)
+            self.assertEqual((status, json.loads(body)["path"]), (200, path))
+        status, headers, _ = self.call("GET", "/login?loggedout=1")
+        self.assertEqual((status, headers["Location"].rstrip("/")), (302, "https://spark-one:%d" % self.web))
+        with self.assertRaises((OSError, http.client.HTTPException)):
+            self.call("GET", "/", host="unknown.invalid")
+
+    def test_another_site_neither_changes_nor_listens(self):
+        own = "https://spark-one:%d" % self.port
+        for origin, status in ((None, 200), (own, 200), ("https://spark-one:%d" % self.web, 403),
+                               ("https://evil.test", 403), (own + ".evil.test", 403), ("null", 403)):
+            headers = {"Origin": origin} if origin else {}
+            self.assertEqual(self.call("POST", "/api/sessions", headers)[0], status, origin)
+            self.assertEqual(self.call("GET", "/api/sessions", headers)[0], 200, origin)
+
+    def test_a_websocket_passes_both_ways(self):
+        context = ssl.create_default_context()
+        context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+        for origin, expected in (("https://spark-one:%d" % self.port, b"101"), ("https://evil.test", b"403")):
+            with context.wrap_socket(socket.create_connection(("127.0.0.1", self.port), timeout=10)) as tls:
+                tls.sendall(("GET /api/notifications/ws HTTP/1.1\r\nHost: spark-one:%d\r\nOrigin: %s\r\n"
+                             "Connection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\n" % (self.port, origin)).encode())
+                with tls.makefile("rb") as stream:
+                    self.assertIn(expected, stream.readline())
+                    if expected == b"101":
+                        while stream.readline().strip():
+                            pass
+                        tls.sendall(b"ping through\n")
+                        self.assertEqual(stream.readline(), b"ping through\n")
 
 
 class ConfigTest(unittest.TestCase):

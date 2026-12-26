@@ -91,6 +91,9 @@ MATRIX_NUM_CTX=65536
 # license.json and brand/ (README "ViveFlow"). off (default) removes it, its data stays.
 #MATRIX_SUPERAGENT=off
 #MATRIX_SUPERAGENT_PORT=8089
+# Its HTTPS port on the network, with the web front's certificate (needs MATRIX_WEB_PORT), for
+# MATRIX_FIREWALL_USERS. Empty: loopback only. Changing it: --only firewall, then --only web.
+#MATRIX_SUPERAGENT_TLS_PORT=8444
 # off (default): no internet at all. on: the Brave web search and nothing else, with the
 # customer's OWN key in /etc/vivesec-matrix/superagent/brave-search.key (root, 0600; never
 # here). The search terms then leave the box. Changing it: --only superagent.
