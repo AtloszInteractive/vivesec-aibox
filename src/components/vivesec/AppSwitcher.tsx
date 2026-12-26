@@ -1,21 +1,33 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, LayoutGrid } from "lucide-react";
 
-import { appLabel, currentApp, loadAppSwitch, switchApp } from "@/lib/app-switch";
-import type { AppSwitch } from "@/lib/auth/protocol";
+import {
+  appLabel,
+  currentApp,
+  loadAppSwitch,
+  openViveflowTab,
+  switchApp,
+  viaTunnel,
+} from "@/lib/app-switch";
+import { VIVEFLOW_APP, type AppSwitch } from "@/lib/auth/protocol";
 import { ACCENT_TEXT } from "./brand";
 import { useLang } from "./i18n";
+import { ViveflowFrame } from "./ViveflowFrame";
 
 /**
  * The other apps of this box (P4): the Matrix AI and the Office AI next to it.
  * Shown only when the signed-in user may use more than one, through the
  * ViVeSecBox tunnel or behind the box's web front. A switch reloads the page.
+ * ViveFlow is another program: it opens in a browser tab of its own, on a
+ * ViVeSecBox tile in a frame over this page.
  */
 export function AppSwitcher() {
   const { tm } = useLang();
   const [found, setFound] = useState<AppSwitch | null>(null);
   const [open, setOpen] = useState(false);
   const [leaving, setLeaving] = useState<string | null>(null);
+  const [viveflow, setViveflow] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const current = currentApp();
 
@@ -77,6 +89,11 @@ export function AppSwitcher() {
               onClick={() => {
                 setOpen(false);
                 if (app === current) return;
+                if (app === VIVEFLOW_APP) {
+                  if (viaTunnel()) setViveflow(true);
+                  else openViveflowTab();
+                  return;
+                }
                 setLeaving(app);
                 switchApp(app);
               }}
@@ -90,6 +107,11 @@ export function AppSwitcher() {
           ))}
         </div>
       )}
+      {viveflow &&
+        createPortal(
+          <ViveflowFrame back={name(current)} onClose={() => setViveflow(false)} />,
+          document.body,
+        )}
     </div>
   );
 }

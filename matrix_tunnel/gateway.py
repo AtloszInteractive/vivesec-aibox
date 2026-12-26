@@ -43,6 +43,9 @@ the tunnel adds no new trust to it.
                          ->  the same routes for another app of this box (P4 app
                              switcher, MATRIX_TUNNEL_APPS), with that app's own token;
                              `apps/main/<path>` is `<path>`
+  /api/v1/matrix/apps/viveflow/<call>
+                         ->  ViveFlow, for a user whose account has its role (viveflow.py;
+                             MATRIX_VIVEFLOW_URL)
 
 The app files need the front's checks but no identity: they are the UI code,
 the same for everybody, and the bootloader loads them before anything else.
@@ -80,7 +83,8 @@ MATRIX_ADAPTER_URL (http://127.0.0.1:8088), MATRIX_AUTH_URL
 no app files, 404), MATRIX_TUNNEL_APPS (`id=http://127.0.0.1:port,...`: the
 adapters of the other apps; empty: main only; an invalid entry stops the
 gateway), MATRIX_TUNNEL_ROOM_CHOICE (off), MATRIX_APP_LABELS (`id=name,...`: the
-names of the apps in the UI's switcher; empty: the UI's own names). Stdlib only.
+names of the apps in the UI's switcher; empty: the UI's own names),
+MATRIX_VIVEFLOW_URL (ViveFlow on loopback; empty: none). Stdlib only.
 """
 import base64
 import hmac
@@ -93,6 +97,9 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import viveflow  # noqa: E402
 
 PREFIX = "/api/v1/matrix/"
 ADAPTER_PREFIX = "/api/v1/ui/"
@@ -203,6 +210,13 @@ class Settings:
             sys.stderr.write("[tunnel] unknown MATRIX_TUNNEL_ROOM_CHOICE=%r: off\n" % self.room_choice)
             self.room_choice = "off"
         self.labels = parse_labels(text("MATRIX_APP_LABELS"))
+        self.viveflow = None
+        if text("MATRIX_VIVEFLOW_URL"):
+            self.viveflow = urllib.parse.urlsplit(text("MATRIX_VIVEFLOW_URL"))
+            if self.viveflow.scheme != "http" or not is_loopback(self.viveflow.hostname) or not self.viveflow.port:
+                raise ConfigError("MATRIX_VIVEFLOW_URL must be a loopback http://host:port")
+            if viveflow.APP in self.adapters:
+                raise ConfigError("MATRIX_TUNNEL_APPS must not name viveflow")
 
 
 def parse_labels(raw):
@@ -482,7 +496,8 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("[tunnel] %s\n" % (fmt % args))
+        if "/apps/viveflow/ws/" not in getattr(self, "path", ""):  # an open page asks all the time
+            sys.stderr.write("[tunnel] %s\n" % (fmt % args))
 
     def _errors_in_body(self):
         return getattr(self, "_errors_asked", False) or \
@@ -549,10 +564,14 @@ class Handler(BaseHTTPRequestHandler):
         self._take_errors_field()
         routed = route(self.path)
         settings = self.server.settings
-        if routed is None or routed[0] not in settings.adapters:
+        relay = self.server.viveflow
+        if routed is None or (routed[0] not in settings.adapters and not (relay and routed[0] == viveflow.APP)):
             self._json(404, {"ok": False, "error": "not found"})
             return
         app, rest, query = routed
+        if app == viveflow.APP and rest in ("status", "end", "init", "apps"):
+            self._json(404, {"ok": False, "error": "not found"})
+            return
         if app == MAIN_APP and self.path.startswith(APP_PREFIX):
             self._app()
             return
@@ -580,7 +599,7 @@ class Handler(BaseHTTPRequestHandler):
         if identity is not None and app != MAIN_APP:
             if app not in identity["apps"]:
                 identity, status = None, 403
-            else:
+            elif app != viveflow.APP:
                 status, identity = self.server.identities.get(vvs_user, vvs_session, owner, app)
         if identity is None:
             if init:
@@ -590,9 +609,13 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(403, {"ok": False, "error": "identity not accepted"})
             return
+        if app == viveflow.APP:
+            self._viveflow(rest, vvs_user)
+            return
         if rest == "apps":
             # Main first (the tunnel needs it), then the user's other apps this gateway routes.
-            others = [a for a in main_identity["apps"] if a != MAIN_APP and a in settings.adapters]
+            others = [a for a in main_identity["apps"] if a != MAIN_APP
+                      and (a in settings.adapters or (relay and a == viveflow.APP))]
             apps = [MAIN_APP] + sorted(set(others), key=others.index)
             self._json(200, {"ok": True, "current": app, "apps": apps,
                              "labels": {a: settings.labels[a] for a in apps if a in settings.labels}})
@@ -630,6 +653,17 @@ class Handler(BaseHTTPRequestHandler):
             # init, need_drive=False). Every other call goes without a drive.
             room = with_slash(DRIVE_ROOT)
         self._relay(app, adapter_path(rest, query), identity, vvs_user, vvs_session, room)
+
+    def _viveflow(self, rest, vvs_user):
+        length = self._body_length()
+        if self.command != "POST" or length is None or length < 0 or self.headers.get("Transfer-Encoding"):
+            self._json(405 if self.command != "POST" else 400, {"ok": False, "error": "bad_request"})
+            return
+        if length > viveflow.MAX_REQUEST:
+            self._json(413, {"ok": False, "error": "too_large"})
+            return
+        raw = self._head + self.rfile.read(length - len(self._head))
+        self.server.viveflow.handle(self, rest, vvs_user, (self.headers.get(PEER_HEADER) or "tunnel").strip()[:64], raw)
 
     def _auth_admin(self, action, vvs_user, app):
         if action not in AUTH_ADMIN_ACTIONS:
@@ -781,6 +815,8 @@ class Gateway(ThreadingHTTPServer):
     def __init__(self, settings, identities=None):
         self.settings = settings
         self.identities = identities or Identities(settings)
+        self.viveflow = viveflow.Relay(settings.viveflow, lambda vvs_user, peer: auth_post(
+            settings, "/auth/viveflow/launch", {"vvs_user": vvs_user, "client": peer})) if settings.viveflow else None
         super().__init__((settings.host, settings.port), Handler)
 
 

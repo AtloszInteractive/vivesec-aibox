@@ -329,7 +329,16 @@ export type StoreEvent = {
 
 /* ------------------------------------------------------------------ users */
 
-export const listUsers = () => authAdmin<{ users: AdminUser[] }>("users").then((r) => r.users);
+let extraRoles: string[] = [];
+
+/** Roles this box knows beyond the built-in ones (ViveFlow's), from the last listUsers. */
+export const boxRoles = () => extraRoles;
+
+export const listUsers = () =>
+  authAdmin<{ users: AdminUser[]; extra_roles?: string[] }>("users").then((r) => {
+    extraRoles = r.extra_roles ?? [];
+    return r.users;
+  });
 
 export type UserFields = {
   display_name?: string;

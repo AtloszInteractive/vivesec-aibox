@@ -22,6 +22,10 @@ export const ADMIN_ROLE = "admin";
 
 /** The app the box's first instance serves; the others are further instances (P4). */
 export const MAIN_APP = "main";
+/** ViveFlow (AI1Q's SuperAgent) in the switcher's list: another program, not an instance. */
+export const VIVEFLOW_APP = "viveflow";
+/** Behind the web front: opens it for the signed-in account (gate.server.ts). */
+export const VIVEFLOW_OPEN_PATH = "/auth/viveflow/open";
 /** The web front's cookie that picks the app (`/_app/<id>`), readable by the UI. */
 export const WEB_APP_COOKIE = "matrix_app";
 /** Set by the web front on every request: the apps it serves, comma separated. */

@@ -2,6 +2,7 @@
 import http.client
 import json
 import os
+import re
 import shutil
 import socket
 import ssl
@@ -175,12 +176,24 @@ class TlsPortTest(unittest.TestCase):
         self.assertEqual(si.firewall_ports(on)["users"]["tcp"], [8443, 8444])
         self.assertIn('ip saddr @lan4 tcp dport { 8443, 8444 } accept comment "users"', si.firewall_ruleset(on))
         self.assertNotIn("viveflow", si.web_conf(off))
-        self.assertTrue(si.web_conf(on).startswith(si.web_conf(off).rstrip()[:-1]))
+        self.assertTrue(si.web_conf(on).startswith(
+            si.web_conf(off).rstrip()[:-1].replace('Web-Apps "main"', 'Web-Apps "main,viveflow"')))
+        self.assertEqual((si.auth_app_env(off)["AUTH_VIVEFLOW_URL"], si.auth_app_env(on)["AUTH_VIVEFLOW_URL"],
+                          si.auth_app_env(on)["AUTH_VIVEFLOW_PORT"]), ("", "http://127.0.0.1:8089", "8444"))
+        self.assertNotIn("VIVEFLOW", si.gateway_unit(off))
+        self.assertIn("\nEnvironment=MATRIX_VIVEFLOW_URL=http://127.0.0.1:8089\n", si.gateway_unit(on))
         empty, _ = conf_of(self.WEB + "MATRIX_SUPERAGENT=on\nMATRIX_SUPERAGENT_TLS_PORT=\n")
         self.assertEqual(si.web_conf(empty), si.web_conf(off))
         alone, warnings = conf_of("MATRIX_SUPERAGENT=on\n")
         self.assertIsNone(alone["MATRIX_SUPERAGENT_TLS_PORT"])
         self.assertTrue(any("stays on loopback" in warning for warning in warnings))
+
+    def test_the_tunnel_closes_the_same_routes(self):
+        source = (si.SRC / "matrix_tunnel" / "viveflow.py").read_text(encoding="utf-8")
+        start = source.index("CLOSED = re.compile(")
+        scope = {"re": re}
+        exec(source[start:source.index("LAUNCH = ", start)], scope)
+        self.assertEqual(scope["CLOSED"].pattern, si.SUPERAGENT_CLOSED)
 
     def test_a_port_in_use_stops(self):
         office = "MATRIX_RAG_PORT=8190\nMATRIX_ADAPTER_PORT=8188\nMATRIX_UI_PORT=8444\n"

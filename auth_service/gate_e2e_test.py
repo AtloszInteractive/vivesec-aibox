@@ -23,6 +23,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import totp
+from viveflow_test import INTEGRATION_KEY, FakeViveFlow
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -38,6 +39,7 @@ NEW_PW = "Uj-Biztos-Jelszo-2026"
 BOB_PW = "Bob-sajat-jelszava-2026"
 CARLA_PW = "Carla-admin-jelszava-2026"
 DORA_PW = "Dora-sajat-jelszava-2026"
+ELEK_PW = "Elek-sajat-jelszava-2026"
 CLIENT_IP = "198.51.100.7"
 
 
@@ -172,7 +174,15 @@ class LoginGateEndToEndTest(unittest.TestCase):
                        env=env, check=True, capture_output=True, input=CARLA_PW + "\n", text=True)
         subprocess.run(manage + ["create-user", "dora", "--password-stdin"],
                        env=env, check=True, capture_output=True, input=DORA_PW + "\n", text=True)
+        subprocess.run(manage + ["create-user", "elek", "--role", "viveflow", "--password-stdin"],
+                       env=env, check=True, capture_output=True, input=ELEK_PW + "\n", text=True)
         cls.manage, cls.env = manage, env
+        cls.viveflow = FakeViveFlow()
+        threading.Thread(target=cls.viveflow.serve_forever, daemon=True).start()
+        with open(os.path.join(data, "viveflow.key"), "wb") as handle:
+            handle.write(INTEGRATION_KEY)
+        env.update(AUTH_VIVEFLOW_URL="http://127.0.0.1:%d" % cls.viveflow.server_address[1],
+                   AUTH_VIVEFLOW_KEY_FILE=os.path.join(data, "viveflow.key"), AUTH_VIVEFLOW_PORT="8444")
         cls.auth_log = open(os.path.join(cls.temp.name, "auth.log"), "wb")
         cls.auth = subprocess.Popen([sys.executable, os.path.join(HERE, "service.py")], env=env,
                                     stdout=cls.auth_log, stderr=subprocess.STDOUT)
@@ -208,8 +218,9 @@ class LoginGateEndToEndTest(unittest.TestCase):
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 process.kill()
-        cls.adapter.shutdown()
-        cls.adapter.server_close()
+        for server in (cls.adapter, cls.viveflow):
+            server.shutdown()
+            server.server_close()
         cls.ui_log.close()
         cls.auth_log.close()
         cls.temp.cleanup()
@@ -273,6 +284,35 @@ class LoginGateEndToEndTest(unittest.TestCase):
         status, _, _ = browser.request("GET", "/%61pi/v1/ui/init")
         self.assertIn(status, (302, 401))
         self.assertEqual(self.adapter.calls, [])
+
+    def test_viveflow_opens_on_its_own_port_for_an_account_with_the_role(self):
+        front = {"X-Matrix-Web-Apps": "main,viveflow"}
+        browser = self.browser()
+        browser.host = "aibox.test:8443"
+        status, headers, _ = browser.request("GET", "/auth/viveflow/open")
+        self.assertEqual((status, headers["Location"]), (302, "/login"))
+        self.sign_in(browser, "elek", ELEK_PW)
+        session = browser.request("GET", "/auth/session", headers=front)[2]
+        self.assertEqual(session["app_switch"]["apps"], ["main", "viveflow"])
+        self.assertIsNone(browser.request("GET", "/auth/session")[2]["app_switch"])
+        status, headers, _ = browser.request("GET", "/auth/viveflow/open")
+        self.assertEqual(status, 302)
+        self.assertRegex(headers["Location"], r"^https://aibox\.test:8444/integration/launch\?code=[\w-]+$")
+        self.assertEqual((headers["Cache-Control"], headers["Referrer-Policy"]), ("no-store", "no-referrer"))
+        self.assertEqual(browser.request("POST", "/auth/viveflow/open", {}, csrf=True)[0], 405)
+        self.assertIn("elek", self.viveflow.sessions)
+        browser.request("POST", "/auth/logout", {}, csrf=True)
+        deadline = time.time() + 10
+        while "elek" in self.viveflow.sessions and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertNotIn("elek", self.viveflow.sessions)
+
+        other = self.browser()
+        self.sign_in(other, "dora", DORA_PW)
+        self.assertIsNone(other.request("GET", "/auth/session", headers=front)[2]["app_switch"])
+        status, _, text = other.request("GET", "/auth/viveflow/open", headers={"Accept-Language": "hu-HU,hu;q=0.9"})
+        self.assertEqual(status, 403)
+        self.assertIn("szerepkört", text)
 
     def test_csrf_and_origin_are_enforced(self):
         browser = self.browser()

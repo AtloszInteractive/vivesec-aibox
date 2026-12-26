@@ -11,6 +11,7 @@ import {
   updateUser,
   type AdminUser,
   type Room,
+  boxRoles,
 } from "@/lib/auth/admin-client";
 import { useLang } from "../i18n";
 import {
@@ -289,8 +290,15 @@ function UserDialog({
         <div className="grid gap-3 sm:grid-cols-2">
           <TagPicker
             label={tm("Roles")}
-            hint={tm("“admin” makes the user an administrator.")}
-            known={[...BUILT_IN_ROLES, ...users.flatMap((u) => u.roles)]}
+            hint={[
+              tm("“admin” makes the user an administrator."),
+              boxRoles().includes("viveflow")
+                ? tm("“viveflow” opens ViveFlow, “viveflow-admin” makes its administrator.")
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            known={[...BUILT_IN_ROLES, ...boxRoles(), ...users.flatMap((u) => u.roles)]}
             selected={roles}
             pattern={ROLE_PATTERN}
             lower

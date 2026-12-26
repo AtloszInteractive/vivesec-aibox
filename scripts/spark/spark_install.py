@@ -428,7 +428,8 @@ INSTANCES_DIR = Path("/etc/vivesec-matrix/instances")
 MAIN = "main"
 INSTANCE_ID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 # "main" names the first instance on the command line; parked containers are called <name>-prev-<stamp>.
-RESERVED_INSTANCE_IDS = (MAIN, "prev", "all")
+# "viveflow" is ViveFlow in the app switcher.
+RESERVED_INSTANCE_IDS = (MAIN, "prev", "all", "viveflow")
 INSTANCE_SERVICES = ("rag", "adapter", "ui")
 INSTANCE_PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT")
 # Only the paired instance (MATRIX_INTEGRATION=vivesecbox): its mutual-TLS port, SSDP discovery and
@@ -3069,6 +3070,7 @@ IDENTITY_AUDIENCE = "vivesec-aibox-adapter"
 LINK_KEY = "link.key"
 # The Matrix adapter's key for /auth/link/principal (its scheduled runs; AUTH_PRINCIPAL_APPS=main).
 PRINCIPAL_KEY = "principal.key"
+VIVEFLOW_KEY = "viveflow.key"
 LOCAL_PREFIX = "/storage/local"
 ENTITLEMENTS_MOUNT = "/run/aibox-entitlements"
 RELAY_KEY_MOUNT = "/run/aibox-matrix/relay.key"
@@ -3088,7 +3090,11 @@ def auth_app_env(conf):
     """The apps of the sign-in service: the Matrix (main) and every further instance, each its own app
     with its own members, roles and rooms. Only the paired one links ViVeSecBox users (the link key)."""
     paired = paired_instance(conf)
-    return {"AUTH_APPS": ",".join(instance["id"] for instance in all_instances(conf)),
+    viveflow = conf["MATRIX_SUPERAGENT"] == "on"
+    return {"AUTH_VIVEFLOW_URL": superagent_url(conf) if viveflow else "",
+            "AUTH_VIVEFLOW_KEY_FILE": "/data/auth/" + VIVEFLOW_KEY if viveflow else "",
+            "AUTH_VIVEFLOW_PORT": str(conf["MATRIX_SUPERAGENT_TLS_PORT"] or 0),
+            "AUTH_APPS": ",".join(instance["id"] for instance in all_instances(conf)),
             # Empty overrides what an older container had (auth_deploy.py keeps unset AUTH_* lines).
             "AUTH_PAIRED_APPS": paired["id"] if paired else "",
             "AUTH_LINK_KEY_FILE": "/data/auth/" + LINK_KEY if paired else "",
@@ -3111,6 +3117,14 @@ def phase_auth(conf):
     if apps["AUTH_LINK_KEY_FILE"]:
         ensure_key(auth_dir / LINK_KEY, AUTH_UID)
     ensure_key(auth_dir / PRINCIPAL_KEY, AUTH_UID)
+    if conf["MATRIX_SUPERAGENT"] == "on":
+        # The sign-in service writes ViveFlow's accounts and opens its sessions (auth_service/viveflow.py).
+        (ROOT / "secrets").mkdir(mode=0o700, exist_ok=True)
+        source = ROOT / "secrets" / "superagent-integration.key"
+        ensure_key(source)
+        write_file(auth_dir / VIVEFLOW_KEY, source.read_text(encoding="ascii"), 0o600, AUTH_UID)
+    else:
+        (auth_dir / VIVEFLOW_KEY).unlink(missing_ok=True)
     env = dict(os.environ, AIBOX_AUTH_DIR=str(auth_dir), AIBOX_AUTH_PORT=str(conf["MATRIX_AUTH_PORT"]),
                AUTH_TUNNEL_KEY_FILE="/data/auth/tunnel.key", **apps,
                # A ViVeSecBox user's first visit creates its own analyst in the default rooms.
@@ -3765,7 +3779,7 @@ Environment=MATRIX_TUNNEL_FORWARD_KEY_FILE=%d/forward.key AUTH_SERVICE_KEY_FILE=
 Environment=MATRIX_TUNNEL_APP_DIR={opt}/app
 Environment=MATRIX_TUNNEL_APPS={apps} MATRIX_TUNNEL_ROOM_CHOICE={rooms}
 Environment="MATRIX_APP_LABELS={labels}"
-ExecStart=/usr/bin/python3 -I -B {opt}/matrix_tunnel/gateway.py
+{viveflow}ExecStart=/usr/bin/python3 -I -B {opt}/matrix_tunnel/gateway.py
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
@@ -3779,7 +3793,9 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 WantedBy=multi-user.target
 """.format(secrets=ROOT / "secrets", auth=auth, relay=relay, gateway=conf["MATRIX_GATEWAY_PORT"],
            adapter=conf["MATRIX_ADAPTER_PORT"], auth_port=conf["MATRIX_AUTH_PORT"], opt=OPT,
-           apps=tunnel_apps(conf), rooms=conf["MATRIX_TUNNEL_ROOM_CHOICE"], labels=conf["MATRIX_APP_LABELS"])
+           apps=tunnel_apps(conf), rooms=conf["MATRIX_TUNNEL_ROOM_CHOICE"], labels=conf["MATRIX_APP_LABELS"],
+           viveflow="Environment=MATRIX_VIVEFLOW_URL=%s\n" % superagent_url(conf)
+           if conf["MATRIX_SUPERAGENT"] == "on" else "")
 
 
 def tunnel_apps(conf):
@@ -4035,8 +4051,9 @@ def install_office_app(instance):
 def phase_tunnel(conf):
     remove_prototype()
     (OPT / "matrix_tunnel").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(SRC / "matrix_tunnel" / "gateway.py", OPT / "matrix_tunnel" / "gateway.py")
-    os.chmod(OPT / "matrix_tunnel" / "gateway.py", 0o644)
+    for name in ("viveflow.py", "gateway.py"):
+        shutil.copyfile(SRC / "matrix_tunnel" / name, OPT / "matrix_tunnel" / name)
+        os.chmod(OPT / "matrix_tunnel" / name, 0o644)
     install_app()
     if conf["MATRIX_TUNNEL_PKI"] == "paired":
         ensure_key(relay_key())
@@ -4809,7 +4826,8 @@ def web_conf(conf):
             add_header Set-Cookie "matrix_app={id}; Path=/; Max-Age=31536000; Secure; SameSite=Lax" always;
             return 302 /;
         }}""".format(id=instance["id"], headers=headers) for instance in instances)
-    served = ",".join(instance["id"] for instance in instances)
+    served = ",".join([instance["id"] for instance in instances]
+                      + (["viveflow"] if conf.get("MATRIX_SUPERAGENT_TLS_PORT") else []))
     video_locations = web_video_locations(conf, served)
     ca = ""
     if conf["MATRIX_WEB_PKI"] == "own":

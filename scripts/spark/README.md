@@ -701,6 +701,34 @@ a change (anything but GET and HEAD) whose `Origin` is another site.
 
 After changing the setting on an installed box: `--only firewall`, then `--only web`.
 
+#### Who may open it, and how
+
+An administrator gives an account the role `viveflow`, or `viveflow-admin` for ViveFlow's own
+administration, in any app (the user page, `manage.py`, or an AD group map). Nobody has either
+by default. ViveFlow then shows in the app switcher:
+
+- on the web page of the box it opens in a tab of its own, on its TLS port, signed in;
+- on a ViVeSecBox tile (Office AI or Matrix AI) it opens inside the tile, for the account the
+  ViVeSecBox user is mapped to. Nothing has to change on the ViVeSecBox, and the user's browser
+  need not reach the box: the page's requests go through the tile's channel to the tunnel
+  gateway (`matrix_tunnel/viveflow.py`, `src/lib/viveflow-frame.ts`). The Office AI tile needs
+  `MATRIX_TUNNEL_PKI=paired` for it, as for the Matrix AI. ViveFlow's document editors and its
+  "apps" do not work inside a tile (they load modules and pages of their own); they say so.
+  ViveFlow's page runs there in a sandbox without an origin, so it reaches neither the app
+  around it nor the ViVeSecBox.
+
+The sign-in service keeps ViveFlow's accounts in step (`auth_service/viveflow.py`): an account
+that lost the role, was suspended or deleted is disabled there within 30 seconds, and its
+sessions end. Signing out of the last session on the box, a new password from an administrator
+and a 2FA reset end them too. A ViveFlow session otherwise lasts 12 hours, also when the box's
+own session ran out from inactivity.
+
+ViveFlow keeps a deleted account's files and would show them to the next account of the same
+name, so a name is never used twice there: a second `anna` is `anna-2` in ViveFlow.
+
+Turning ViveFlow on or off on an installed box concerns `auth`, `superagent`, `tunnel`,
+`firewall` and `web`; run them in this order with `--only`, or the whole installer.
+
 #### Web search (`MATRIX_SUPERAGENT_WEB_SEARCH`)
 
 Off by default: ViveFlow then has no internet at all. To turn it on for a customer, with

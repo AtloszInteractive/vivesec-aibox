@@ -107,6 +107,12 @@ CREATE TABLE IF NOT EXISTS link_codes (
     app TEXT NOT NULL,
     expires_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS viveflow_names (
+    name TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    account_created REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS viveflow_ending (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS auto_grants (
     username TEXT NOT NULL,
     app TEXT NOT NULL,
@@ -220,6 +226,39 @@ class Store:
     def _all_grants(self, username):
         with self._lock:
             return self._grant_rows(username)
+
+    def usernames(self):
+        """Every account of the box."""
+        return [row["username"] for row in self._all("SELECT username FROM users ORDER BY username")]
+
+    def viveflow_name(self, username, account_created, reserved=()):
+        """The account's name in ViveFlow, given out at the first call and never again to
+        another account, not even to a later one of the same user name (viveflow.py)."""
+        with self._lock, self._conn:
+            row = self._conn.execute("SELECT name FROM viveflow_names WHERE username = ? AND account_created = ?",
+                                     (username, account_created)).fetchone()
+            if row is not None:
+                return row["name"]
+            # ViveFlow takes names of 3 characters or more.
+            number = 1
+            name = username if len(username) >= 3 else "%s-%d" % (username, number)
+            while name in reserved or self._conn.execute("SELECT 1 FROM viveflow_names WHERE name = ?",
+                                                         (name,)).fetchone():
+                number += 1
+                name = "%s-%d" % (username, number)
+            self._conn.execute("INSERT INTO viveflow_names (name, username, account_created) VALUES (?, ?, ?)",
+                               (name, username, account_created))
+            return name
+
+    def viveflow_end(self, name):
+        """Note that the ViveFlow sessions of `name` have to end; kept until ViveFlow was told."""
+        self._write("INSERT OR IGNORE INTO viveflow_ending (name) VALUES (?)", (name,))
+
+    def viveflow_ending(self):
+        return [row["name"] for row in self._all("SELECT name FROM viveflow_ending ORDER BY name")]
+
+    def viveflow_ended(self, name):
+        self._write("DELETE FROM viveflow_ending WHERE name = ?", (name,))
 
     def list_users(self, app=MAIN_APP):
         """The members of `app`."""

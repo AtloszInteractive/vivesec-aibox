@@ -5429,6 +5429,45 @@
       "internal": false
     },
     {
+      "name": "AUTH_VIVEFLOW_KEY_FILE",
+      "component": "auth",
+      "category": "security",
+      "type": "string",
+      "default": "empty (ViveFlow sign-in off)",
+      "allowed": "a file of at least 32 bytes",
+      "fail_safe": "Empty, missing or short: nobody is signed in to ViveFlow and the service logs why.",
+      "impact": "The key of ViveFlow's integration API (SUPERAGENT_INTEGRATION_KEY): the service writes ViveFlow's accounts and asks for its sign-in codes with it (viveflow.py). The Spark installer copies it.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "AUTH_VIVEFLOW_PORT",
+      "component": "auth",
+      "category": "security",
+      "type": "int",
+      "default": "0",
+      "allowed": "0-65535",
+      "fail_safe": "0 or invalid: ViveFlow opens on the ViVeSecBox tiles only.",
+      "impact": "The HTTPS port browsers reach ViveFlow on (MATRIX_SUPERAGENT_TLS_PORT); the web UI server sends the signed-in user there.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
+      "name": "AUTH_VIVEFLOW_URL",
+      "component": "auth",
+      "category": "security",
+      "type": "string",
+      "default": "empty (off)",
+      "allowed": "http://127.0.0.1:<port>",
+      "fail_safe": "Empty, not a loopback URL, without a key file, or with an app of that name in AUTH_APPS: off, with a warning.",
+      "impact": "ViveFlow on the box's loopback. On: accounts with the role viveflow or viveflow-admin may open it, and its accounts follow the box's.",
+      "change": "restart",
+      "secret": false,
+      "internal": false
+    },
+    {
       "name": "AUTH_PRINCIPAL_KEY_FILE",
       "component": "auth",
       "category": "security",
