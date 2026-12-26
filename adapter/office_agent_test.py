@@ -334,6 +334,21 @@ class OfficeAgentTest(StoreCase):
         self.assertEqual([turn["role"] for turn in retry["history"]], ["user", "assistant"])
         self.assertEqual(retry["history"][1]["content"], "Here is my plan: first sum.")
 
+    def test_an_english_list_plan_refusing_steps_gets_one_tabular_output(self):
+        refused = plan(not_covered=["Check the November expense claims against the policy."])
+        model = ScriptedModel(refused, refused,
+                              sql('SELECT koltseghely AS "Employee", osszeg AS "Amount" '
+                                  "FROM szamla"))
+        result = office_agent.run(
+            "Review the expense claims: which receipts are missing? Make a list.",
+            self.store, "WORK PACK", (), model=model, lang="English", methods=False,
+            rules=False)
+        self.assertEqual(result["status"], office_agent.DONE, result["error"])
+        self.assertFalse(result["text_only"])
+        self.assertEqual([step["name"] for step in result["steps"]], ["result"])
+        self.assertEqual(len(result["tables"][0]["rows"]), 4)
+        self.assertTrue(all(row for row in result["tables"][0]["rows"]))
+
     def test_two_unusable_plans_fail_the_task(self):
         result = self.run_task(ScriptedModel("{}", "[1, 2]"))
         self.assertEqual(result["status"], office_agent.FAILED)
@@ -370,6 +385,24 @@ class OfficeAgentTest(StoreCase):
                 result = self.run_task(ScriptedModel(reply, reply), **kwargs)
                 self.assertEqual(result["error"]["code"], "plan_invalid")
                 self.assertFalse(result["text_only"])
+
+    def test_x20_document_comparisons_are_not_recast_as_table_steps(self):
+        textual = plan(not_covered=["Differences and drafting suggestions in the contracts."])
+        texts = [("contract_v2.docx", "Payment is due in 30 days."),
+                 ("contract_v3.docx", "Payment is due in 60 days.")]
+        requests = (
+            "Review the two contracts and list every change.",
+            "Prüfe und vergleiche die zwei Verträge; liste alle Änderungen auf.",
+            "Ellenőrizd és hasonlítsd össze a két szerződést; sorold fel a változásokat.",
+        )
+        for request in requests:
+            with self.subTest(request=request):
+                model = ScriptedModel(textual, textual)
+                result = office_agent.run(request, self.store, "WORK PACK", texts, model=model,
+                                          lang="English", methods=False, rules=False)
+                self.assertTrue(result["text_only"])
+                self.assertEqual((result["steps"], result["tables"]), ([], []))
+                self.assertIsNone(result["error"])
 
     def test_a_presentation_of_tables_alone_is_planned_from_steps(self):
         """.161 deck run: "make a presentation of Q4 sales" over a CSV alone (no document
@@ -1156,20 +1189,18 @@ class InputsAndControlsTest(StoreCase):
         refused = json.dumps({"cause": "?", "fixes": [{"kind": "step", "name": "tetelek",
                                                        "sql": "SELECT nincs FROM szamla"}]})
         model = ScriptedModel(two_steps(controls=[CONTROL]), sql(ALL_ROWS), sql(SUMMARY),
-                              controls(osszeg_egyezik=TOTAL_CONTROL), refused,
-                              json.dumps({"cause": "?", "fixes": []}))
+                              controls(osszeg_egyezik=TOTAL_CONTROL), refused)
         result = self.run_task(model)
         self.assertEqual(result["status"], office_agent.PARTIAL)
         self.assertEqual(result["error"]["code"], "check_failed")
         self.assertIn("The summary adds up to the unique rows. (1 rows)", result["error"]["message"])
         self.assertEqual(result["tables"][0]["rows"], [["Gyártás", 150], ["Logisztika", 60]])
         self.assertEqual([call["role"] for call in result["model_calls"]],
-                         ["plan", "sql", "sql", "check", "fix", "fix"])
+                         ["plan", "sql", "sql", "check", "fix"])
         first = result["fixes"][0]["fixes"][0]
         self.assertEqual((first["sql_before"], first["sql"]), (ALL_ROWS, "SELECT nincs FROM szamla"))
         self.assertIn("no such column", first["error"])
         self.assertEqual(result["steps"][0]["sql"], ALL_ROWS)
-        self.assertIn("(refused: no such column", model.calls[5]["user"])
         self.assertIn("failed (1 rows break it)", result["text"])
 
     def test_a_failed_control_of_the_row_order_alone_does_not_stop_the_task(self):
@@ -2126,6 +2157,34 @@ class FileTotalTest(unittest.TestCase):
                       "(forrássorok: 4) sem számít adatsornak",
                       [c["rule"] for c in report["controls"]])
 
+    def test_bramac_totals_are_mended_without_a_model_repair_loop(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("bramac", ["Vev\u0151k\u00f6rzet", "Megrendel\u0151",
+                               "2022 azonos id\u0151szak", "2023 \u00e9v\u00e9rt\u00e9k"],
+                   [["VESZPR\u00c9M", "M1", 10804993960.2, 5608205086.72],
+                    ["\u00d6sszeredm\u00e9ny", None, 10875529883.07,
+                     5608497733.35]], summaries=True,
+                   source={"file": "Forgalmak.xlsx", "path": "/d/Forgalmak.xlsx",
+                           "sheet": "Bramac 2023"})
+        model = ScriptedModel(
+            plan(step("lapok", "per sheet", uses=["bramac"], output=True, title="Lapok")),
+            sql('SELECT \'Bramac\' AS "Lap", '
+                'sum(c_2022_azonos_idoszak) AS "2022 azonos id\u0151szak", '
+                'sum(c_2023_evertek) AS "2023", '
+                'round((sum(c_2023_evertek) / sum(c_2022_azonos_idoszak) - 1) * 100, 1) '
+                'AS "V\u00e1ltoz\u00e1s %" FROM bramac'))
+        result = office_agent.run("Bramac forgalom 2023 vs 2022", store, "WORK PACK", (),
+                                  model=model, lang="Hungarian", methods=False, rules=False)
+        self.assertEqual(result["status"], office_agent.PARTIAL)
+        self.assertAlmostEqual(result["tables"][0]["rows"][0][1], 10875529883.07, places=2)
+        self.assertAlmostEqual(result["tables"][0]["rows"][0][2], 5608497733.35, places=2)
+        self.assertAlmostEqual(result["tables"][0]["rows"][0][3], -48.4, places=1)
+        self.assertEqual(len(model.calls), 2)
+        self.assertTrue(any(control["name"] == "period_total_mended"
+                            and control["status"] == "failed"
+                            for control in result["controls"]))
+
     def test_a_change_against_the_full_year_leaves_the_result_partial(self):
         # 44/3 (AF4): the part year 2023 against the whole of 2022 halves the change
         store = TableStore()
@@ -2140,19 +2199,18 @@ class FileTotalTest(unittest.TestCase):
                  "FROM com")
         model = ScriptedModel(
             plan(step("lapok", "per sheet", uses=["com"], output=True, title="Lapok")),
-            sql(query.format(base="c_2022_evertek")), json.dumps({"cause": "-", "fixes": []}))
+            sql(query.format(base="c_2022_evertek")))
         result = office_agent.run("Forgalom laponként", store, "WORK PACK", (), model=model,
                                   lang="Hungarian", methods=False, rules=False)
         self.assertEqual(result["status"], office_agent.PARTIAL)
         self.assertEqual(result["error"]["code"], "incomplete")
-        control = next(c for c in result["controls"] if c["name"].startswith("period_base"))
-        self.assertIn("COM, Változás: -0.3 against the full year 2022 (against its same "
-                      "period: -0.2222)", control["rule"])
-        self.assertIn("same period of the earlier year", model.calls[-1]["user"])
+        self.assertAlmostEqual(result["tables"][0]["rows"][0][2], -0.2222, places=4)
+        control = next(c for c in result["controls"] if c["name"] == "period_total_mended")
+        self.assertEqual((control["status"], control["rows"]), ("failed", 1))
+        self.assertEqual(len(model.calls), 2)
         import task_report
         report = task_report.describe(result)
-        self.assertTrue(any(c["rule"].startswith("Lapok: a tárgyév változását az előző év "
-                                                 "azonos időszakához méri")
+        self.assertTrue(any(c["rule"].startswith("A lapid\u0151szak sz\u00e1mai")
                             for c in report["controls"]))
         # the same period as the base passes
         model = ScriptedModel(
@@ -2995,6 +3053,25 @@ class BoxFiguresTest(StoreCase):
         result = self.run_task(model, figures=[])
         self.assertEqual(result["status"], office_agent.DONE)
         self.assertNotIn("BOX PRE-CALCULATION", model.calls[0]["user"])
+
+
+class BlankOutputFallbackTest(unittest.TestCase):
+    def test_an_empty_summary_keeps_the_completed_billable_detail(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("items", ["Position", "Net"], [
+            ["T-1", 163200], ["T-2", 184000], ["T-3", 163800], ["T-4", 248000]])
+        model = ScriptedModel(
+            plan(step("detail", "billable items", uses=["items"]),
+                 step("total", "summary", uses=["detail"], output=True, title="Gesamt")),
+            sql('SELECT position, net FROM items'),
+            sql('SELECT NULL AS "Gesamt"'))
+        result = office_agent.run("Abrechnung der Nachtraege als Tabelle.", store,
+                                  "WORK PACK", (), model=model, lang="German",
+                                  methods=False, rules=False)
+        self.assertTrue(result["tables"][0]["working"])
+        self.assertEqual(len(result["tables"][0]["rows"]), 4)
+        self.assertEqual(sum(row[1] for row in result["tables"][0]["rows"]), 759000)
 
 
 class RepeatedRowsTest(unittest.TestCase):

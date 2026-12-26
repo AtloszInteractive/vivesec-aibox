@@ -1,0 +1,10 @@
+[
+ {"id": "p1", "hu": "világoskék kapucnis kabátos ember", "en": "person in a light blue hooded jacket", "spans": [["vtest.mp4", 9, 18]]},
+ {"id": "p2", "hu": "piros kabátos nő", "en": "woman in a red jacket", "spans": [["vtest.mp4", 34, 79.5]]},
+ {"id": "p3", "hu": "szőke nő hosszú fekete kabátban", "en": "blonde woman in a long black coat", "spans": [["vtest.mp4", 47, 73]]},
+ {"id": "p4", "hu": "fehér furgon", "en": "white van", "spans": [["vtest.mp4", 0, 79.5]]},
+ {"id": "n1", "hu": "kerékpárt toló ember", "en": "person pushing a bicycle", "spans": []},
+ {"id": "n2", "hu": "piros busz", "en": "red bus", "spans": []},
+ {"id": "n3", "hu": "kutya", "en": "dog", "spans": []},
+ {"id": "n4", "hu": "esernyős ember", "en": "person with an umbrella", "spans": []}
+]

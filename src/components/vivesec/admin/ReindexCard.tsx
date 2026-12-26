@@ -224,12 +224,58 @@ function DriveRow({
               failed: run.failed,
             })}
           </div>
+          {!active(run) && run.metrics && (
+            <div className="space-y-0.5 border-t border-ink/10 pt-1">
+              <div>
+                {fill(tm("Total reindex time: {seconds} s"), {
+                  seconds: run.metrics.total_seconds.toFixed(1),
+                })}
+              </div>
+              {run.metrics.fetch_seconds > 0 && (
+                <div>
+                  {fill(tm("ViVeSecBox fetch: {total} s total, {max} s max"), {
+                    total: run.metrics.fetch_seconds.toFixed(1),
+                    max: run.metrics.fetch_max_seconds.toFixed(1),
+                  })}
+                </div>
+              )}
+              <div>
+                {fill(
+                  tm(
+                    "RAG ingest: {total} s total, {max} s max; extraction {extract} s, embedding {embed} s",
+                  ),
+                  {
+                    total: run.metrics.rag_seconds.toFixed(1),
+                    max: run.metrics.rag_max_seconds.toFixed(1),
+                    extract: run.metrics.extraction_seconds.toFixed(1),
+                    embed: run.metrics.embedding_seconds.toFixed(1),
+                  },
+                )}
+              </div>
+              <div>
+                {fill(tm("{chunks} chunks, {calls} embedding calls"), {
+                  chunks: run.metrics.chunks,
+                  calls: run.metrics.embed_calls,
+                })}
+              </div>
+              {run.metrics.slow_fetches.length > 0 && (
+                <div>
+                  {fill(tm("Slowest ViVeSecBox fetches: {files}"), {
+                    files: run.metrics.slow_fetches
+                      .map((item) => `${item.path} (${item.seconds.toFixed(1)} s)`)
+                      .join(", "),
+                  })}
+                </div>
+              )}
+            </div>
+          )}
           {reason && <div className="text-rose-700 dark:text-rose-200">{reason}</div>}
           {run.errors.length > 0 && (
             <ul className="space-y-0.5 text-rose-700 dark:text-rose-200">
               {run.errors.map((e) => (
                 <li key={e.path} className="break-all">
-                  {e.path.slice(drive.drive.length + 1)}: {e.error}
+                  {e.path.startsWith(drive.drive) ? e.path.slice(drive.drive.length + 1) : e.path}:{" "}
+                  {e.error}
                 </li>
               ))}
             </ul>

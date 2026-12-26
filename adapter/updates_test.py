@@ -98,6 +98,21 @@ class UpdateChannelTest(unittest.TestCase):
         write_state(self.dir, status="never", checked_at="garbage")
         self.assertEqual(self.channel.request("check", "admin")["action"], "check")
 
+    def test_license_upload_is_an_update_request_and_hides_content(self):
+        write_state(self.dir, status="current", license={"required": True, "state": "missing", "reason": "missing",
+                    "machine_ids": ["serial:box"]})
+        result = self.channel.request("license", "admin", license_bytes=b"bad json")
+        self.assertNotIn("license", result)
+        with open(os.path.join(self.dir, "request.json"), encoding="utf-8") as handle:
+            request = json.load(handle)
+        self.assertEqual(request["action"], "license")
+        self.assertEqual(request["license"], "YmFkIGpzb24=")
+        self.assertTrue(self.channel.state()["license"]["required"])
+        self.assertEqual(self.channel.state()["license"]["machine_ids"], ["serial:box"])
+        os.remove(os.path.join(self.dir, "request.json"))
+        self.channel.request("license", "admin", license_bytes=b"x" * 10000)
+        self.assertIsNotNone(self.channel.state()["pending"])
+
     def test_off_without_a_directory(self):
         channel = updates.UpdateChannel.from_env({"ADAPTER_UPDATES_DIR": " "})
         self.assertFalse(channel.enabled)

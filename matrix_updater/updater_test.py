@@ -9,8 +9,11 @@ import tarfile
 import tempfile
 import threading
 import unittest
+import uuid
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scripts" / "release"))
@@ -73,6 +76,92 @@ class FakeHost:
     def image_id(self, ref):
         return self.images.get(ref)
 
+    def video_storage_paths(self):
+        return [Path(tempfile.gettempdir())]
+
+
+class VllmUpdateTest(unittest.TestCase):
+    def setUp(self):
+        self.folder=Path.cwd()/("vllm-update-test-"+uuid.uuid4().hex); self.folder.mkdir()
+        self.addCleanup(shutil.rmtree,self.folder)
+        self.settings=up.Settings({},root=self.folder/"root",state_dir=self.folder/"state",kit_dir=self.folder/"kit",
+            ollama_dirs=(self.folder/"ollama",self.folder/"ollama-incoming"),
+            vllm_dirs=(self.folder/"vllm",self.folder/"vllm-incoming"))
+        self.data=b'config'
+        self.blob="sha256:"+hashlib.sha256(self.data).hexdigest()
+        text=json.dumps({"schemaVersion":2,"config":{"path":"config.json","digest":self.blob,"size":len(self.data)},"layers":[]})
+        self.pin={"name":"huggingface.co/BAAI/bge-m3:"+"a"*40,"manifest":"huggingface.co/BAAI/bge-m3/"+"a"*40,
+                  "sha256":hashlib.sha256(text.encode()).hexdigest(),"manifest_json":text,"bytes":len(self.data)}
+
+    def place(self,root,pin=None):
+        pin=pin or self.pin
+        path=root/"manifests"/pin["manifest"]; path.parent.mkdir(parents=True,exist_ok=True); path.write_text(pin["manifest_json"],newline="")
+        blob=root/"blobs"/self.blob.replace(":","-"); blob.parent.mkdir(parents=True,exist_ok=True); blob.write_bytes(self.data)
+        return path,blob
+
+    def test_huggingface_pins_use_their_own_installed_and_incoming_stores(self):
+        self.place(self.settings.ollama_dirs[0]); self.assertFalse(up.model_present(self.settings,self.pin))
+        for root in self.settings.vllm_dirs:
+            path,blob=self.place(root)
+            self.assertTrue(up.model_present(self.settings,self.pin))
+            blob.unlink(); self.assertFalse(up.model_present(self.settings,self.pin))
+            path.unlink()
+        with self.assertRaises(up.UpdateError):
+            up.model_present(self.settings,dict(self.pin,manifest="huggingface.co/../etc/passwd"))
+
+    def test_legacy_ollama_presence_uses_only_its_original_store(self):
+        pin=dict(self.pin,name="bge-m3",manifest="registry.ollama.ai/library/bge-m3/latest")
+        self.place(self.settings.vllm_dirs[0],pin); self.assertFalse(up.model_present(self.settings,pin))
+        self.place(self.settings.ollama_dirs[1],pin); self.assertTrue(up.model_present(self.settings,pin))
+
+    def kit(self):
+        path=self.folder/"kit.tgz"
+        import io
+        with tarfile.open(path,"w:gz") as archive:
+            data=json.dumps({"model_server":"vllm","models":[self.pin]}).encode()
+            info=tarfile.TarInfo("KIT.json"); info.size=len(data); archive.addfile(info,io.BytesIO(data))
+        return path
+
+    def test_r1_prefetch_executes_its_installer_without_importing_spark(self):
+        kit=self.kit(); self.assertEqual(up.kit_model_pins(kit),[self.pin])
+        installer=self.settings.kit_dir/"src"/"scripts"/"spark"/"spark_install.py"
+        installer.parent.mkdir(parents=True); installer.write_text("def fetch_release_models(): pass\nVLLM_INCOMING = None\n")
+        with mock.patch.object(up.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout="",stderr="")) as run:
+            self.assertTrue(up.fetch_release_models(self.settings,kit))
+        self.assertEqual(run.call_args.args[0],["python3",str(installer),"models","--kit",str(kit)])
+        installer.write_text("def fetch_release_models(): pass\n")
+        with mock.patch.object(up.subprocess,"run") as run:
+            self.assertFalse(up.fetch_release_models(self.settings,kit)); run.assert_not_called()
+
+    def test_download_and_load_budget_combine_image_and_model_bytes_on_one_disk(self):
+        image={"name":up.VLLM_IMAGE,"target":"images/vllm.tar","length":28<<30}
+        model=dict(self.pin,bytes=50<<30)
+        client=mock.Mock(); client.get_targetinfo.return_value=SimpleNamespace(length=28<<30); client.find_cached_target.return_value=None
+        host=mock.Mock(); host.model_storage_paths.return_value=[self.folder,self.folder/"containerd"]
+        for free,ok in ((108<<30,False),(109<<30,True)):
+            with self.subTest(free=free),mock.patch.object(up.shutil,"disk_usage",return_value=SimpleNamespace(free=free)), \
+                    mock.patch.object(up.tempfile,"gettempdir",return_value=str(self.folder)):
+                if ok:
+                    up.check_vllm_download_space(client,self.settings,[image],[model])
+                    up.check_vllm_load_space(host,self.settings,[image],[model])
+                else:
+                    with self.assertRaisesRegex(up.UpdateError,"109 GiB"):
+                        up.check_vllm_download_space(client,self.settings,[image],[model])
+                    with self.assertRaisesRegex(up.UpdateError,"109 GiB"):
+                        up.check_vllm_load_space(host,self.settings,[image],[model])
+        client.find_cached_target.return_value="cached"
+        with mock.patch.object(up.shutil,"disk_usage",return_value=SimpleNamespace(free=53<<30)):
+            up.check_vllm_download_space(client,self.settings,[image],[model])
+
+    def test_install_and_rollback_each_get_the_extended_timeout(self):
+        host=up.Host()
+        with mock.patch.object(up.subprocess,"run",return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(up.run_installer(self.settings,host),0)
+        self.assertEqual(run.call_args.kwargs["timeout"],4*3600)
+        with mock.patch.object(up.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout="",stderr="")) as run:
+            host.load(self.folder/"image")
+        self.assertEqual(run.call_args.kwargs["timeout"],4*3600)
+
 
 class Handler(SimpleHTTPRequestHandler):
     agents = []
@@ -121,8 +210,11 @@ class UpdateChainTest(unittest.TestCase):
         (kit_src / "src" / "matrix_updater").mkdir(parents=True, exist_ok=True)
         (kit_src / "src" / "matrix_updater" / "trusted_root.json").write_bytes(
             (self.repo / "trusted_root.json").read_bytes())
-        (kit_src / "KIT.json").write_text(json.dumps({"label": version, "images": [
-            {"name": name, "id": image_id} for name, image_id in images], "models": list(models)}))
+        kit = {"label": version, "images": [
+            {"name": name, "id": image_id} for name, image_id in images], "models": list(models)}
+        if any(name == "vivesec-video" for name, _ in images):
+            kit.update({"video_image": True, "video_image_bytes": 100})
+        (kit_src / "KIT.json").write_text(json.dumps(kit))
         with tarfile.open(out / "matrix-kit.tgz", "w:gz") as archive:
             archive.add(kit_src / "KIT.json", "KIT.json")
             archive.add(kit_src / "src", "src")
@@ -132,7 +224,7 @@ class UpdateChainTest(unittest.TestCase):
             entries.append({"name": name, "id": image_id, "file": "images/%s.tar.zst" % name})
         (out / "release.json").write_text(json.dumps({
             "format": 1, "product": "matrix", "version": version, "label": version, "commit": "c" * 40,
-            "min_from": min_from, "security": False, "notes": {"hu": "Javítások", "en": "Fixes"},
+            "min_from": min_from, "security": False, "notes": {"hu": "JavĂ­tĂˇsok", "en": "Fixes"},
             "compat": {"snapshot": snapshot, "reindex": False}, "kit": {"file": "matrix-kit.tgz"},
             "images": entries}))
         return repo_tool.publish(self.repo, self.keys, channel, out, PASSPHRASE)
@@ -214,6 +306,44 @@ class UpdateChainTest(unittest.TestCase):
         self.assertEqual(state["installed"], "26.10.1-dev+4d28a33")
         self.assertEqual(state["available"]["version"], "26.11.1")  # may be approved again
 
+    def test_video_load_and_rollback_to_old_installer_keeps_unsnapshotted_data(self):
+        video_id = "sha256:" + "c" * 64
+        self.release("26.11.1", images=(("vivesec-video", video_id),), snapshot=True)
+        settings = self.settings(MATRIX_INSTANCES="office")
+        for folder in ("video", "instances/office/video", "adapter"):
+            path = settings.root / folder
+            path.mkdir(parents=True)
+            (path / "state").write_text("before")
+        old_video = "sha256:" + "e" * 64
+        host = FakeHost({"vivesec-video:latest": old_video}, codes=[1, 0])
+
+        def partial_install():
+            host.images["vivesec-video:latest"] = video_id
+            (settings.root / "video" / "state").write_text("requeued")
+        host.on_install = partial_install
+        self.assertEqual(up.check(settings, has_image=lambda _: False)["status"], "ready")
+        state = self.request(settings, host, action="install", version="26.11.1")
+        self.assertEqual(state["status"], "failed", state.get("error"))
+        self.assertEqual(host.installers, ["26.11.1", "26.10.1-dev+4d28a33"])
+        self.assertTrue(any(c[:2] == ["docker", "load"] for c in host.commands))
+        self.assertEqual(host.images["vivesec-video:latest"], old_video)
+        snapshot = Path(state["last"]["snapshot"])
+        self.assertFalse((snapshot / "video").exists())
+        self.assertFalse((snapshot / "instances" / "office" / "video").exists())
+        self.assertEqual((settings.root / "video" / "state").read_text(), "requeued")
+        self.assertEqual((settings.root / "instances" / "office" / "video" / "state").read_text(), "before")
+
+    def test_video_disk_failure_precedes_snapshot_and_image_load(self):
+        self.release("26.11.1", images=(("vivesec-video", ADAPTER_ID),), snapshot=True)
+        settings = self.settings()
+        host = FakeHost({})
+        up.check(settings, has_image=lambda _: False)
+        with mock.patch.object(up.shutil, "disk_usage", return_value=SimpleNamespace(free=0)):
+            state = self.request(settings, host, action="install", version="26.11.1")
+        self.assertIn("not enough Docker storage", state["error"])
+        self.assertEqual((host.commands, host.installers), ([], []))
+        self.assertEqual(up.installed_version(self.kit), "26.10.1-dev+4d28a33")
+
     def test_a_format_change_copies_the_data_and_a_rollback_can_restore_it(self):
         self.release("26.11.1", snapshot=True)
         data = self.base / "data" / "adapter"
@@ -290,6 +420,25 @@ class UpdateChainTest(unittest.TestCase):
         replaced = Path(state["last"]["replaced_data"])
         self.assertEqual((replaced / "instances" / "office" / "rag" / "meta.json").read_text(), "after")
         self.assertEqual(host.installers, ["26.11.1", "26.10.1-dev+4d28a33"])
+
+    def test_viveflow_s_data_is_copied_with_its_unit_stopped_and_comes_back(self):
+        self.release("26.11.1", snapshot=True)
+        chats = self.base / "data" / "superagent" / "data" / "sessions"
+        chats.mkdir(parents=True)
+        (chats / "1.json").write_text("before")
+        settings = self.settings()
+        host = FakeHost({})
+        up.check(settings, has_image=lambda _: False)
+        state = self.request(settings, host, action="install", version="26.11.1")
+        self.assertEqual(state["status"], "current", state.get("error"))
+        steps = [c for c in host.commands if up.VIVEFLOW_UNIT in c or up.VIVEFLOW_CONTAINER in c or c[0] == "cp"]
+        # The unit starts the container again within seconds: it must stop first and start last.
+        self.assertEqual([c[:2] for c in steps], [["systemctl", "stop"], ["docker", "stop"], ["cp", "-a"], ["systemctl", "start"]])
+        (chats / "1.json").write_text("after")
+        host.commands.clear()
+        self.request(settings, host, action="rollback", restore_data=True)
+        self.assertEqual((chats / "1.json").read_text(), "before")
+        self.assertEqual(host.commands[0], ["systemctl", "stop", up.VIVEFLOW_UNIT])
 
     def test_a_bad_instance_name_stops_the_install_before_anything_changes(self):
         self.release("26.11.1", snapshot=True)
@@ -472,13 +621,13 @@ class UpdateChainTest(unittest.TestCase):
         self.assertEqual(len([c for c in host.commands if c[:2] == ["docker", "load"]]), 2)
 
     def offline_stick(self, version):
-        """matrix-offline/ as pack_usb.py --offline writes it from the repository."""
+        """offline/ as pack_usb.py --offline writes it from the repository."""
         release = pack_usb.repo_release(self.repo, version)
         stick = self.base / ("offline-" + version)
         for path, name in pack_usb.offline_copies(release, None):
             (stick / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, stick / name)
-        return release["kit"], stick / "matrix-offline"
+        return release["kit"], stick / "offline"
 
     def test_an_offline_stick_installs_without_the_channel_and_is_checked_like_it(self):
         self.release("26.11.1")
@@ -535,7 +684,7 @@ class UpdateChainTest(unittest.TestCase):
         self.assertEqual(list(files["images"]), ["vivesec-graph"])  # the box has the adapter image already
         self.assertTrue(Path(files["kit"]).read_bytes().startswith(b"\x1f\x8b"))  # the kit tgz
         shared = json.loads((self.base / "state-share" / "state.json").read_text(encoding="utf-8"))
-        self.assertEqual(shared["available"]["notes"]["hu"], "Javítások")
+        self.assertEqual(shared["available"]["notes"]["hu"], "JavĂ­tĂˇsok")
         self.assertNotIn("files", shared["available"])
         self.assertTrue(any(" box=mx-" in agent and " v=26.10.1-dev+4d28a33 " in agent for agent in Handler.agents))
 
@@ -642,6 +791,74 @@ class VersionTest(unittest.TestCase):
         keys = [up.version_key(v) for v in ("26.10.1-dev+abc", "26.10.1", "26.10.1.3", "26.10.2", "26.11.1")]
         self.assertEqual(keys, sorted(keys))
         self.assertIsNone(up.version_key("latest"))
+
+
+class VideoUpdateTest(unittest.TestCase):
+    def test_video_load_uses_signed_size_and_checks_each_store_filesystem(self):
+        image = {"name": "vivesec-video", "id": ADAPTER_ID}
+        kit = {"video_image": True, "video_image_bytes": 100,
+               "images": [{"name": "vivesec-video", "id": ADAPTER_ID}]}
+        host = SimpleNamespace(video_storage_paths=lambda: [Path("/docker"), Path("/layers")])
+        needed = (1 << 30) + 200
+        with mock.patch.object(up.shutil, "disk_usage",
+                               side_effect=[SimpleNamespace(free=needed), SimpleNamespace(free=needed)]):
+            up.check_video_load_space(host, kit, image)
+        with mock.patch.object(up.shutil, "disk_usage",
+                               side_effect=[SimpleNamespace(free=needed), SimpleNamespace(free=needed - 1)]):
+            with self.assertRaisesRegex(up.UpdateError, "not enough Docker storage"):
+                up.check_video_load_space(host, kit, image)
+        for bad in (None, True, 0, "100"):
+            with self.subTest(size=bad):
+                with self.assertRaisesRegex(up.UpdateError, "valid video image size"):
+                    up.check_video_load_space(host, dict(kit, video_image_bytes=bad), image)
+        with self.assertRaisesRegex(up.UpdateError, "matching image id"):
+            up.check_video_load_space(host, kit, dict(image, id=GRAPH_ID))
+
+    def test_video_store_detection_fails_closed_for_containerd_remote_or_unknown_driver(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "overlay2").mkdir()
+            (root / "image" / "overlay2").mkdir(parents=True)
+            info = {"DockerRootDir": str(root), "Driver": "overlay2", "DriverStatus": []}
+            result = SimpleNamespace(stdout=json.dumps(info))
+            with mock.patch.dict(os.environ, {"DOCKER_HOST": "unix:///var/run/docker.sock"}, clear=True), \
+                    mock.patch.object(up.subprocess, "run", return_value=result):
+                self.assertEqual(up.Host().video_storage_paths(),
+                                 [root, root / "overlay2", root / "image" / "overlay2"])
+                for bad in (dict(info, Driver="btrfs"),
+                            dict(info, DriverStatus=[["driver-type", "io.containerd.snapshotter.v1"]]),
+                            dict(info, DockerRootDir="relative")):
+                    result.stdout = json.dumps(bad)
+                    with self.assertRaisesRegex(up.UpdateError, "cannot determine"):
+                        up.Host().video_storage_paths()
+            with mock.patch.dict(os.environ, {"DOCKER_HOST": "tcp://example:2375"}, clear=True), \
+                    mock.patch.object(up.subprocess, "run") as run:
+                with self.assertRaisesRegex(up.UpdateError, "non-local"):
+                    up.Host().video_storage_paths()
+                run.assert_not_called()
+
+    def test_video_is_never_an_entry_to_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp)
+            for name in ("adapter", "video", "instances/office/adapter", "instances/office/video"):
+                (copy / name).mkdir(parents=True)
+            self.assertEqual({p.as_posix() for p in up.snapshot_entries(copy)},
+                             {"adapter", "instances/office/adapter"})
+
+    def test_video_download_checks_signed_length_and_skips_cached_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = up.Settings({}, state_dir=tmp)
+            info = SimpleNamespace(length=5 << 30)
+            updater = SimpleNamespace(get_targetinfo=lambda _: info, find_cached_target=lambda _: None)
+            images = [{"name": "vivesec-video", "target": "images/video"}]
+            with mock.patch.object(up.shutil, "disk_usage", return_value=SimpleNamespace(free=11 << 30)):
+                up.check_video_download_space(updater, settings, images)
+            with mock.patch.object(up.shutil, "disk_usage", return_value=SimpleNamespace(free=1)):
+                with self.assertRaisesRegex(up.UpdateError, "not enough disk"):
+                    up.check_video_download_space(updater, settings, images)
+                updater.find_cached_target = lambda _: "cached"
+                up.check_video_download_space(updater, settings, images)
+                up.check_video_download_space(updater, settings, [])
 
 
 class CommandLineTest(unittest.TestCase):

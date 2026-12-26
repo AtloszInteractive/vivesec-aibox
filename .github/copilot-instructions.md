@@ -50,6 +50,7 @@ Spark: ViVeSecBox tunnel ─mTLS─▶ :7476 nginx front ─▶ matrix_tunnel/ga
 | `matrix_tunnel/` | Spark only: the tunnel gateway between the nginx front (ViVeSecBox client certificate) and the adapter. Serves the bootloader's app bundle. Stdlib-only. |
 | `model_gate/` | Spark only: the machine-wide GPU gate (P5) in front of the Ollama; every adapter's `OLLAMA_URL` points to it. `MATRIX_GPU_GATE_SLOTS` model calls at a time (P9; one slot kept for chat), by the `X-GPU-Class` the adapter sets (chat, task, background). Stdlib-only, host systemd unit. |
 | `deck_render/` | Spark only: the deck renderer (LibreOffice + poppler in a locked container, loopback :8086): a `.pptx` in, a PNG per slide out, for deck previews and the visual check. Stdlib-only server; the adapter's client is `adapter/deck_render_client.py` (`ADAPTER_DECK_RENDER_URL`). |
+| `video_service/` | Internal CPU-only video analysis and search service (E71, loopback :8087); receives opaque IDs and video bytes, and keeps its own queue, indexes and transcripts. Contract: `video_service/API.md`. The adapter uses `video_client.py` and `video_store.py`; `video_routes.py` checks the local store scope and ACL on each request. |
 | `matrix_boot/` | Spark only: the small bootloader app the ViVeSecBox hosts; it loads the single-file Matrix UI (`npm run build:matrix`) through the FrameSocket. |
 | `office_boot/` | Spark only (P8): the `matrix_boot/` variant the ViVeSecBox shows on its tile under the UI version `office`; it loads the single-file Office AI UI (`npm run build:office`) from the paired adapter (`/api/v1/ui/app/*`, `adapter/ui_app.py`). |
 | `ai_select/` | The static selector page of the ViVeSec "AI" tab (Office AI / Matrix AI, dark and light, HU/EN). It loads nothing and posts the choice to the parent page; contract in `ai_select/README.md` (`npm run build:ai-select`). |
@@ -96,8 +97,8 @@ Changing one does not update the others.
   serialized through the adapter scheduler (and its GPU broker for the graph), and on the Spark between the
   apps through the GPU gate (`model_gate/`). Do not bypass them.
 - **Network surface on the Spark.** Our services listen on loopback; only the tunnel front (7476),
-  the paired instance (80, 443, UDP 1900) and the web front (8443) face the network, behind the
-  host firewall (`MATRIX_FIREWALL`, on by default).
+  the paired instance (80, 443, UDP 1900) and the web front (8443; 8444 for ViveFlow when
+  `MATRIX_SUPERAGENT=on`) face the network, behind the host firewall (`MATRIX_FIREWALL`, on by default).
 - **The retired Dokumentum AI.** Where it ran, its units were stopped and disabled, never deleted;
   do not remove its files, units, containers, images or firewall tables unless explicitly asked.
   The Spark installer still has its coexistence modes (`MATRIX_PARTNER=present`, the default, which
@@ -122,6 +123,7 @@ Push-Location graph_service; python -m unittest discover -p "*_test.py"; Pop-Loc
 Push-Location matrix_tunnel; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location model_gate; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location deck_render; python -m unittest discover -p "*_test.py"; Pop-Location
+Push-Location video_service; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location scripts\spark; python -m unittest discover -p "*_test.py"; Pop-Location
 Push-Location scripts\release; python -m unittest discover -p "*_test.py"; Pop-Location
 # needs python-tuf: pip install -r matrix_updater/requirements.txt
@@ -221,3 +223,10 @@ Fix rounds after a customer test run on an integration branch (`fix/<name>-N`, e
 - A finished sub-branch goes back with `git merge --no-ff`; run the full tests on a `git archive`
   snapshot of the result.
 - The integration branch goes to `main` with `git merge --squash`, like an epic.
+
+## Agent & Model Delegation Rules
+- NEVER use Opus or Sonnet for repository search, log inspection, or batch calibration tasks.
+- Delegate all file searches, grep tasks, and initial error analysis to the `worker` subagent (MAI Code 2 Flash) or the local `Qwen 4 (DGX Spark)` model.
+- Use `coder` (GPT-6.1 Terra) for implementing harness changes and test scripts.
+- Reserve Opus 5.5 strictly for high-level architectural planning and final evaluation of ambiguous edge cases.
+

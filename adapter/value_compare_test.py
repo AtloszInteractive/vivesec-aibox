@@ -135,8 +135,95 @@ class TranscribedTest(unittest.TestCase):
     def test_the_documents_values_in_another_form_pass(self):
         self.assertEqual(value_compare.transcribed([self.table("13–17")], self.TEXTS), [])
 
+    def test_a_truncated_old_schedule_is_reported_from_its_own_document(self):
+        texts = [("/d/fizio.docx",
+                  "Rendelési idő: hétfőtől csütörtökig 7:30-19:00, szombaton 8:00-12:00.")]
+        table = {"name": "Javítandók", "columns": ["Dokumentum", "Régi rendelési idő"],
+                 "rows": [["/d/fizio.docx", "hétfőtől csütörtökig 7"]]}
+        self.assertEqual(value_compare.truncated_old_values([table], texts), [
+            ("Javítandók", "Régi rendelési idő", [
+                ("/d/fizio.docx", "hétfőtől csütörtökig 7",
+                 texts[0][1], "/d/fizio.docx")])
+        ])
+
+    def test_reference_price_comes_from_the_dated_list_not_the_leaflet(self):
+        texts = [("/d/kardiologia.docx",
+                  "Betegtájékoztató\nKardiológiai vizsgálat EKG-val\nA díj 23 500 Ft.")]
+        references = [{"document": "/d/arlista.pdf",
+                       "headers": ["Szolgáltatás", "Díj"],
+                       "rows": [["Kardiológiai vizsgálat EKG-val", "26 000 Ft"]]}]
+        table = {"name": "Javítandók",
+                 "columns": ["Dokumentum", "Régi ár", "Új ár"],
+                 "rows": [["/d/kardiologia.docx", 23500, 23500]]}
+        self.assertEqual(value_compare.reference_price_values(
+            [table], references, texts), [
+                ("Javítandók", "Új ár", [
+                    ("/d/kardiologia.docx", 23500, 26000.0, "/d/arlista.pdf",
+                     "/d/kardiologia.docx")])
+            ])
+
+    def test_reference_price_needs_one_exact_subject_match(self):
+        texts = [("/d/kardiologia.docx",
+                  "Betegtájékoztató\nKardiológiai vizsgálat EKG-val\n"
+                  "A szolgáltatás díja 23 500 Ft.")]
+        references = [{"document": "/d/arlista.pdf",
+                       "headers": ["Kategória", "Szolgáltatás", "Díj"],
+                       "rows": [
+                           ["Díj", "EKG", "20 000 Ft"],
+                           ["Díj", "Kardiológiai vizsgálat EKG-val", "26 000 Ft"],
+                       ]}]
+        table = {"name": "Javítandók",
+                 "columns": ["Dokumentum", "Szolgáltatás", "Régi ár", "Új ár"],
+                 "rows": [["/d/kardiologia.docx", "Kardiológiai vizsgálat EKG-val",
+                           23500, 23500]]}
+        self.assertEqual(value_compare.reference_price_values(
+            [table], references, texts), [
+                ("Javítandók", "Új ár", [
+                    ("/d/kardiologia.docx / Kardiológiai vizsgálat EKG-val",
+                     23500, 26000.0, "/d/arlista.pdf",
+                     "/d/kardiologia.docx")])
+            ])
+        ambiguous = [{"document": "/d/arlista.pdf",
+                      "headers": ["Kategória", "Díj"],
+                      "rows": [["Díj", "20 000 Ft"], ["Díj", "26 000 Ft"]]}]
+        self.assertEqual(value_compare.reference_price_values(
+            [table], ambiguous, texts), [])
+
+    def test_opening_hours_from_the_reference_are_not_old_and_equal_ranges_pass(self):
+        texts = [("/d/labor.docx", "Betegtájékoztató\nAlap laborcsomag\nA díj 12 900 Ft."),
+                 ("/d/fizio.docx", "Betegtájékoztató\nFizioterápia\n"
+                                   "Rendelési idő: hétfőtől csütörtökig 7:30-19:00, "
+                                   "pénteken 7:30-15:00, szombaton 8:00-12:00.")]
+        table = {"name": "Javítandók",
+                 "columns": ["Dokumentum", "Régi rendelési idő", "Új rendelési idő",
+                             "Javítandó rendelési idő"],
+                 "rows": [
+                     ["/d/labor.docx", "hétfő 7:30-19:00", "hétfő 7:30-19:00", "igen"],
+                     ["/d/fizio.docx",
+                      "hétfőtől csütörtökig 7:30-19:00, pénteken 7:30-15:00, "
+                      "szombaton 8:00-12:00",
+                      "hétfő-csütörtök 7:30-19:00, péntek 7:30-15:00, "
+                      "szombat 8:00-12:00, vasárnap zárva", "igen"]]}
+        role, schedule = value_compare.source_old_and_schedule_values([table], texts)
+        self.assertEqual(len(role), 1)
+        self.assertEqual(role[0][1:5],
+                         ("Régi rendelési idő",
+                          "/d/labor.docx / hétfő 7:30-19:00 / igen",
+                          "hétfő 7:30-19:00",
+                          "/d/labor.docx"))
+        self.assertEqual(schedule, [
+            ("Javítandók", "Javítandó rendelési idő", "/d/fizio.docx", "igen")])
+
 
 class SqlFunctionsTest(unittest.TestCase):
+    def test_identifier_keys_ignore_identifier_spacing_and_separators(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("t", ["a", "b"], [["264 81357-2-19", "26481357 2 19"],
+                                     ["SZ-2025 / 014", "sz 2025-014"]])
+        result = store.query("SELECT identifier_key(a) = identifier_key(b) FROM t")
+        self.assertEqual(result["rows"], [[1], [1]])
+
     def test_same_value_and_norm_value_in_a_query(self):
         store = TableStore()
         self.addCleanup(store.close)

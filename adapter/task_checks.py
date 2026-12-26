@@ -144,8 +144,45 @@ def _tested(store, sql, table, columns, index, types, number, row, rows):
 
 PASS_WORDS = ("ok", "pass", "passed", "rendben", "megfelel", "megfelelt", "helyes",
               "bestanden", "korrekt", "godkendt", "true")
+DIFFERENCE_WORDS = ("difference", "diff", "delta", "eltér", "kulonbseg", "abweich",
+                    "differen", "forskel", "afvig")
 _VERDICT = (re.compile(r"\b(?:then|else)\s+'([^']*)'"),
             re.compile(r"\biif\s*\(.*?,\s*'([^']*)'\s*,\s*'([^']*)'\s*\)"))
+
+
+def _computed_difference_aliases(sql):
+    """Aliases of result columns computed by an explicit arithmetic SQL expression."""
+    import sql_repair
+
+    tokens = sql_repair._tokens(sql or "")
+    computed = set()
+    for at, token in enumerate(tokens):
+        if token[0] != "word" or token[1].lower() != "as":
+            continue
+        alias_at = at + 1
+        while alias_at < len(tokens) and tokens[alias_at][0] in ("ws", "cmt"):
+            alias_at += 1
+        if alias_at >= len(tokens) or tokens[alias_at][0] not in ("word", "qid"):
+            continue
+        alias = tokens[alias_at][1].strip('`"[]').casefold()
+        depth, start = 0, at - 1
+        while start >= 0:
+            kind, value = tokens[start]
+            if kind == "op" and value == ")":
+                depth += 1
+            elif kind == "op" and value == "(":
+                depth -= 1
+            elif depth == 0 and (value == "," or (kind == "word" and value.lower()
+                                                   in ("select", "from"))):
+                start += 1
+                break
+            start -= 1
+        expression = [item for item in tokens[max(start, 0):at]
+                      if item[0] not in ("ws", "cmt")]
+        if any(item == ("op", operator) for item in expression
+               for operator in ("+", "-", "*", "/", "%")):
+            computed.add(alias)
+    return computed
 
 
 def verdict_passed(sql, result):
@@ -157,7 +194,20 @@ def verdict_passed(sql, result):
     ("WHERE status = 'OK'") is no verdict: it is not written in a THEN or ELSE."""
     columns = result.get("columns") or []
     rows = result.get("rows") or []
-    if len(columns) != 1 or not rows or len(rows) != result.get("row_count", len(rows)):
+    if not rows or len(rows) != result.get("row_count", len(rows)):
+        return False
+    computed = _computed_difference_aliases(sql)
+    differences = [index for index, column in enumerate(columns)
+                   if any(word in fold(column) for word in DIFFERENCE_WORDS) and
+                   fold(column) in computed]
+    if differences:
+        for index in differences:
+            for row in rows:
+                value = row[index] if index < len(row) else None
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or value != 0:
+                    return False
+        return True
+    if len(columns) != 1:
         return False
     text = fold(sql or "")
     written = set()
@@ -584,6 +634,63 @@ def empty_columns(store, tables):
                 continue
             if all(_empty(row[i]) for row in rows if i < len(row)):
                 found.append((table["name"], str(header)))
+    return found
+
+
+_QUANTITY_HEADERS = ("mennyiseg", "quantity", "qty", "menge", "stueckzahl", "antal",
+                     "maengde", "pieces")
+_UNIT_PRICE_HEADERS = ("egysegar", "unit price", "unitprice", "einzelpreis", "stuckpreis",
+                       "stueckpreis", "enhedspris", "stykpris")
+
+
+def _column_role(header):
+    text = fold(header).strip().replace("_", " ")
+    plain = text.replace(" ", "")
+    if any(stem.replace(" ", "") in plain for stem in _UNIT_PRICE_HEADERS):
+        return "price"
+    if any(stem in plain for stem in _QUANTITY_HEADERS):
+        return "quantity"
+    return None
+
+
+def _quantity_number(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def quantity_price_gaps(tables):
+    """Suspicious rows with a quantity column and unit-price column.
+
+    A positive unit price cannot be paired with quantity zero, and a large value repeated
+    in both roles is almost certainly a column-binding error. Small 1 x 1 values are
+    legitimate and deliberately allowed.
+    """
+    found = []
+    for table in tables:
+        columns = table.get("columns") or []
+        keys = table.get("keys") or columns
+        quantity = [(i, str(header)) for i, header in enumerate(columns)
+                    if _column_role("%s %s" % (
+                        header, keys[i] if i < len(keys) else "")) == "quantity"]
+        prices = [(i, str(header)) for i, header in enumerate(columns)
+                  if _column_role("%s %s" % (
+                      header, keys[i] if i < len(keys) else "")) == "price"]
+        for qi, qheader in quantity:
+            for pi, pheader in prices:
+                wrong = 0
+                for row in table.get("rows") or ():
+                    if qi >= len(row) or pi >= len(row):
+                        continue
+                    q, price = _quantity_number(row[qi]), _quantity_number(row[pi])
+                    if q is None or price is None:
+                        continue
+                    if price > 0 and (q == 0 or (q == price and q >= 100)):
+                        wrong += 1
+                if wrong:
+                    found.append((table["name"], qheader, pheader, wrong))
     return found
 
 

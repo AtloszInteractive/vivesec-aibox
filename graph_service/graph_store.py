@@ -257,12 +257,19 @@ class MemoryGraphStore:
             self._rels_of.get(node, set()).discard(rid)
 
     def set_acl(self, doc_id: str, acl: dict | None) -> bool:
-        with self._write():
-            doc = self.documents.get(doc_id)
-            if doc is None:
-                return False
-            doc.acl = acl
-            return True
+        return bool(self.set_acls([doc_id], acl))
+
+    def set_acls(self, doc_ids: list[str], acl: dict | None) -> int:
+        """Give every listed document this ACL; returns how many of them exist.
+        One that has it already is not written (and does not move `revision`)."""
+        with self._lock:
+            docs = [self.documents[d] for d in doc_ids if d in self.documents]
+            changed = [doc for doc in docs if doc.acl != acl]
+            if changed:
+                with self._write():
+                    for doc in changed:
+                        doc.acl = acl
+            return len(docs)
 
     def merge_entities(self, keep: str, drop: str) -> None:
         """Fold `drop` into `keep` (entity resolution). The dropped id stays as a

@@ -46,6 +46,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "scripts" / "jetson" / "standalone"))
 
 import spark_install as si  # noqa: E402
+import vllm_models as vm  # noqa: E402
 
 PUBLIC_IMAGES = {"vivesec-clamav": "clamav/clamav-debian:1.4", "vivesec-neo4j": "neo4j:5-community"}
 BUILT_IMAGES = ("vivesec-adapter", "vivesec-rag", "vivesec-ui", "vivesec-auth", "vivesec-graph",
@@ -53,6 +54,10 @@ BUILT_IMAGES = ("vivesec-adapter", "vivesec-rag", "vivesec-ui", "vivesec-auth", 
 VERSION = re.compile(r"^(\d{2}\.\d{2}\.\d{1,3})(?:\.\d{1,4})?$")
 # Left out of a release kit: what only a build on the box needs.
 BUILD_ONLY = ("ui-output.tgz",)
+VIDEO_IMAGE = "vivesec-video"
+VIDEO_REF = VIDEO_IMAGE + ":latest"
+# What the installer's container settings count on (spark_install.py SUPERAGENT_OWNER, the Spark).
+VIVEFLOW_CONFIG = "arm64 %d:%d" % si.SUPERAGENT_OWNER
 
 
 def sha256(data):
@@ -74,13 +79,15 @@ def check_version(version, kit):
 def public_images(conf):
     """The public images of a release; the Ollama's is the build Spark's MATRIX_OLLAMA_IMAGE (by default
     the one its MATRIX_GEN_MODEL needs), the one its own Ollama pinned the models with."""
+    if str(conf.get("MATRIX_VLLM_IMAGE", "")).strip():
+        return dict(PUBLIC_IMAGES, **{"vivesec-vllm": conf["MATRIX_VLLM_IMAGE"].strip()})
     problem = si.ollama_image_problem(conf["MATRIX_GEN_MODEL"], conf["MATRIX_OLLAMA_IMAGE"])
     if problem:
         raise SystemExit(problem)
     return dict(PUBLIC_IMAGES, **{"vivesec-ollama": conf["MATRIX_OLLAMA_IMAGE"]})
 
 
-def build_images(kit_dir, src, public):
+def build_images(kit_dir, src, public, video_image=False, viveflow_image=None):
     """Build and tag every image as <name>:release-<stamp>; returns {name: ref}."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     si.phase_images(None)
@@ -91,6 +98,12 @@ def build_images(kit_dir, src, public):
     refs["vivesec-auth"] = auth_deploy.build(auth_deploy.settings(), src, stamp)
     refs["vivesec-graph"] = si.build_graph_image()
     refs[si.DECK_RENDER_IMAGE] = si.build_render_image()
+    if video_image:
+        # Explicitly selected, already built and tested on the build Spark.
+        refs[VIDEO_IMAGE] = VIDEO_REF
+    if viveflow_image:
+        # AI1Q's image as delivered (docker load), named on the command line.
+        refs[si.SUPERAGENT_IMAGE] = viveflow_image
     for name, ref in public.items():
         si.run("docker", "pull", "-q", ref)
         refs[name] = ref
@@ -100,6 +113,36 @@ def build_images(kit_dir, src, public):
         si.run("docker", "tag", ref, tag)
         tagged[name] = tag
     return tagged
+
+
+def check_viveflow_image(out, ref):
+    """AI1Q's image is on this Spark, for it, and with the user the installer runs it as."""
+    result = si.run("docker", "image", "inspect", "-f", "{{.Architecture}} {{.Config.User}}", ref, check=False)
+    if result.returncode or result.stdout.strip() != VIVEFLOW_CONFIG:
+        raise SystemExit("--viveflow-image %s: expected an image for %s, found %s (docker load it first)"
+                         % (ref, VIVEFLOW_CONFIG, result.stdout.strip() or "none"))
+    check_video_space(out, ref)
+
+
+def check_video_space(out, ref=VIDEO_REF):
+    """Reserve room for the uncompressed image plus compression/filesystem overhead."""
+    result = si.run("docker", "image", "inspect", "-f", "{{.Size}}", ref, check=False)
+    if result.returncode:
+        raise SystemExit("--video-image needs a prebuilt %s image" % ref)
+    try:
+        size = int(result.stdout.strip())
+        if size <= 0:
+            raise ValueError()
+    except ValueError:
+        raise SystemExit("cannot determine the size of %s" % ref)
+    existing = Path(out)
+    while not existing.exists():
+        existing = existing.parent
+    needed = size + (1 << 30)
+    if shutil.disk_usage(existing).free < needed:
+        raise SystemExit("not enough disk in %s for %s (need %d MB free)"
+                         % (existing, ref, (needed + (1 << 20) - 1) >> 20))
+    return size
 
 
 def image_id(ref):
@@ -120,7 +163,8 @@ def save_image(ref, out_dir, name):
     return target
 
 
-def release_kit(kit_dir, destination, version, images, models=(), generation_model=None):
+def release_kit(kit_dir, destination, version, images, models=(), generation_model=None, video_bytes=None,
+                model_server=None):
     """The build kit without what only a build needs, its KIT.json listing the images
     and pinning the models (they travel on the release's USB stick: pack_models.py);
     generation_model is the one the boxes run (spark_install.release_gen_model)."""
@@ -130,13 +174,20 @@ def release_kit(kit_dir, destination, version, images, models=(), generation_mod
     out.update({"label": version, "build_label": kit.get("label"),
                 "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "files": {},
                 "images": [{"name": name, "id": images[name]} for name in sorted(images)],
-                "models": list(models)})
+                "models": list(models), "video_image": VIDEO_IMAGE in images})
+    if model_server:
+        out["model_server"] = model_server
+    if VIDEO_IMAGE in images:
+        if type(video_bytes) is not int or video_bytes <= 0:
+            raise SystemExit("the video image needs a positive inspected size")
+        out["video_image_bytes"] = video_bytes
     if generation_model:
         out["generation_model"] = generation_model
     with tarfile.open(destination, "w:gz") as archive:
         for path in sorted(p for p in kit_dir.rglob("*") if p.is_file()):
             name = path.relative_to(kit_dir).as_posix()
-            if name == "KIT.json" or name in BUILD_ONLY or "__pycache__" in name:
+            if (name == "KIT.json" or name in BUILD_ONLY or "__pycache__" in name
+                    or name.startswith("src/video_service/")):
                 continue
             data = path.read_bytes()
             out["files"][name] = sha256(data)
@@ -161,9 +212,28 @@ def release_json(version, kit, args, image_files):
                        for name, (image_id_, path) in sorted(image_files.items())]}
 
 
+def check_model_server_request(conf, min_from):
+    """Do not silently pack Ollama when the build configuration requests vLLM."""
+    image = str(conf.get("MATRIX_VLLM_IMAGE", "")).strip()
+    if not image:
+        return
+    if not re.fullmatch(r"[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*@sha256:[0-9a-f]{64}", image):
+        raise SystemExit("MATRIX_VLLM_IMAGE must be an image name pinned with @sha256:<64 lowercase hex>")
+    if not min_from:
+        raise SystemExit("a vLLM release requires --min-from")
+    return True
+
+
 def model_pins(conf):
     """The generation and embedding models of this build Spark's own Ollama, as the release pins them."""
     names = list(dict.fromkeys(conf[key] for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL")))
+    if str(conf.get("MATRIX_VLLM_IMAGE", "")).strip():
+        if (conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"]) != ("qwen4:35b-a3b", "bge-m3"):
+            raise SystemExit("vLLM release requires the pinned qwen4:35b-a3b and bge-m3 models")
+        try:
+            return [si.model_pin(vm.VLLM_DIR, vm.pin_name(vm.MODELS[name])) for name in names]
+        except si.InstallError as e:
+            raise SystemExit("%s: import the pinned vLLM models with pack_vllm_models.py add" % e)
     try:
         return [si.model_pin(si.OLLAMA_DIR, name) for name in names]
     except si.InstallError as e:
@@ -179,6 +249,10 @@ def main(argv=None):
     parser.add_argument("--security", action="store_true")
     parser.add_argument("--data-copy", action="store_true", help="the release changes how data is stored")
     parser.add_argument("--reindex", action="store_true", help="the release rebuilds the search index")
+    parser.add_argument("--video-image", action="store_true",
+                        help="include the prebuilt local vivesec-video:latest image")
+    parser.add_argument("--viveflow-image", metavar="REF",
+                        help="include ViveFlow: AI1Q's image as loaded here, e.g. viveflow:1.3.20")
     for lang in ("hu", "en", "da", "de"):
         parser.add_argument("--notes-" + lang, default="")
     parser.add_argument("--notes-file", help='UTF-8 JSON {"hu": "...", "en": "..."}; wins over --notes-*')
@@ -205,22 +279,43 @@ def main(argv=None):
     if out.exists() and any(out.iterdir()):
         raise SystemExit("%s is not empty" % out)
     conf = si.load_settings()
+    vllm = bool(check_model_server_request(conf, args.min_from))
+    if vllm:
+        args.reindex = True
     models = model_pins(conf)
     public = public_images(conf)
+    if args.video_image:
+        check_video_space(out)
+    if args.viveflow_image:
+        if not vllm:
+            raise SystemExit("--viveflow-image needs a vLLM release (MATRIX_VLLM_IMAGE): ViveFlow does not run beside Ollama")
+        check_viveflow_image(out, args.viveflow_image)
     out.mkdir(parents=True, exist_ok=True)
     try:
-        refs = build_images(si.KIT, si.SRC, public)
+        refs = build_images(si.KIT, si.SRC, public, video_image=args.video_image, viveflow_image=args.viveflow_image)
     except si.InstallError as e:
         raise SystemExit("build failed: %s" % e)
     image_files = {}
+    video_bytes = None
     for name, ref in sorted(refs.items()):
+        if name == VIDEO_IMAGE:
+            # Inspect the tagged image actually saved, after other images were built/saved.
+            video_bytes = check_video_space(out, ref)
         target = save_image(ref, out, name)
         image_files[name] = (image_id(ref), target.relative_to(out).as_posix())
         si.log("SAVED %s %s (%d MB)" % (name, image_files[name][0][:19], target.stat().st_size >> 20))
+    kit_args = {"video_bytes": video_bytes}
+    if vllm:
+        kit_args["model_server"] = "vllm"
     release_kit(si.KIT, out / "matrix-kit.tgz", args.version,
-                {name: value[0] for name, value in image_files.items()}, models, conf["MATRIX_GEN_MODEL"])
+                {name: value[0] for name, value in image_files.items()}, models, conf["MATRIX_GEN_MODEL"],
+                **kit_args)
     release = release_json(args.version, kit, args, image_files)
     (out / "release.json").write_text(json.dumps(release, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if vllm:
+        si.log("RELEASE_PACKED %s in %s, generation model %s, vLLM %s (USB stick: pack_models.py)" %
+               (args.version, out, conf["MATRIX_GEN_MODEL"], public["vivesec-vllm"]))
+        return 0
     si.log("RELEASE_PACKED %s in %s, generation model %s, models %s, Ollama %s (USB stick: pack_models.py); "
            "next, where the keys are: "
            "python scripts/release/matrix_repo.py publish --repo REPO --keys KEYS --channel CHANNEL %s"

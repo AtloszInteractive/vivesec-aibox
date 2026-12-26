@@ -5367,6 +5367,13 @@ function ViveSecAppInner() {
       {storeOpen && drive && (
         <DocumentStoreModal
           drive={drive}
+          purposeDialogOpen={purposeDialog}
+          onPurposeRequired={(code) => {
+            if (code === "case_numbering_off") {
+              setPurposeValue((current) => ({ legalBasis: current.legalBasis }));
+            }
+            setPurposeDialog(true);
+          }}
           onOpen={(path) => {
             setStoreOpen(false);
             if (!analyst) openBrowseFolder(cwd);
@@ -5528,7 +5535,7 @@ function PurposeDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[70] grid place-items-center bg-black/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[220] grid place-items-center bg-black/60 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       onMouseDown={(e) => {

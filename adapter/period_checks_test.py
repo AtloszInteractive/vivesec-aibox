@@ -93,6 +93,35 @@ class SheetFiguresTest(unittest.TestCase):
         self.assertEqual(found[0]["items"],
                          ["Bramac, Forgalom: 5 608 205 086 (the total row: 5 608 497 733)"])
 
+    def test_wrong_bramac_row_sums_are_replaced_from_its_total_row(self):
+        columns = ["Lap", "2022 azonos id\u0151szak", "2023", "V\u00e1ltoz\u00e1s %"]
+        result = self.store.query(
+            "SELECT 'Bramac' AS \"Lap\", 10804993960.2 AS \"2022 azonos id\u0151szak\", "
+            "5608205086.72 AS \"2023\", -48.1 AS \"V\u00e1ltoz\u00e1s %\"", "lapok")
+        output = {"name": "Lapok", "table": result["name"], "columns": columns,
+                  "keys": result["columns"], "rows": result["rows"]}
+        fixed = period_checks.mend(self.store, [output])
+        self.assertEqual({item["column"] for item in fixed}, set(columns[1:]))
+        self.assertAlmostEqual(output["rows"][0][1], 10875529883.0, places=2)
+        self.assertAlmostEqual(output["rows"][0][2], 5608497733.0, places=2)
+        self.assertAlmostEqual(output["rows"][0][3], -48.4, places=1)
+        self.assertEqual(period_checks.findings(self.store, [output]), [])
+
+    def test_a_quantity_column_is_not_replaced_with_the_sheet_money_total(self):
+        output = {"name": "Bramac models", "table": None,
+                  "columns": ["Lap", "2023 M2", "2022 M2"],
+                  "rows": [["Bramac", 3413.46, 3974.94]]}
+        self.assertEqual(period_checks.repairs(self.store, [output]), [])
+        self.assertEqual(period_checks.findings(self.store, [output]), [])
+
+    def test_prose_percentage_conflicting_with_its_table_is_found(self):
+        tables = [{"name": "Lapok", "columns": ["Lap", "V\u00e1ltoz\u00e1s %"],
+                   "rows": [["Bramac", -48.1]]}]
+        found = period_checks.prose_table_percent_claims(
+            "A Bramac forgalma 48,4%-kal cs\u00f6kkent.", self.store, tables)
+        self.assertEqual([(item["said"], item["name"], item["values"]) for item in found],
+                         [("48,4%", "Bramac", [48.1])])
+
     def test_a_sheet_whose_columns_name_no_year_is_not_checked_and_says_so(self):
         store = TableStore()
         self.addCleanup(store.close)

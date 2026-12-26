@@ -33,6 +33,7 @@ from chunking import chunk_rows, chunk_text  # noqa: E402
 import access as access_filter  # noqa: E402
 import extract  # noqa: E402
 import reaccent  # noqa: E402
+import query_split  # noqa: E402
 import retrieval  # noqa: E402
 import source_kind  # noqa: E402
 
@@ -96,6 +97,12 @@ REACCENT_ACTIVE = os.environ.get("RAG_QUERY_REACCENT", "on").strip().lower() not
 REACCENT_MAX_CHUNKS = int(os.environ.get("RAG_REACCENT_MAX_CHUNKS", "50000"))
 
 
+class Reindexing(Exception):
+    def __init__(self, corpus_id, done, total, detail=None):
+        super().__init__(detail or "search index is being rebuilt")
+        self.corpus_id, self.done, self.total, self.detail = corpus_id, done, total, detail
+
+
 class EmbeddingConflict(Exception):
     """Raised when a corpus was indexed with an incompatible embedding config."""
 
@@ -127,12 +134,19 @@ def normalize_corpus_ids(corpus_id=None, corpus_ids=None):
     return out
 
 
-def index_result(doc_id, page_records, chunk_records, source_path, size):
+def index_result(doc_id, page_records, chunk_records, source_path, size,
+                timings=None, embed_calls=0):
     """Build the ingest response, flagging documents that produced no chunks."""
     result = {
         "doc_id": doc_id,
         "pages": len(page_records),
         "chunks": len(chunk_records),
+        "embed_calls": embed_calls,
+        "timings": timings or {
+            "total_seconds": 0.0,
+            "extraction_seconds": 0.0,
+            "embedding_seconds": 0.0,
+        },
     }
     if not chunk_records:
         result["warning"] = EMPTY_EXTRACTION_WARNING
@@ -537,6 +551,7 @@ class RagStore:
             self._persist()
 
     def commit_content(self, token, raw):
+        ingest_started = time.perf_counter()
         with self._lock:
             meta = self._pending.get(token)
             if meta is None:
@@ -546,7 +561,9 @@ class RagStore:
                 self._pending.pop(token, None)
                 return None
             self._pending.pop(token, None)
+        extraction_started = time.perf_counter()
         pages = extract.extract_pages(raw, meta["source_path"])
+        extraction_seconds = time.perf_counter() - extraction_started
         return self._index_document(
             corpus_id=meta["corpus_id"],
             tenant_id=meta["tenant_id"],
@@ -556,6 +573,8 @@ class RagStore:
             mtime=meta["mtime"],
             size=meta["size"],
             acl=meta.get("acl"),
+            ingest_started=ingest_started,
+            extraction_seconds=extraction_seconds,
         )
 
     # ----- direct ingest -----------------------------------------------------
@@ -576,7 +595,10 @@ class RagStore:
 
     def ingest_content(self, corpus_id, tenant_id, path, title, raw, metadata):
         metadata = metadata or {}
+        ingest_started = time.perf_counter()
+        extraction_started = time.perf_counter()
         pages = extract.extract_pages(raw, path)
+        extraction_seconds = time.perf_counter() - extraction_started
         return self._index_document(
             corpus_id=corpus_id,
             tenant_id=tenant_id,
@@ -586,11 +608,14 @@ class RagStore:
             mtime=metadata.get("mtime"),
             size=metadata.get("size"),
             acl=metadata.get("acl"),
+            ingest_started=ingest_started,
+            extraction_seconds=extraction_seconds,
         )
 
     # ----- core indexing -----------------------------------------------------
     def _index_document(self, corpus_id, tenant_id, source_path, title, pages, mtime, size,
-                        acl=None, tag=None):
+                        acl=None, tag=None, ingest_started=None, extraction_seconds=0.0):
+        ingest_started = ingest_started or time.perf_counter()
         doc_id = _doc_id(tenant_id, corpus_id, source_path)
         page_records = []
         chunk_records = []
@@ -619,7 +644,9 @@ class RagStore:
 
         # Embedding a large document takes minutes, so it runs outside the lock:
         # holding it here made every search wait for the whole ingest.
+        embedding_started = time.perf_counter()
         vectors = self._embed(chunk_texts) if chunk_texts else []
+        embedding_seconds = time.perf_counter() - embedding_started
 
         with self._lock:
             # The corpus may have been reconfigured while we were embedding.
@@ -651,7 +678,14 @@ class RagStore:
             self._pages[doc_id] = page_records
             self._chunks[doc_id] = chunk_records
             self._persist()
-        return index_result(doc_id, page_records, chunk_records, source_path, size)
+        timings = {
+            "total_seconds": time.perf_counter() - ingest_started,
+            "extraction_seconds": extraction_seconds,
+            "embedding_seconds": embedding_seconds,
+        }
+        embed_calls = (len(chunk_texts) + 31) // 32 if self._use_ollama else 0
+        return index_result(doc_id, page_records, chunk_records, source_path, size,
+                            timings, embed_calls)
 
     # ----- delete ------------------------------------------------------------
     def drop_tree(self, corpus_id, path, keep_exact):
@@ -734,12 +768,13 @@ class RagStore:
             for cid in scope:
                 self._corpus_embedding_guard(cid, self._corpora.get(cid, {}).get("tenant_id", "default"))
             typed = question
-            if question and REACCENT_ACTIVE:
-                vocabulary = self._vocabulary(scope, access)
-                question = vocabulary.repair(question)
-                alternates = [vocabulary.repair(a) for a in alternates]
+            repair = self._vocabulary(scope, access).repair if REACCENT_ACTIVE else None
             # AJ16: a passage scores by the nearest of the question and its alternates.
-            qvecs = [v for v in self._embed_queries([question] + alternates) if v]
+            qvecs = [v for v in self._embed_queries(
+                query_split.retrieval_questions(question, alternates, repair=repair)) if v]
+            if repair:
+                question = repair(question)
+                alternates = [repair(a) for a in alternates]
             candidates = []
             for doc_id, doc in self._docs.items():
                 if doc.get("corpus_id") not in scope:
@@ -756,7 +791,8 @@ class RagStore:
         candidates.sort(key=lambda t: retrieval.rank_key(t[0], t[2]["chunk_id"]))
         limit = min(max(top_k, 0), 50)
         pool_size = retrieval.pool_size(limit)
-        wide_size = retrieval.spread_pool_size(limit, SPREAD_MARGIN)
+        spread_margin = 0.0 if source_paths else SPREAD_MARGIN
+        wide_size = retrieval.spread_pool_size(limit, spread_margin)
         above = [chunk["chunk_id"] for score, doc, chunk in candidates
                  if not MIN_SCORE_ACTIVE or score >= MIN_SCORE]
         dense = above[:pool_size]
@@ -825,7 +861,7 @@ class RagStore:
                     "size": doc.get("size"),
                 },
             })
-        pool = retrieval.spread(pool, limit, SPREAD_MARGIN,
+        pool = retrieval.spread(pool, limit, spread_margin,
                                 lexical_rank=lambda c: lexical_rank.get(c["chunk_id"]))
         if SECONDARY_ACTIVE:
             source_kind.mark(pool, self._source_kind)

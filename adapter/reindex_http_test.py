@@ -119,6 +119,22 @@ class ReindexHttpTest(StandaloneHttpCase):
         actions = [(e["action"], e["path"]) for e in events["events"]]
         self.assertIn(("reindex_start", ROOM), actions)
         self.assertIn(("reindex_done", ROOM), actions)
+        done = next(e for e in events["events"] if e["action"] == "reindex_done")
+        self.assertEqual(done["indexed"], 2)
+        self.assertIn("total_seconds", done["summary"])
+        self.assertIn("rag_seconds", done["summary"])
+
+    def test_failed_run_event_contains_the_summary(self):
+        self.put("a.txt")
+        self.service.REINDEX.begin(ROOM, "anna")
+        with patch.object(self.service, "_reindex_plan",
+                          return_value=[(reindex.INDEX, ROOM + "/a.txt")]),                 patch.object(self.service, "_store_reindex_file",
+                             side_effect=reindex.Abort("storage_locked")):
+            self.service._reindex_worker(ROOM, None, "anna")
+        _, events = self.admin("GET", "/api/v1/ui/admin/events")
+        failed = next(e for e in events["events"] if e["action"] == "reindex_failed")
+        self.assertEqual(failed["error"], "storage_locked")
+        self.assertIn("total_seconds", failed["summary"])
 
     def test_a_file_that_arrived_since_the_plan_is_not_dropped(self):
         stale = ROOM + "/late.txt"
@@ -212,11 +228,15 @@ class BoxDriveTest(StandaloneHttpCase):
         check = [b for p, b in self.rag.calls if p == "/index/upsert/file/check"][0]
         self.assertEqual((check["path"], check["size"], check["mtime"]), (self.BOX + "/a.pdf", 3, 7))
         self.assertIn("/index/upsert/file/content/", self.rag.calls[-1][0])
+        self.assertGreater(result["reindex_metrics"]["fetch_seconds"], 0.0)
+        self.assertGreaterEqual(result["reindex_metrics"]["rag_seconds"], 0.0)
+        self.assertEqual(result["reindex_metrics"]["chunks"], 2)
 
     def test_a_file_the_box_no_longer_has_is_dropped(self):
         self.use(FakeChannel())
-        self.assertEqual(self.service._box_index(self.BOX + "/gone.pdf", "vvs-9"),
-                         {"status": "gone"})
+        result = self.service._box_index(self.BOX + "/gone.pdf", "vvs-9")
+        self.assertEqual(result["status"], "gone")
+        self.assertIn("fetch_seconds", result["reindex_metrics"])
         self.assertEqual(self.rag.paths("/index/drop/tree"), [self.BOX + "/gone.pdf"])
         self.assertIsNone(self.mirror.get(self.BOX + "/gone.pdf"))
 

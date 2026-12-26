@@ -60,7 +60,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(len(ur.web_addresses(FACTS, "")), 1)  # no web front: the loopback only
 
     def test_the_stick_passes_values_that_begin_with_a_dash(self):
-        # As matrix-usb.sh's write_report: --name=value, the note of a deploy is "--keep-os-password".
+        # As aibox-usb.sh's write_report: --name=value, the note of a deploy is "--keep-os-password".
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(ur, "box_facts", return_value=FACTS), mock.patch.object(ur, "read", return_value=""), \
                 mock.patch.object(ur, "installed_version", return_value="26.12.1.1"), \
@@ -101,6 +101,64 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(len(passwords), 50)
         for password in passwords:
             self.assertRegex(password, r"^[a-km-zA-HJ-NP-Z2-9]{5}(-[a-km-zA-HJ-NP-Z2-9]{5}){3}$")
+            self.assertTrue(ur.policy_ok(password))
+
+    def test_the_password_rule_of_the_hardened_box(self):
+        self.assertTrue(ur.policy_ok("Xk7pQ-2mRtv-a"))
+        self.assertFalse(ur.policy_ok("Xkapq-mRtvw-a"))  # no digit
+        self.assertFalse(ur.policy_ok("Xk7pQ-2mmmm-a"))  # 4 in a row
+        self.assertFalse(ur.policy_ok("Xk7pQ-2abcd-A"))  # a run of 4
+
+    def test_the_box_is_known_by_the_mac_of_its_wired_default_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def nic(name, mac, device=True, wireless=False):
+                Path(tmp, name).mkdir()
+                Path(tmp, name, "address").write_text(mac + "\n")
+                if device:
+                    Path(tmp, name, "device").mkdir()
+                if wireless:
+                    Path(tmp, name, "wireless").mkdir()
+            nic("docker0", "02:42:ac:11:00:01", device=False)
+            nic("enP2p1s0f0np0", "4c:bb:47:00:00:01")
+            nic("enP7s7", "48:21:0b:9d:5b:d3")
+            nic("wlP9s9", "aa:bb:cc:dd:ee:ff", wireless=True)
+            self.assertEqual(ur.primary_mac(Path(tmp), "enP7s7"), ("enP7s7", "48:21:0B:9D:5B:D3"))
+            self.assertEqual(ur.primary_mac(Path(tmp), "wlP9s9"), ("enP2p1s0f0np0", "4C:BB:47:00:00:01"))
+        self.assertEqual(ur.mac_folder("48:21:0B:9D:5B:D3"), "5BD3")
+
+    def test_the_report_names_the_office_and_the_matrix_app(self):
+        conf = "MATRIX_WEB_PORT=8443\nMATRIX_INSTANCES='main office'\n"
+        apps = ur.app_addresses(FACTS, conf)
+        self.assertEqual([(app["name"], app["urls"][0]) for app in apps],
+                         [("Office AI", "https://aitopatom-5b14:8443/_app/office"),
+                          ("Matrix AI", "https://aitopatom-5b14:8443/_app/main")])
+        self.assertEqual(ur.app_addresses(FACTS, ""), [])
+
+    def test_the_passwords_go_to_the_stick_root_once_with_the_mac_first(self):
+        facts = dict(FACTS, mac="48:21:0B:9D:5B:D3", mac_interface="enP7s7")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "admin.txt").write_text("admin Temp-Pass_1\n")
+            with mock.patch.dict(os.environ, {"REPORT_OS_PASSWORD": "Ab3de-Fg4hj"}), \
+                    mock.patch.object(ur, "installed_version", return_value="26.12.1.1"):
+                report = ur.build(args(tmp), facts, "MATRIX_WEB_PORT=8443\nMATRIX_INSTANCES='main office'\n")
+            (Path(tmp) / "passwords.txt").write_bytes(b"AA:BB:CC:DD:EE:FF\tother\r\n")
+            ur.append_passwords(report, tmp)
+            ur.append_passwords(report, tmp)  # a rerun does not add it again
+            linux = (Path(tmp) / "passwords.txt").read_bytes().decode("utf-8")
+            ai = (Path(tmp) / "ai_passwords.txt").read_bytes().decode("utf-8")
+            text = (ur.text(report))
+        self.assertEqual(linux.count("\r\n"), 2)
+        self.assertTrue(linux.splitlines()[1].startswith("48:21:0B:9D:5B:D3\taitopatom-5b14\tSN123\tvvs\tAb3de-Fg4hj\t"))
+        self.assertEqual(ai.count("\r\n"), 1)
+        self.assertIn("48:21:0B:9D:5B:D3\taitopatom-5b14\tSN123\tadmin\tTemp-Pass_1\tOffice AI + Matrix AI\ttemporary", ai)
+        self.assertIn("mappa a pendrive-on: 5BD3", text)
+
+    def test_an_unchanged_os_password_is_not_written_to_the_stick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = ur.build(args(tmp, os_password_state="pending", admin_file=""), FACTS, "")
+            report["os_user"]["password"] = "Ab3de-Fg4hj"
+            self.assertEqual(ur.append_passwords(report, tmp), [])
+            self.assertFalse((Path(tmp) / "passwords.txt").exists())
 
 
 if __name__ == "__main__":

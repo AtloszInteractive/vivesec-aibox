@@ -265,6 +265,7 @@ import feedback  # noqa: E402
 import filestore  # noqa: E402
 import full_review  # noqa: E402
 import graph  # noqa: E402
+import graph_catchup  # noqa: E402
 import graph_context  # noqa: E402
 import gpu_gate  # noqa: E402
 import identity  # noqa: E402
@@ -338,6 +339,8 @@ import updates  # noqa: E402
 import box_power  # noqa: E402
 import user_profile  # noqa: E402
 import vat  # noqa: E402
+import video_routes  # noqa: E402
+import video_store  # noqa: E402
 import voice  # noqa: E402
 import watch  # noqa: E402
 import whole_table  # noqa: E402
@@ -997,6 +1000,8 @@ REPROCESS_SOURCE_DIR = (os.environ.get("ADAPTER_REPROCESS_SOURCE_DIR", "") or ""
 
 def _reprocess_fetch(user, path):
     """A file's content for reprocessing; None when it no longer exists."""
+    if _store_video(path):
+        return None
     if _store_holds(path):
         try:
             data = STORE.read_bytes(path)
@@ -1639,6 +1644,8 @@ STORE_WRITERS = drivestore.parse_writers(os.environ.get("ADAPTER_STORE_WRITERS")
 UPLOAD_SCAN = drivestore.parse_scan_mode(os.environ.get("ADAPTER_UPLOAD_SCAN"))
 CLAMD = clamd.Clamd.from_env()
 STORE_PREFIX = "/api/v1/ui/store/"
+VIDEOS = video_store.VideoLibrary.from_env()
+VIDEOS.bind(lambda: STORE, lambda: STORAGE.is_locked() or _PRESENCE_LOST[0])
 # Bodies of refused uploads up to this size are read and dropped, so the client
 # sees the answer; a larger one is answered at once and the connection closed.
 _DRAIN_LIMIT = 1024 * 1024
@@ -1681,6 +1688,9 @@ def _store_index(path):
     cannot be reached; the upload worker retries."""
     if STORAGE.is_locked() or _PRESENCE_LOST[0]:
         raise RuntimeError("storage locked")
+    if _store_video(path):
+        VIDEOS.register(path, STORE)
+        return {"status": drivestore.STORED, "reason": "video"}
     root = corpus.drive_root_of_path(path)
     folders = [root]
     for part in path[len(root) + 1:].split("/")[:-1]:
@@ -1719,13 +1729,29 @@ def _index_content(path, data, size, mtime):
     token = res.get("token")
     if not token:
         return {"status": drivestore.STORED, "reason": res.get("reason") or "not_indexed"}
-    out = rag_post_raw("/index/upsert/file/content/" + token, data)
+    rag_started = time.perf_counter()
+    try:
+        out = rag_post_raw("/index/upsert/file/content/" + token, data)
+    except Exception as exc:
+        setattr(exc, "reindex_metrics", {
+            "rag_seconds": time.perf_counter() - rag_started})
+        raise
+    rag_seconds = time.perf_counter() - rag_started
+    rag_timings = out.get("timings") or {}
+    out["reindex_metrics"] = {
+        "rag_seconds": rag_seconds,
+        "extraction_seconds": rag_timings.get("extraction_seconds") or 0.0,
+        "embedding_seconds": rag_timings.get("embedding_seconds") or 0.0,
+        "chunks": out.get("chunks") or 0,
+        "embed_calls": out.get("embed_calls") or 0,
+    }
     if _flat_acl(path) != flat:
         _acl_changed(path)
     if out.get("doc_id"):
         GRAPH_FORWARD.file(path, corpus_id, out["doc_id"], data)
         _doc_questions_touch(path)
-    return {"status": drivestore.INDEXED, "chunks": out.get("chunks")}
+    return {"status": drivestore.INDEXED, "chunks": out.get("chunks"),
+            "reindex_metrics": out.get("reindex_metrics")}
 
 
 def _store_unindex(path):
@@ -1737,6 +1763,11 @@ def _store_unindex(path):
     MIRROR.drop_tree(path, False)
     GRAPH_FORWARD.drop_tree(path, corpus_id, False)
     _doc_questions_touch(path)
+    if VIDEOS.enabled and _store_holds(path):
+        try:
+            VIDEOS.remove(path)
+        except (OSError, ValueError):
+            print("[adapter] video register cleanup deferred", file=sys.stderr)
     return res
 
 
@@ -1800,6 +1831,11 @@ def _store_holds(path):
     return INTEGRATION == integration.MODE_STANDALONE or corpus.is_local(path)
 
 
+def _store_video(path):
+    return (VIDEOS.enabled and drivestore.extension_of(path) in video_store.EXTENSIONS
+            and _store_holds(path))
+
+
 def _store_scanning(path):
     """Whether `path` is not in the store yet but an upload to it is still on its
     way (quarantine, scan, indexing): a file saved a moment ago."""
@@ -1827,20 +1863,36 @@ def _box_index(path, box_user):
     meta = MIRROR.get(path)
     if meta is None or not meta.get("file"):
         return {"status": "gone"}
+    fetch_started = time.perf_counter()
     try:
         header, data = WSFS.get_file(box_user, path, timeout=GETFILE_TIMEOUT)
     except wsfs.ChannelError:
-        raise reindex.Abort("no_channel")
+        raise reindex.Abort("no_channel", {
+            "fetch_seconds": time.perf_counter() - fetch_started})
+    fetch_seconds = time.perf_counter() - fetch_started
     error = (header or {}).get("error")
     if error in ("not-found", "missing"):
         _store_unindex(path)
-        return {"status": "gone"}
+        return {"status": "gone", "reindex_metrics": {"fetch_seconds": fetch_seconds}}
     if error:
-        raise RuntimeError(str(error))
+        exc = RuntimeError(str(error))
+        exc.reindex_metrics = {"fetch_seconds": fetch_seconds}
+        raise exc
     if not data:
-        raise RuntimeError("the box returned no file content")
+        exc = RuntimeError("the box returned no file content")
+        exc.reindex_metrics = {"fetch_seconds": fetch_seconds}
+        raise exc
     size = meta.get("size")
-    return _index_content(path, data, len(data) if size is None else size, meta.get("mtime"))
+    try:
+        result = _index_content(path, data, len(data) if size is None else size,
+                                meta.get("mtime"))
+    except Exception as exc:
+        metrics = getattr(exc, "reindex_metrics", {})
+        exc.reindex_metrics = dict(metrics, fetch_seconds=fetch_seconds)
+        raise
+    metrics = dict(result.get("reindex_metrics") or {}, fetch_seconds=fetch_seconds)
+    result["reindex_metrics"] = metrics
+    return result
 
 
 def _reindex_plan(drive):
@@ -1876,8 +1928,9 @@ def _reindex_worker(drive, box_user, user, cancel_event=None):
         reindex.run(REINDEX, drive, _reindex_plan, index, _reindex_drop, cancel_event)
     state = REINDEX.get(drive) or {}
     STORE.event("reindex_" + str(state.get("status")), user, drive,
-                **{key: state.get(key) for key in ("total", "indexed", "skipped", "removed",
-                                                   "failed", "error")})
+                **{key: state.get(key) for key in ("total", "processed", "indexed", "skipped",
+                                                   "removed", "failed", "error")},
+                summary=state.get("metrics"))
 
 
 # The viewer's simplified preview of office documents (/ui/file/preview): what the
@@ -2006,7 +2059,7 @@ HEAVY_WORKERS = _bounded_int("ADAPTER_HEAVY_WORKERS", 1, 1, 8)
 # and the model server has unloaded it, not by the first answer call.
 WARMUP = model_warmup.Warmup(llm.OLLAMA_URL, llm.GEN_MODEL, llm.NUM_CTX,
                              enabled=model_warmup.enabled_from_env(),
-                             available=lambda: llm.GENERATE != "off")
+                             available=lambda: llm.GENERATE != "off", api=llm.LLM_API)
 # E10a: the parts of a whole-document analysis read so far, so that one that
 # stopped before its end continues where it stopped.
 ANALYSIS_CHECKPOINTS = analysis_checkpoint.CheckpointStore.from_env()
@@ -2222,6 +2275,24 @@ class RagError(Exception):
         super().__init__("RAG %s" % status)
         self.status = status
         self.body = body
+
+
+_REINDEXING_TEXT = {
+    "en": "The search index is being rebuilt after an update. Try again in a few minutes.",
+    "hu": "A keresési index egy frissítés után újraépül. Próbálja újra néhány perc múlva.",
+    "da": "Søgeindekset genopbygges efter en opdatering. Prøv igen om nogle minutter.",
+    "de": "Der Suchindex wird nach einem Update neu aufgebaut. Versuchen Sie es in einigen Minuten erneut.",
+}
+
+
+def _chat_rag_error(error, lang, query):
+    body = error.body
+    if error.status == 503 and isinstance(body, dict) and body.get("code", body.get("error")) == "reindexing":
+        language = (lang or llm.detect_lang(query or "") or "en").lower().split("-")[0]
+        language = {"english": "en", "hungarian": "hu", "danish": "da", "german": "de"}.get(language, language)
+        text = _REINDEXING_TEXT.get(language, _REINDEXING_TEXT["en"])
+        return dict(body, code="reindexing", error=text, message=text)
+    return body
 
 
 class BodyTooLarge(Exception):
@@ -3041,6 +3112,13 @@ def _answer(*args, **kwargs):
         return _answer_turn(*args, **kwargs)
 
 
+def _record_table_answer_fallback(contexts):
+    """The exact full result to show when a record-table model answer is empty."""
+    return next((c.get("fallback") for c in contexts or ()
+                 if c.get("origin") == record_table.ORIGIN
+                 and (c.get("fallback") or "").strip()), None)
+
+
 def _own_profile_sources(user, question, access, lang):
     """Test 8 (X18, X19): the profile passages a question about the user's own
     organisation or about the user themselves is answered from, cited like a document:
@@ -3570,6 +3648,11 @@ def _answer_turn(user, drive, query, top_k, lang, action=None, mode=None, files=
             office_grounding.bare_citations(office_grounding.split_citations(text)),
             lang)), label
     answer, backend = generate_answer(contexts)
+    if not (answer or "").strip():
+        table_fallback = _record_table_answer_fallback(contexts)
+        if table_fallback:
+            answer = table_fallback
+            backend = (backend or "unavailable") + " (record-table fallback)"
     # 40/3 (AC3): a second whole answer only while the first left room for it; the
     # first one's time (its checks included) past the checks' budget keeps its answer.
     # 42/1 (AE1): the wide search and the second answer share what is left of that
@@ -4221,7 +4304,7 @@ def _run_job(job_id, user, drive, query, top_k, lang, action=None, mode=None,
     except llm.GenerationCancelled as e:
         code, payload = 499, {"ok": False, "error": str(e)}
     except RagError as e:
-        code, payload = e.status, e.body
+        code, payload = e.status, _chat_rag_error(e, lang, query)
     except Exception as e:  # noqa: BLE001
         # AL1: the details go to the log, the user gets a code the UI words (no raw
         # exception text), as for a task (Q6)
@@ -4559,6 +4642,20 @@ def _own_outputs_sweep():
             rag_post_json("/index/drop/tree", {"corpus_id": corpus_id, "tenant_id": TENANT_ID,
                                                "path": path, "keep_exact": False})
     return len(paths)
+
+
+# Files and deletes that were waiting for the graph when the adapter stopped are made
+# up for from the box's own files (graph_catchup.py); only an explicit off disables it.
+GRAPH_CATCHUP = (os.environ.get("ADAPTER_GRAPH_CATCHUP", "on").strip().lower() != "off")
+
+
+def _graph_catchup():
+    return graph_catchup.CatchUp(
+        GRAPH, GRAPH_FORWARD, STORE, MIRROR, _store_holds, corpus.corpus_id_of_path,
+        lambda corpus_id, path: corpus.doc_id_of(TENANT_ID, corpus_id, path),
+        locked=lambda: STORAGE.is_locked() or _PRESENCE_LOST[0],
+        state_path=os.path.join(os.path.dirname(META_PATH), "graph_catchup.json")
+        if META_PATH else None)
 
 
 def _own_outputs_loop(sleep=time.sleep):
@@ -6519,30 +6616,69 @@ def _suggest_passages(query, req_scope, access, within=None):
     passages kept to the files of `within` when given. A search that fails gives
     none (the proposal goes by the file names)."""
     out = {"content_paths": [], "content_scores": None, "content_foreign": None,
-           "content_texts": None, "subject_passages": []}
+           "content_texts": None, "subject_passages": [],
+           "subject_tables": [],
+           "asked_language": llm.detect_lang(query) or None}
+    body = {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
+            "corpus_ids": list(req_scope.corpus_ids), "question": query,
+            "top_k": office_suggest.CONTENT_TOP_K,
+            "max_context_tokens": office_suggest.CONTENT_TOKENS,
+            "access": access.as_rag()}
     try:
-        res = rag_post_json("/rag/search_context",
-                            {"corpus_id": req_scope.corpus_id, "tenant_id": TENANT_ID,
-                             "corpus_ids": list(req_scope.corpus_ids), "question": query,
-                             "top_k": office_suggest.CONTENT_TOP_K,
-                             "max_context_tokens": office_suggest.CONTENT_TOKENS,
-                             "access": access.as_rag()})
+        res = rag_post_json("/rag/search_context", body)
     except (RagError, OSError, ValueError) as e:
         sys.stderr.write("[adapter] task proposal: content search failed: %s\n" % e)
         return out
     contexts = [c for c in _visible_contexts(res.get("contexts") or [], access)
                 if c.get("source_path") and req_scope.contains_path(c["source_path"])
                 and (within is None or c["source_path"] in within)]
+    if CROSS_LINGUAL:
+        cross = cross_lingual.prepare(query, contexts, llm.detect_lang(query),
+                                      llm.detect_lang, llm.translate_query)
+        if cross.get("alternates"):
+            try:
+                # The request is foreign to the corpus's dominant language. Search its
+                # translated words as the main query; sending the original as only an
+                # alternate let generic English/German documents outrank the actual
+                # corpus by exact-word hits (AM2).
+                res = rag_post_json("/rag/search_context",
+                                    dict(body, question=cross["alternates"][0]))
+                contexts = [c for c in _visible_contexts(res.get("contexts") or [], access)
+                            if c.get("source_path")
+                            and req_scope.contains_path(c["source_path"])
+                            and (within is None or c["source_path"] in within)]
+            except (RagError, OSError, ValueError) as e:
+                sys.stderr.write("[adapter] task proposal: translated search failed: %s\n"
+                                 % e)
+    subject = _subject_passages(query, req_scope, access, within)
+    subject_tables = []
+    if office_suggest.computing(query):
+        tables = [item for item in subject
+                  if workpack.extension(item[0]) in office_suggest.TABLE_EXTENSIONS]
+        if tables:
+            best_subject = max(float(item[2] or 0.0) for item in tables)
+            best_content = max(
+                [float(context.get("score") or 0.0) for context in contexts] or [0.0])
+            held = {context.get("source_path") for context in contexts}
+            for path, text, score in tables:
+                if path not in held and float(score or 0.0) >= \
+                        best_subject - office_suggest.NEAR_SCORE:
+                    subject_tables.append(path)
+                    contexts.append({"source_path": path, "text": text,
+                                     "score": best_content + 0.001,
+                                     "chunk_id": "%s#subject" % path})
+                    held.add(path)
     out["content_paths"] = [c["source_path"] for c in contexts]
     out["content_scores"] = chat_focus.scores_of(contexts)
     out["content_foreign"] = chat_focus.foreign(query, contexts, llm.detect_lang)
     out["content_texts"] = [c.get("text") or "" for c in contexts]
-    out["subject_passages"] = _subject_passages(query, req_scope, access, within)
+    out["subject_passages"] = subject
+    out["subject_tables"] = list(dict.fromkeys(subject_tables))
     return out
 
 
 def _subject_passages(query, req_scope, access, within=None):
-    """AL9: [(path, text)] of a content search for the request's subject words alone
+    """AL9: [(path, text, score)] of a content search for the request's subject words alone
     (office_suggest.subject_query), inside the caller's scope and access, for the
     proposal's word evidence; [] when there are none or the search fails."""
     subject = office_suggest.subject_query(query)
@@ -6558,7 +6694,7 @@ def _subject_passages(query, req_scope, access, within=None):
     except (RagError, OSError, ValueError) as e:
         sys.stderr.write("[adapter] task proposal: subject search failed: %s\n" % e)
         return []
-    return [(c["source_path"], c.get("text") or "")
+    return [(c["source_path"], c.get("text") or "", c.get("score") or 0.0)
             for c in _visible_contexts(res.get("contexts") or [], access)
             if c.get("source_path") and req_scope.contains_path(c["source_path"])
             and (within is None or c["source_path"] in within)]
@@ -7604,11 +7740,14 @@ class Handler(BaseHTTPRequestHandler):
         began = getattr(self, "_began", None)
         elapsed = time.monotonic() - began if began is not None else 0.0
         code = getattr(code, "value", code)
-        long_poll = getattr(self, "path", "").partition("?")[0].rstrip("/").endswith("/poll")
+        path = getattr(self, "path", "").partition("?")[0]
+        long_poll = path.rstrip("/").endswith("/poll")
+        requestline = ("%s /api/v1/ui/video/ %s" % (self.command, self.request_version)
+                       if video_routes.is_path(path) else self.requestline)
         if elapsed >= SLOW_REQUEST_S and not long_poll:
-            self.log_message('"%s" %s %s slow=%.1fs', self.requestline, code, size, elapsed)
+            self.log_message('"%s" %s %s slow=%.1fs', requestline, code, size, elapsed)
         else:
-            self.log_message('"%s" %s %s', self.requestline, code, size)
+            self.log_message('"%s" %s %s', requestline, code, size)
 
     # -- channel and identity (E02) --------------------------------------------
     def _peer_is_loopback(self):
@@ -7831,6 +7970,9 @@ class Handler(BaseHTTPRequestHandler):
             self._drive_file(self._drive_file_path_from_query(query),
                              self._drive_file_encoding_from_query(query))
             return
+        if video_routes.dispatch(self, "GET", path, VIDEOS, STORE, _store_holds,
+                                 HEAVY_SCHEDULER, _log_query):
+            return
         if path in ("/api/v1/ui/store/info", "/api/v1/ui/store/uploads"):
             try:
                 if path.endswith("/info"):
@@ -7884,6 +8026,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._content(path[len(CONTENT_PREFIX):])
             if (path.rstrip("/") + "/").startswith(matrix_relay.PREFIX):
                 return self._matrix_relay()
+            if video_routes.dispatch(self, "POST", path.rstrip("/"), VIDEOS, STORE,
+                                     _store_holds, HEAVY_SCHEDULER, _log_query):
+                return
             if path.startswith(AUTH_ADMIN_PREFIX):
                 return self._auth_admin(path[len(AUTH_ADMIN_PREFIX):])
             route = {
@@ -8018,6 +8163,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/v1/ui/admin/update/install": self._admin_update_install,
                 "/api/v1/ui/admin/update/rollback": self._admin_update_rollback,
                 "/api/v1/ui/admin/update/check": self._admin_update_check,
+                "/api/v1/ui/admin/update/license": self._admin_update_license,
                 "/api/v1/ui/admin/clamav": self._admin_clamav,
                 "/api/v1/ui/admin/clamav/upload": self._admin_clamav_upload,
                 "/api/v1/ui/admin/clamav/discard": self._admin_clamav_discard,
@@ -8298,7 +8444,7 @@ class Handler(BaseHTTPRequestHandler):
                                  "acl": flat})
         except Exception:
             if changed:
-                _acl_resync_needed()
+                _acl_changed(path)
             raise
         # Per ViVeSec v2: record the file metadata regardless of the token.
         MIRROR.upsert(path, file=True, mtime=mtime, size=size)
@@ -8612,9 +8758,13 @@ class Handler(BaseHTTPRequestHandler):
         if bound is None:
             return
         _case_on_thread(parsed[0], req_scope, profile, conversation_id, thread_scope, bound)
-        result = _answer(*parsed, req_scope=req_scope, profile=profile,
-                         conversation_id=conversation_id, access=self._access(),
-                         thread_scope=thread_scope)
+        try:
+            result = _answer(*parsed, req_scope=req_scope, profile=profile,
+                             conversation_id=conversation_id, access=self._access(),
+                             thread_scope=thread_scope)
+        except RagError as e:
+            self._send(e.status, _chat_rag_error(e, parsed[4], parsed[2]))
+            return
         if not _log_query(parsed[0], parsed[1], req_scope, parsed[5] or "ask", bound, parsed[2],
                           _answer_summary(result), access=self._access()):
             self._send(503, {"ok": False, "error": "query log unavailable"})
@@ -8711,17 +8861,24 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"ok": False, "status": "unknown",
                              "error": "unknown job_id"})
             return
+        if llm.LLM_API == "openai":
+            WARMUP.nudge()
         timeout = payload.get("timeout")
         timeout = LONGPOLL_SECONDS if timeout is None else float(timeout)
         timeout = max(0.0, min(timeout, LONGPOLL_MAX))
         job = JOBS.wait(user, drive, job_id, timeout)
         if job.get("status") not in ("done", "error", "cancelled", "interrupted"):
+            phase = job.get("progress_phase")
+            if (job.get("progress_chars") or 0) > 0:
+                if phase == "model_loading":
+                    phase = None
+            elif WARMUP.loading() and (llm.LLM_API == "openai" or not phase):
+                phase = "model_loading"
             self._send(200, {"ok": True, "status": "pending", "job_id": job_id,
                              "job_status": job.get("status"),
                              "progress_chars": job.get("progress_chars", 0),
                              "progress_tokens": job.get("progress_tokens", 0),
-                             "progress_phase": job.get("progress_phase") or (
-                                 "model_loading" if WARMUP.loading() else None),
+                             "progress_phase": phase,
                              "progress_done": job.get("progress_done", 0),
                              "progress_total": job.get("progress_total", 0),
                              "queue_position": _task_position(job, user, drive),
@@ -12083,7 +12240,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_stored_file(self, path):
         try:
-            opened = STORE.open_file(path) if _store_holds(path) else None
+            opened = STORE.open_file(path) if _store_holds(path) and not _store_video(path) else None
         except drivestore.StoreError:
             opened = None
         if opened is None:
@@ -12148,6 +12305,9 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {
             "ok": True, "writable": ctx["writer"], "max_bytes": STORE.max_bytes,
             "extensions": None if extensions is None else sorted(extensions),
+            "video": {"max_bytes": VIDEOS.max_bytes, "max_seconds": VIDEOS.max_seconds,
+                      "extensions": sorted(video_store.EXTENSIONS),
+                      "transcript": VIDEOS.transcript} if VIDEOS.enabled else None,
             "scan": UPLOAD_SCAN, "scanner": scanner,
             "rooms": [root for root in ctx["scope"].drive_roots
                       if _store_holds(root)
@@ -12255,8 +12415,9 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         overwrite = (self.headers.get("X-Store-Overwrite") or "").strip() == "1"
-        problem = self._store_upload_problem(path, overwrite)
-        problem = self._store_upload_problem(path, overwrite)
+        video = _store_video(path)
+        limit = VIDEOS.max_bytes if video else STORE.max_bytes
+        problem = self._store_upload_problem(path, overwrite, video=video)
         chunked = "chunked" in (self.headers.get("Transfer-Encoding") or "").lower()
         length = None
         if not chunked:
@@ -12264,19 +12425,20 @@ class Handler(BaseHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length") or "")
             except ValueError:
                 problem = problem or (411, "length_required")
-        if problem is None and length is not None and length > STORE.max_bytes:
+        if problem is None and length is not None and length > limit:
             problem = (413, "too_large")
         if problem:
             self._refuse_upload(problem[0], {"ok": False, "error": problem[1]})
             return
         reader = _ChunkedReader(self.rfile) if chunked else self.rfile
-        self._store_receive(ctx, reader.read, length, path, overwrite)
+        self._store_receive(ctx, reader.read, length, path, overwrite,
+                            max_bytes=limit if video else None)
 
-    def _store_upload_problem(self, path, overwrite):
+    def _store_upload_problem(self, path, overwrite, *, video=False):
         """(status, error) that refuses an upload to `path`, else None."""
         if STORE.is_room_root(path):
             return (400, "invalid_path")
-        if STORE.extensions is not None and \
+        if not video and STORE.extensions is not None and \
                 drivestore.extension_of(path) not in STORE.extensions:
             return (415, "type_not_allowed")
         if STORE.conflict(path):
@@ -12301,6 +12463,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path is None:
             return
+        if _store_video(path):
+            self._send(415, {"ok": False, "error": "type_not_allowed"})
+            return
         overwrite = payload.get("overwrite") is True
         content = payload.get("content_b64")
         try:
@@ -12317,10 +12482,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._store_receive(ctx, io.BytesIO(data).read, len(data), path, overwrite)
 
-    def _store_receive(self, ctx, read, length, path, overwrite):
+    def _store_receive(self, ctx, read, length, path, overwrite, *, max_bytes=None):
         try:
             record = STORE.receive(read, length, ctx["user"], ctx["scope"].active_root,
-                                   path, overwrite)
+                                   path, overwrite, max_bytes=max_bytes)
         except drivestore.StoreError:
             self.close_connection = True
             raise
@@ -12645,6 +12810,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def _admin_update_check(self):
         self._admin_update_request("check")
+
+    def _admin_update_license(self):
+        upload = self._json_upload(UPDATES.enabled, "updates_unavailable", 256 * 1024)
+        if upload is None:
+            return
+        caller, raw, _name = upload
+        try:
+            body = UPDATES.request("license", caller.user, license_bytes=raw)
+        except updates.UpdateRefused as e:
+            self._send(e.status, {"ok": False, "error": e.code})
+            return
+        except OSError:
+            self._send(503, {"ok": False, "error": "updates_unavailable"})
+            return
+        self._admin_event("update_license", caller, "-")
+        self._send(202, {"ok": True, "request": body, "update": UPDATES.state()})
 
     def _admin_clamav(self, _query=""):
         """Virus definitions: the host's state, the uploaded files, what may be asked (Y1)."""
@@ -13886,6 +14067,12 @@ class Handler(BaseHTTPRequestHandler):
                                    (drive, box_user, caller.user), worker=_reindex_worker)
         except scheduler.QueueFull:
             REINDEX.finish(drive, reindex.FAILED, "busy")
+            state = REINDEX.get(drive) or {}
+            self._admin_event("reindex_failed", caller, drive,
+                              total=state.get("total"), processed=state.get("processed"),
+                              indexed=state.get("indexed"), skipped=state.get("skipped"),
+                              removed=state.get("removed"), failed=state.get("failed"),
+                              error="busy", summary=state.get("metrics"))
             self._send(503, {"ok": False, "error": "busy"})
             return
         self._admin_event("reindex_start", caller, drive)
@@ -14483,6 +14670,7 @@ def main():
             print("  File store  : ADAPTER_CLAMD refused (%s); uploads wait in quarantine"
                   % CLAMD.config_error)
         UPLOADS.start()
+        VIDEOS.start()
         if DEFAULT_ROOMS:
             print("  Rooms       : default %s (created once)" % ", ".join(DEFAULT_ROOMS))
             threading.Thread(target=_ensure_default_rooms, name="default-rooms", daemon=True).start()
@@ -14522,6 +14710,9 @@ def main():
     threading.Thread(target=_schedule_loop, name="task-schedule", daemon=True).start()
     threading.Thread(target=_acl_loop, daemon=True).start()
     threading.Thread(target=_own_outputs_loop, name="own-outputs", daemon=True).start()
+    if GRAPH.enabled and STORE.enabled and GRAPH_CATCHUP:
+        threading.Thread(target=graph_catchup.loop, args=(_graph_catchup(),),
+                         name="graph-catchup", daemon=True).start()
     if POWER.enabled:
         threading.Thread(target=_power_loop, name="box-power", daemon=True).start()
     print("  Power       :", "shutdown from the admin page via %s" % POWER.directory
@@ -14551,6 +14742,7 @@ def main():
         httpd.shutdown()
     finally:
         httpd.server_close()
+        VIDEOS.stop()
         MIRROR.flush()
 
 

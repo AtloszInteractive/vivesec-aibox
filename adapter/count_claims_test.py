@@ -87,6 +87,30 @@ class WrongTest(unittest.TestCase):
         self.assertEqual(said("8 Punkte", [{"name": "T", "columns": ["Punkte"],
                                              "rows": [["1.234"], ["12.450,00"]]}]), [])
 
+    def test_a_point_list_checks_its_identifiers_not_only_its_count(self):
+        tables = [{"name": "Matrix", "columns": ["Clause"],
+                   "rows": [["1.4"], ["7.1"], ["11.2"], ["14.2"]]}]
+        bad = count_claims.wrong(
+            "The clauses 1.4, 6.1, 11.2 and 14.2 violate the rule.", tables)
+        self.assertEqual([(item["missing"], item["available"]) for item in bad],
+                         [(["6.1"], ["1.4", "11.2", "14.2", "7.1"])])
+        self.assertIn("6.1", count_claims.ask(bad))
+        self.assertEqual(count_claims.wrong(
+            "Die Ziffern 1.4, 7.1, 11.2 und 14.2 verstoßen.", tables), [])
+        self.assertEqual(count_claims.wrong(
+            "A 1.4, 7.1, 11.2 és 14.2 pontok sérülnek.", tables), [])
+        self.assertEqual(count_claims.wrong(
+            "The clause 6.1 violates the rule.", tables)[0]["missing"], ["6.1"])
+        split = [
+            {"name": "Matrix A", "columns": ["Clause"], "rows": [["1.4"], ["11.2"]]},
+            {"name": "Matrix B", "columns": ["Point"], "rows": [["7.1"], ["14.2"]]},
+        ]
+        [finding] = count_claims.wrong(
+            "The clauses 1.4, 7.1, 11.2 and 14.2 violate the rule.", split)
+        self.assertEqual(finding["facts"][0][0], "Matrix A")
+        self.assertEqual(finding["missing"], ["7.1", "14.2"])
+        self.assertEqual(finding["available"], ["1.4", "11.2"])
+
     def test_a_count_with_a_word_between_or_a_value_after_it_is_held_too(self):
         # AL14 (.69 DE 08): "Fünf … Rot" over four red points passed: the count was written
         # "fünf der neun Ziffern", "davon sind fünf Rot", "fünf Änderungen sind kritisch (Rot)"
@@ -121,6 +145,58 @@ class WrongTest(unittest.TestCase):
         found = count_claims.wrong(text, de)
         self.assertEqual([item["fix"] for item in found], [None])
         self.assertEqual(count_claims.repair(text, found), (text, 0))
+
+    def test_named_category_counts_are_repaired_from_the_table(self):
+        tables = [{"name": "Return reasons", "columns": ["Category", "Count"], "rows": [
+            ["Size / fit", 10], ["Manufacturing defect", 5], ["Colour differs", 4],
+        ]}]
+        text = "Manufacturing defect 4; Colour differs 3."
+        wrong = count_claims.wrong(text, tables)
+        self.assertEqual({item["noun"]: item["fix"] for item in wrong},
+                         {"Manufacturing defect": 5, "Colour differs": 4})
+        self.assertEqual(count_claims.repair(text, wrong)[0],
+                         "Manufacturing defect 5; Colour differs 4.")
+
+    def test_a_nullable_numeric_column_is_not_used_as_a_count_axis(self):
+        tables = [{"name": "Categories", "columns": ["Category", "Return count"],
+                   "rows": [["Defect", 5], ["Unknown", None]]}]
+        self.assertEqual(count_claims.named_claims("Defect: 8 returns.", tables), [])
+
+    def test_a_shared_count_claim_for_named_products_is_not_guessed(self):
+        tables = [{"name": "Returns by product", "columns": ["Product", "Count"], "rows": [
+            ["Gerecse softshell coat", 9], ["M\u00e1tra fleece", 4],
+            ["Pilis hiking boot", 5],
+        ]}]
+        text = ("The Gerecse softshell coat, M\u00e1tra fleece and Pilis hiking boot each account "
+                "for 4-4 items.")
+        wrong = count_claims.wrong(text, tables)
+        self.assertTrue(any(item["fix"] is None for item in wrong))
+        self.assertTrue(any(item["noun"] == "Gerecse softshell coat" for item in wrong))
+
+    def test_a_category_by_product_table_does_not_contradict_a_global_count(self):
+        tables = [
+            {"name": "Global reasons", "columns": ["Category", "Count"],
+             "rows": [["Quality defect", 5], ["Sizing", 8]]},
+            {"name": "Reasons by product", "columns": ["Product", "Category", "Count"],
+             "rows": [["Coat", "Quality defect", 1], ["Boot", "Quality defect", 2]]},
+        ]
+        self.assertEqual(count_claims.wrong("Quality defect 5 returns.", tables), [])
+
+    def test_a_calendar_year_is_not_a_named_count(self):
+        tables = [{"name": "Returns", "columns": ["Category", "Return count"],
+                   "rows": [["Size", 8], ["Defect", 5]]}]
+        self.assertEqual(count_claims.wrong("Returns in November 2026.", tables), [])
+
+    def test_generic_return_records_are_held_to_the_output_rows(self):
+        tables = [{"name": "Returns", "columns": ["Product", "Reason", "Refund"],
+                   "rows": [[str(i), "Small", 1] for i in range(10)]}]
+        [found] = count_claims.wrong(
+            "The table contains eight return records and their refund amounts.", tables)
+        self.assertEqual((found["said"], found["noun"], found["fix"]),
+                         ("eight", "records", 10))
+        self.assertEqual(count_claims.repair(
+            "The table contains eight return records and their refund amounts.", [found]),
+            ("The table contains 10 return records and their refund amounts.", 1))
 
     def test_the_editor_is_told_the_tables_count(self):
         found = count_claims.wrong("Hat munkavállaló elszámolása.", TABLES)

@@ -12,6 +12,8 @@ request and sends it with every query (corpus_ids + access).
            caller's scope)  /profile/suggest/apply (accepted items -> next version, unsaved)
   ingest   POST /graph/document/put  /graph/document/drop  /graph/document/acl
            POST /graph/document/drop_tree  /graph/acl/update (by path, as the RAG)
+           POST /graph/document/list (path and content hash of every file document, for
+           the adapter's own comparison with the files; never for a user's answer)
            POST /graph/entity/merge
            POST /import/records  /import/status  /import/sources (structured exports, E28)
            POST /import/rag/list  /import/rag/get (the RAG copy of open records, E29)
@@ -98,6 +100,7 @@ class State:
         self.store = store
         self.profile = profile
         self.lock = threading.Lock()
+        self.acl_lock = threading.Lock()  # held by the one running /graph/acl/update
         self.worker = None  # ingest_jobs.IngestWorker when extraction is enabled
         self.record_summaries = collections.OrderedDict()
         self.summaries_lock = threading.Lock()
@@ -699,6 +702,27 @@ def _record_folders(state: State, corpus_id: str) -> dict[str, list[str]] | None
     return out
 
 
+def _update_acls(state: State, corpus_id: str, entries: list[tuple]) -> int:
+    """Apply (path, acl) entries to the documents there and to the records imported
+    into those folders (their own rule stays); returns how many documents they cover."""
+    # Waiting and running documents first: one stored meanwhile is then found below.
+    if state.worker is not None:
+        for source_path, acl in entries:
+            state.worker.update_acl(corpus_id, source_path, acl)
+    records = _record_folders(state, corpus_id)
+    target = {}  # doc id -> acl, the last entry wins
+    for source_path, acl in entries:
+        folder = source_path.rstrip("/")
+        ids = records.get(folder, ()) if records is not None else \
+            state.store.doc_ids_by_path(corpus_id, folder + "/" + RECORDS_DIR, True, True)
+        for doc_id in (*state.store.doc_ids_by_path(corpus_id, source_path), *ids):
+            target[doc_id] = acl
+    groups = {}
+    for doc_id, acl in target.items():
+        groups.setdefault(json.dumps(acl, sort_keys=True), (acl, []))[1].append(doc_id)
+    return sum(state.store.set_acls(ids, acl) for acl, ids in groups.values())
+
+
 def handle_post(state: State, path: str, body: dict) -> dict:
     if path.startswith("/query/"):
         return run_query(state, path[len("/query/"):], body)
@@ -788,6 +812,13 @@ def handle_post(state: State, path: str, body: dict) -> dict:
             raise HttpError(400, str(e))
     if path == "/graph/document/drop":
         return {"dropped": state.store.drop_document(_id(body, "doc_id"))}
+    if path == "/graph/document/list":
+        store = getattr(state.store, "mirror", state.store)
+        if not hasattr(store, "documents"):
+            raise HttpError(404, "needs the memory store or the read cache")
+        with store._lock:
+            return {"documents": [[d.corpus_id, d.source_path, d.content_sha256 or ""]
+                                  for d in store.documents.values() if d.kind != RECORD_KIND]}
     if path == "/graph/document/drop_tree":
         if state.worker is not None:
             state.worker.forget(_id(body, "corpus_id"), _id(body, "path"))
@@ -806,20 +837,15 @@ def handle_post(state: State, path: str, body: dict) -> dict:
                 parsed.append((entry["path"], parse_doc_acl(entry.get("acl"))))
             except ValueError as e:
                 raise HttpError(400, str(e))
-        updated = 0
-        records = _record_folders(state, corpus_id)
-        for source_path, acl in parsed:
-            if state.worker is not None:
-                state.worker.update_acl(corpus_id, source_path, acl)
-            for doc_id in state.store.doc_ids_by_path(corpus_id, source_path):
-                updated += bool(state.store.set_acl(doc_id, acl))
-            # Records imported into this folder follow its rule (their own rule stays).
-            folder = source_path.rstrip("/")
-            ids = records.get(folder, ()) if records is not None else \
-                state.store.doc_ids_by_path(corpus_id, folder + "/" + RECORDS_DIR, True, True)
-            for doc_id in ids:
-                updated += bool(state.store.set_acl(doc_id, acl))
-        return {"updated": updated}
+        # A caller that timed out sends the same update again while the first still
+        # runs. Two at once would only slow each other down, and the older one could
+        # overwrite a newer rule, so the second is told to come back.
+        if not state.acl_lock.acquire(blocking=False):
+            raise HttpError(429, "an ACL update is still running")
+        try:
+            return {"updated": _update_acls(state, corpus_id, parsed)}
+        finally:
+            state.acl_lock.release()
     if path == "/graph/document/acl":
         try:
             acl = parse_doc_acl(body.get("acl"))

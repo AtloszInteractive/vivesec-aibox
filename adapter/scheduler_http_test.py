@@ -260,6 +260,55 @@ class SchedulerHttpTest(unittest.TestCase):
             loaded.set()
             service._run_job = original_run
 
+    def test_openai_poll_reports_loading_until_the_server_is_ready(self):
+        now, ready, posts = [1000.0], [False], []
+        def get_json(url, timeout):
+            if not ready[0]:
+                raise ConnectionRefusedError("starting")
+            return {"data": []}
+        service.WARMUP = model_warmup.Warmup(
+            "http://gate", "model", api="openai", clock=lambda: now[0],
+            get_json=get_json, post_json=lambda *args: posts.append(args),
+            start=lambda target: target())
+        previous_api = service.llm.LLM_API
+        service.llm.LLM_API = "openai"
+        drive = "/storage/drives/finance/"
+        try:
+            service.JOBS.create("loading-job", "queue-user", drive, {})
+            service.JOBS.start("queue-user", drive, "loading-job")
+            service.JOBS.update("queue-user", drive, "loading-job", progress_phase="generating")
+            for _ in range(2):
+                code, polled = self.request("/api/v1/ui/poll", {"job_id": "loading-job", "timeout": 0})
+                self.assertEqual((code, polled["status"], polled["progress_phase"]),
+                                 (200, "pending", "model_loading"))
+            for existing_phase, expected in (("generating", "generating"), (None, None),
+                                              ("model_loading", None)):
+                service.JOBS.update("queue-user", drive, "loading-job",
+                                    progress_chars=12, progress_phase=existing_phase)
+                code, polled = self.request("/api/v1/ui/poll", {"job_id": "loading-job", "timeout": 0})
+                self.assertEqual((code, polled["progress_phase"]), (200, expected))
+            service.JOBS.update("queue-user", drive, "loading-job", progress_chars=0,
+                                progress_phase="generating")
+            ready[0] = True
+            now[0] += model_warmup.OPENAI_CHECK_SECONDS
+            code, polled = self.request("/api/v1/ui/poll", {"job_id": "loading-job", "timeout": 0})
+            self.assertEqual((code, polled["progress_phase"]), (200, "generating"))
+            def timeout(*_):
+                raise TimeoutError("busy")
+            service.WARMUP.get_json = timeout
+            now[0] += model_warmup.OPENAI_CHECK_SECONDS
+            code, polled = self.request("/api/v1/ui/poll", {"job_id": "loading-job", "timeout": 0})
+            self.assertEqual((code, polled["progress_phase"]), (200, "generating"))
+            service.llm.LLM_API = "ollama"
+            service.WARMUP._loading = True
+            service.JOBS.update("queue-user", drive, "loading-job", progress_chars=12,
+                                progress_phase=None)
+            code, polled = self.request("/api/v1/ui/poll", {"job_id": "loading-job", "timeout": 0})
+            self.assertEqual((code, polled["progress_phase"]), (200, None))
+            self.assertEqual(posts, [])
+        finally:
+            service.llm.LLM_API = previous_api
+
     def test_opening_the_ui_loads_an_unloaded_model(self):
         loads = []
         service.WARMUP = model_warmup.Warmup(

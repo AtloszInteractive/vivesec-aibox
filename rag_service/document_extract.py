@@ -39,8 +39,9 @@ stored or written to disk. Every table fits the adapter's table engine
   line and its tables with that `source["file"]` (and `container`, `member`).
   A member that is not read is listed with the reason (`member_not_read`), and
   `parts` lists them all. One level only: an archive in an archive is listed.
-- PDF and the other text formats: text only (PDF pages separated by form
-  feeds, as in extract.py). Tables are not read from them here.
+- PDF: text with page separators (as in extract.py). Aligned, repeated
+  multi-column rows are also emitted as tables.
+- The other text formats: text only.
 
 Cells keep their type: numbers stay numbers and dates stay `datetime`;
 `to_json` writes dates as ISO text, which the engine reads back as dates. A
@@ -316,6 +317,85 @@ def _unique(items):
             seen.add(item)
             out.append(item)
     return out
+
+
+def _pdf_lines(page):
+    """The positioned text lines below one pdfminer page layout."""
+    try:
+        from pdfminer.layout import LTTextLine
+    except ImportError:
+        return []
+
+    def walk(item):
+        for child in getattr(item, "_objs", ()) or ():
+            if isinstance(child, LTTextLine):
+                text = (child.get_text() or "").strip()
+                if text:
+                    yield (float(child.x0), float(child.y0), float(child.x1),
+                           float(child.y1), text)
+            else:
+                yield from walk(child)
+
+    return list(walk(page))
+
+
+def _pdf_table_blocks(pages):
+    """Find repeated aligned text columns on PDF pages.
+
+    `pages` is [(page number, [(x0, y0, x1, y1, text), ...])]. A row needs at
+    least two cells. The same column starts on at least two consecutive rows
+    and the first row must look like a header. This deliberately ignores
+    arbitrary prose and ordinary two-column letterhead layouts.
+    """
+    found = []
+    for page_number, lines in pages:
+        ordered = sorted(lines, key=lambda line: (-line[1], line[0]))
+        groups = []
+        for line in ordered:
+            if groups and abs(groups[-1][0][1] - line[1]) <= 2.5:
+                groups[-1].append(line)
+            else:
+                groups.append([line])
+
+        row_groups = []
+        for group in groups:
+            cells = sorted(group, key=lambda line: line[0])
+            if len(cells) >= 2:
+                row_groups.append(([cell[0] for cell in cells],
+                                   [cell[4] for cell in cells]))
+            else:
+                row_groups.append(None)
+
+        run = []
+        starts = None
+
+        def finish():
+            if len(run) >= 2 and starts is not None and _label_row(run[0][1], len(starts)):
+                found.append((page_number, list(run)))
+
+        for row in row_groups:
+            if row is None:
+                finish()
+                run, starts = [], None
+                continue
+            row_starts, _ = row
+            if starts is not None and (
+                    len(row_starts) != len(starts)
+                    or any(abs(left - right) > 4 for left, right in zip(row_starts, starts))):
+                finish()
+                run = []
+            if not run:
+                starts = list(row_starts)
+            run.append(row)
+        finish()
+    return found
+
+
+def _pdf_tables(doc, pages):
+    for table_index, (page, block) in enumerate(_pdf_table_blocks(pages), start=1):
+        rows = [(number, list(values)) for number, (_, values) in enumerate(block, start=1)]
+        _text_table(doc, "%s page %d table %d" % (doc.stem, page, table_index),
+                    rows, doc.source(page=page), 1, footnotes=True)
 
 
 # --- XLSX ------------------------------------------------------------------------
@@ -1018,7 +1098,13 @@ def _extract_container(doc, raw):
 
 def _text_only(doc, raw, reason=None):
     if doc.ext == ".pdf":
-        text = extract._extract_pdf(raw, doc.file)
+        pages = []
+
+        def capture(page, lines):
+            pages.append((len(pages) + 1, lines))
+
+        text = extract._extract_pdf(raw, doc.file, on_page=capture)
+        _pdf_tables(doc, pages)
     elif doc.ext in extract.TEXT_EXTS:
         text = _decode(raw)
     elif doc.ext == ".rtf":
@@ -1028,7 +1114,8 @@ def _text_only(doc, raw, reason=None):
     text = (text or "").strip()
     if doc.ext == ".pdf" and not text.replace(extract.PAGE_BREAK, "").strip():
         doc.warn("no_text_layer")
-    doc.warn("text_only", reason=reason or "tables are not read from %s files" % doc.ext)
+    if doc.ext != ".pdf" or not doc.tables:
+        doc.warn("text_only", reason=reason or "no tables were found in %s" % doc.ext)
     doc.text.append(text)
 
 

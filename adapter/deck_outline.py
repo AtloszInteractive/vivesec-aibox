@@ -43,6 +43,8 @@ import llm
 import pptx_master
 import spelling
 import task_report
+import count_claims
+import returns_checks
 
 VERSION = 2
 ATTEMPTS = 2
@@ -528,7 +530,9 @@ def _prompt(report, query, outline, outline_text, company, texts, design=False):
     for section in report.get("sections") or []:
         if section.get("heading") or section.get("text"):
             lines.append("Section %s: %s" % (section.get("heading") or "", section.get("text")))
-    lines += ["", "TABLES (the code inserts them; you only name one):"]
+    lines += [""] + task_report.settled_category_lines(report)
+    lines += ["TABLES (the code inserts them; you only name one):"]
+    lines += task_report.settled_amount_lines(report)
     for table in report.get("tables") or []:
         lines.append('%s "%s" (%d rows)' % (table["id"], table["name"], len(table["rows"])))
         lines.append("  columns: " + " | ".join(table["columns"]))
@@ -1013,12 +1017,44 @@ def plan(report, result, query, texts, model, company=None, store=None, sample=N
     reply (the report's own deck then). `company`: the company profile's document facts the
     caller may see. A cancelled model call (its error's code "cancelled") goes up."""
     try:
-        return _plan(report, result, query, texts, model, company, store, sample)
+        deck = _plan(report, result, query, texts, model, company, store, sample)
+        if deck and report.get("settled_categories"):
+            _settle_category_claims(deck, report, result)
+        return deck
     except Exception as e:  # noqa: BLE001 -- the task keeps the report's own deck
         if getattr(e, "code", None) == "cancelled":
             raise
         _warn("deck outline not used: %s: %s" % (type(e).__name__, e))
         return None
+
+
+def _settle_category_claims(deck, report, result):
+    """The deck designer writes new prose after the report editor has settled its claims."""
+    claims = []
+
+    def settle(text, context="", aliases=None):
+        wrong = returns_checks.prose_claims(context + text, report["settled_categories"],
+                                           report["lang"], report.get("settled_category_total"), aliases)
+        wrong = [item for item in wrong if item["start"] >= len(context)]
+        claims.extend("%s %s" % (item["said"], item["noun"]) for item in wrong)
+        written, _ = count_claims.repair(context + text, wrong)
+        return written[len(context):]
+
+    for item in [deck, *deck["slides"]]:
+        aliases = returns_checks.coordinated_aliases(item.get("notes") or "", report["settled_categories"])
+        for key in ("title", "subtitle", "notes"):
+            if item.get(key):
+                item[key] = settle(item[key], aliases=aliases if key != "notes" else None)
+        for part in [item, *item.get("columns", [])]:
+            if part.get("heading"):
+                part["heading"] = settle(part["heading"])
+            if part.get("bullets"):
+                part["bullets"] = [settle(line) for line in part["bullets"]]
+        for kpi in item.get("kpis", []):
+            kpi["label"] = settle(kpi["label"])
+            kpi["value"] = settle(kpi["value"], kpi["label"] + ": ")
+    if claims:
+        task_report._settle_count_claims(report, result, claims)
 
 
 def _plan(report, result, query, texts, model, company, store, sample):

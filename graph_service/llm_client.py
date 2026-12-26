@@ -42,7 +42,7 @@ class LLMClient:
         self.think = (think if think is not None else
                       os.environ.get("GRAPH_LLM_THINK", "off").strip().lower() == "on")
         # A model with named thinking levels (e.g. low): sent in place of the
-        # on/off above (Ollama API only). Empty or malformed: GRAPH_LLM_THINK applies.
+        # on/off above. Empty or malformed: GRAPH_LLM_THINK applies.
         level = (os.environ.get("GRAPH_LLM_THINK_LEVEL", "") or "").strip().lower()
         self.think_level = level if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", level) else ""
         self.calls = 0
@@ -82,9 +82,14 @@ class LLMClient:
                     "max_tokens": max_tokens,
                     "response_format": {"type": "json_schema",
                                         "json_schema": {"name": "extraction", "schema": schema}},
-                    "chat_template_kwargs": {"enable_thinking": self.think}}
+                    "chat_template_kwargs": {"enable_thinking": bool(self.think_level) or self.think}}
+            if self.think_level:
+                body["reasoning_effort"] = self.think_level
+        headers = {"Content-Type": "application/json"}
+        if self.api == "openai":
+            headers.update({"X-GPU-Class": "background", "X-Vllm-Priority": "2"})
         req = urllib.request.Request(self.url + path, data=json.dumps(body).encode("utf-8"),
-                                     headers={"Content-Type": "application/json"}, method="POST")
+                                     headers=headers, method="POST")
         started = time.time()
         payload = None
         try:

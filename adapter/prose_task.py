@@ -184,8 +184,9 @@ def finish(result, model, texts, store=None, background="", context=None, previo
     if report is not None:
         keep_sections(report, previous, result.get("request"))
         # 36/3 (Z4): a letter leaving out a finding of the task is partial
-        status = office_agent.PARTIAL if report["not_computed"] or \
-            (report.get("findings") or {}).get("missing") else office_agent.DONE
+        status = office_agent.PARTIAL if report.get("status") != office_agent.DONE or \
+            report["not_computed"] or (report.get("findings") or {}).get("missing") \
+            else office_agent.DONE
         if status != office_agent.DONE:
             report.update(status=status, status_line=task_report.phrase(
                 "status_" + status, report["lang"]))

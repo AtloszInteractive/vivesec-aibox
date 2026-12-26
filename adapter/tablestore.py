@@ -32,6 +32,7 @@ import time
 import unicodedata
 
 import company_names
+import document_fields
 import summary_rows
 
 
@@ -666,42 +667,16 @@ def same_value(a, b):
     return 1 if norm_value(a) == norm_value(b) else 0
 
 
+def identifier_key(value):
+    """An identifier without accents, case, spaces or punctuation."""
+    return document_fields.identifier_key(value)
+
+
 # 54/4 (AL5): a list of items written two ways ("név; e-mail cím" and "név, e-mail cím")
 # compared as text was "different" for every processor; the items are compared instead.
-_LIST_WORDS = re.compile(r"\s+(?:és|valamint|illetve|and|und|sowie|og)\s+", re.IGNORECASE)
-
-
 def list_items(value):
-    """[(folded item, item as written)] of a list written with commas, semicolons, line
-    breaks or a last "és"/"and"; a comma inside a parenthesis splits nothing."""
-    if value is None:
-        return []
-    text, depth, parts, current = str(value), 0, [], []
-    for ch in text:
-        if ch in "([":
-            depth += 1
-        elif ch in ")]" and depth:
-            depth -= 1
-        if ch in ",;\n\u2022" and not depth:
-            parts.append("".join(current))
-            current = []
-        else:
-            current.append(ch)
-    parts.append("".join(current))
-    out = []
-    for part in parts:
-        pieces, start = [], 0
-        for word in _LIST_WORDS.finditer(part):
-            before = part[:word.start()]
-            if before.count("(") + before.count("[") == before.count(")") + before.count("]"):
-                pieces.append(part[start:word.start()])
-                start = word.end()
-        pieces.append(part[start:])
-        for item in pieces:
-            item = item.strip(" .\t-\u2013")
-            if item:
-                out.append((fold(item), item))
-    return out
+    """The shared list reader; same form for SQL and document-record controls."""
+    return document_fields.list_items(value)
 
 
 def list_missing(a, b):
@@ -712,6 +687,18 @@ def list_missing(a, b):
     have = {folded for folded, _ in list_items(b)}
     missing = [item for folded, item in list_items(a) if folded not in have]
     return "; ".join(dict.fromkeys(missing)) or None
+
+
+def split_part(text, separator, n):
+    """The n-th (1-based) part of text split at separator, trimmed; NULL when there is none."""
+    if text is None or not separator or n is None:
+        return None
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return None
+    parts = str(text).split(str(separator))
+    return parts[n - 1].strip() if 1 <= n <= len(parts) else None
 
 
 def same_list(a, b):
@@ -880,11 +867,13 @@ FUNCTIONS = {
     "iso_strftime": [(-1, iso_strftime)],
     "fold": [(1, fold)],
     "company_key": [(1, company_names.key)],
+    "identifier_key": [(1, identifier_key)],
     "in_period": [(2, in_period)],
     "norm_value": [(1, norm_value)],
     "same_value": [(2, same_value)],
     "same_list": [(2, same_list)],
     "list_missing": [(2, list_missing)],
+    "split_part": [(3, split_part)],
     "checked_cast": [(2, checked_cast), (3, checked_cast)],
 }
 
@@ -895,6 +884,8 @@ FUNCTION_HELP = (
     "company_key(name) is a company's name without its legal form, accents, case, spaces and "
     "punctuation ('Példa Kft.' and 'Pelda Korlátolt Felelősségű Társaság' give 'pelda'), for "
     "matching and grouping companies whose tables spell them differently; "
+    "identifier_key(value) removes case, accents, spaces and punctuation from an identifier, "
+    "so a registration number or tax number with spaces or hyphens matches the same code; "
     "in_period(value, period) is 1 when a date or label falls in a period such as '2026-09'; "
     "same_value(a, b) is 1 when two values are the same once written in one form (time "
     "ranges '8–12' = '8:00-12:00' = '08.00–12.00 óra', '-' = 'closed', dates, numbers), "
@@ -1159,7 +1150,7 @@ class TableStore:
         if action == sqlite3.SQLITE_FUNCTION and (arg2 or "").lower() in _DENIED_FUNCTIONS:
             return sqlite3.SQLITE_DENY
         if action == sqlite3.SQLITE_READ and arg1 and self._reads is not None:
-            self._reads.add(arg1)
+            self._reads.add((arg1, arg2))
         return sqlite3.SQLITE_OK
 
     def _progress(self):
@@ -1225,7 +1216,8 @@ class TableStore:
             reads, self._reads = self._reads, None
             unread, _UNREAD.found = _UNREAD.found, None
             numbers, _UNREAD_NUMBERS.found = _UNREAD_NUMBERS.found, None
-        sources = [table for table in self._order if table in reads]
+        read_tables = {table for table, _ in reads}
+        sources = [table for table in self._order if table in read_tables]
         entry["sources"] = sources
         if not columns:
             raise TableError("the statement returned no columns")
@@ -1253,6 +1245,7 @@ class TableStore:
         rows = [row for row in rows if not _repeats_header(row, columns)]
         self._create(table, names, rows)
         self._register({"name": table, "kind": "result", "sql": sql, "sources": sources,
+                        "reads": frozenset(reads),
                         "columns": [{"name": column, "original": original,
                                      "type": _result_type([row[i] for row in rows])}
                                     for i, (column, original) in enumerate(zip(names, columns))],
@@ -1297,6 +1290,22 @@ class TableStore:
             del self._tables[name]
             self._order.remove(name)
             self._total_rows -= entry["rows"]
+
+    def append_result_column(self, name, label):
+        """Append an empty, engine-owned column to a result table and return its key."""
+        with self._lock:
+            entry = self._tables.get(name)
+            if entry is None or entry["kind"] != "result":
+                raise TableError("only a result table can be extended: %s" % name)
+            if len(entry["columns"]) >= self.max_columns:
+                raise TableError("too many result columns (limit %d)" % self.max_columns)
+            taken = {column["name"] for column in entry["columns"]} | {"rowid", "_rowid_", "oid"}
+            key = _unique(clean_name(label), taken)
+            self._con.set_authorizer(None)
+            self._con.execute("ALTER TABLE %s ADD COLUMN %s" % (name, key))
+            entry["columns"].append({"name": key, "original": label, "type": "text",
+                                     "engine": True})
+            return key
 
     def set_cells(self, name, column, values):
         """Overwrites cells of one column of a result table: {row index: value}, the
@@ -1423,7 +1432,7 @@ class TableStore:
 
     @staticmethod
     def _public(entry):
-        public = dict(entry)
+        public = {key: value for key, value in entry.items() if key != "reads"}
         public["columns"] = [dict(column) for column in entry["columns"]]
         if "source" in entry:
             public["source"] = dict(entry["source"])
@@ -1438,6 +1447,11 @@ class TableStore:
         (name, original, type), rows, and the source metadata or the SQL."""
         with self._lock:
             return [self._public(self._tables[name]) for name in self._order]
+
+    def read_columns(self, name):
+        """The (table, column) pairs read directly by a result query."""
+        with self._lock:
+            return self._tables.get(name, {}).get("reads", frozenset())
 
     def origins(self, name):
         """The source tables a table was derived from, through earlier results."""
@@ -1479,7 +1493,7 @@ class TableStore:
         upstream = [self._labels(source, seen) for source in entry["sources"]]
         for column in entry["columns"]:
             match = next((label for labels in upstream for label in labels
-                          if label["name"] == column["name"] and label["sourced"]), None)
+                          if not column.get("engine") and label["name"] == column["name"] and label["sourced"]), None)
             found.append(dict(match, name=column["name"]) if match else
                          {"name": column["name"], "label": column["original"] or column["name"],
                           "sourced": False})

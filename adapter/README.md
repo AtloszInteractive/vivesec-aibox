@@ -93,6 +93,14 @@ there; `scripts/release/release_test.py` fails otherwise.
 
 ## Answer guards and the prompt profile
 
+In grounded Office AI chat, relevant passages that omit a requested detail still support a
+cited answer. The answer says what the passages establish and what they do not state, without
+assuming unseen material is missing. The no-relevant-passage reply is reserved for searches
+that have no relevant evidence for any part of the question. The adapter renders the
+localized refusal instead of offering its canned wording to the model as an answer.
+The standalone signal is consumed before answer checks; when it accompanies prose, only
+the signal is removed. Streaming progress exposes counts, not draft text.
+
 Every answer of `llm.generate` (grounded, hybrid and conversation turns, Office and
 Matrix) passes `answer_guard.py` after the model wrote it, on every model:
 
@@ -629,7 +637,7 @@ belongs on the encrypted volume). The endpoints exist only in standalone mode
 
 | Endpoint | What it does |
 | --- | --- |
-| `GET /api/v1/ui/store/info` | Upload limit, allowed types, scan mode, whether the caller may write, the rooms of the scope; for writers also whether clamd answers. |
+| `GET /api/v1/ui/store/info` | Document upload limit, allowed types, scan mode, whether the caller may write, the rooms of the scope; for writers also whether clamd answers. Video limits are reported separately in `video` (`null` when disabled). |
 | `POST /api/v1/ui/store/list {path}` | One folder: the files on disk (`stored`) plus anything the index holds without an original here (a corpus synced before standalone mode, `stored: false`). Scope and ACL apply; a hidden folder answers like a missing one. |
 | `POST /api/v1/ui/store/upload` | One file as the raw body (Content-Length or chunked). The target is the `X-Store-Path` header (percent-encoded UTF-8, never in the URL, so file names stay out of the logs); `X-Store-Overwrite: 1` replaces an existing file. The ViVeSecBox tile relays only Content-Type and Accept, so there the UI sends JSON `{path, overwrite, content_b64}` instead, with the same checks and limit. Answers `202` with the upload record. |
 | `GET /api/v1/ui/store/uploads` | The caller's own uploads and their state. |
@@ -670,6 +678,48 @@ Symlinks under the store root are neither listed nor followed. The event log
 `events.jsonl` records uploads, scans, stores, indexing, folders and deletes
 with user, path, size and SHA-256, never content. A factory reset empties the
 store.
+
+### Local video analysis (E71)
+
+Off by default. With a configured local video service, raw `.mp4`, `.mov` and
+`.webm` uploads use the separate video limit, regardless of the document
+extension list. They go through the normal upload scan and finish as
+`stored` (`reason: video`); content never enters the RAG or graph. The JSON
+upload form does not accept videos when enabled. When disabled, the existing
+upload rules still apply.
+
+The adapter keeps a private register on the data volume and asynchronously
+hands the service only opaque IDs and bytes. Video reads use the current local
+room scope and ACL on every request. Analysis results cannot be reached by
+an old ID after a file is replaced or deleted, even while the service is down.
+See [VIDEO_API.md](VIDEO_API.md) for all video routes.
+
+The register matches a stored original by path, size and nanosecond mtime,
+so restoring it with those attributes intact preserves its analysis ID. An
+out-of-band replacement with changed metadata gets a new ID. Reconciliation
+defers cleanup if the store or a registered room cannot be read.
+
+Video search uses a local, multilingual term guardrail for protected-trait
+queries. It folds case and accents and checks listed stems, continuations and
+limited person context and exceptions; nationality/origin adjectives are
+screened when describing a person. This is best-effort, not proof of Article 9
+compliance: unlisted expressions and indirect intent can pass, and innocent
+queries can be rejected. It does not infer traits from video, replace access
+controls, or establish a lawful basis.
+Refusals follow the same purpose and query-log policy as other video searches.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ADAPTER_VIDEO` | `off` | Set to `on` to enable with a usable address and key. |
+| `ADAPTER_VIDEO_URL` | empty | Internal service `http://` address on loopback. |
+| `ADAPTER_VIDEO_KEY_FILE` | empty | File containing the same key as the service; never put the key in this setting. |
+| `ADAPTER_VIDEO_DIR` | `/data/videos` | Private adapter register, separate from the service's data directory. |
+| `ADAPTER_VIDEO_TRANSCRIPT` | `off` | Set to `on` to request transcription. |
+| `ADAPTER_VIDEO_LANGUAGE` | `auto` | `auto`, `hu`, `en`, `da` or `de`. |
+| `ADAPTER_VIDEO_MAX_BYTES` | `209715200` | Video upload limit in bytes; align the service, proxy and scanner limits. |
+| `ADAPTER_VIDEO_MAX_SECONDS` | `600` | Duration limit in seconds; configure the same `VIDEO_MAX_SECONDS` on the service to enforce it during analysis. |
+
+### Document store settings
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -1656,7 +1706,9 @@ Off unless `GRAPH_URL` points at the internal `graph_service`. Then:
   forwarder (`graph.py`) that hands them to the graph's extraction queue; a
   delete (`/index/drop/tree`) and an ACL push follow in the same FIFO order. The
   document ACL is computed when the file is sent, so it is never older than a
-  change made while it waited. A busy (429) or unreachable graph is retried; a
+  change made while it waited. An ACL push goes in parts of 1000 paths; the graph
+  writes only the ACLs that differ and runs one update at a time (429 meanwhile).
+  A busy (429) or unreachable graph is retried; a
   full forward queue (`ADAPTER_GRAPH_QUEUE_MB`) or a file over
   `ADAPTER_GRAPH_MAX_FILE_MB` is dropped and counted (re-sync to fill the gap).
   Queued bytes stay in memory.
@@ -1748,6 +1800,16 @@ Off unless `GRAPH_URL` points at the internal `graph_service`. Then:
   Learnt table layouts are not offered yet (they cannot be tied to the
   caller's scope). Tests: graph `profile_suggest_test`, adapter
   `graph_integration_test` (`test_profile_suggestions_are_for_graph_administrators`).
+- **Catch-up after a restart** (`graph_catchup.py`): what waits for the graph waits
+  in memory, so a minute after start-up the adapter compares the files of the
+  box's own rooms with the graph's documents (by content hash), sends the missing
+  and changed ones one at a time, and drops the documents of deleted files. It
+  drops only what is gone from the disk and from the mirror, never while the
+  storage is locked or either of them is empty; imported records are left alone.
+  The same content is tried three times over the restarts (`graph_catchup.json`
+  next to the mirror: document ids and hashes). One log line sums it up.
+  `ADAPTER_GRAPH_CATCHUP=off` disables it. Drives the ViVeSecBox syncs are not
+  covered (the box does not hold their files). Tests: `graph_catchup_test`.
 - **Reprocessing after a profile change** (`reprocess.py`): the graph records
   the profile and extractor revision each document was extracted with (`bv@3/e2`:
   a software update that changes extraction raises the revision, so its documents
@@ -3141,6 +3203,14 @@ It is available in workspace mode (`ADAPTER_APP_MODE=workspace`) with
 `ADAPTER_OFFICE_AGENT=on` only; otherwise every call below is 403
 `office_agent_off`.
 
+For receipt-and-limit travel audits, when the employee, claim rows, receipt
+register and policy rates can be resolved from the selected sources, including
+Word tables serialized in older extracts, the engine reconciles the findings
+before rendering the report. It matches referenced receipts rather than
+numbering gaps and compares amounts against quantity times the policy's unit
+rate. The report replaces stale model findings and counts. It remains partial
+if any finding was added or removed; formatting alone does not change status.
+
 Readable file types (`workpack.READABLE_EXTENSIONS`, equal to
 `rag_service/document_extract.SUPPORTED_EXTS`): Excel, CSV/TSV, Word, PowerPoint,
 PDF, the text formats, and since R-Kö1 RTF, OpenDocument (ODT, ODS, ODP: tables
@@ -3267,6 +3337,19 @@ controls passed and whose content the engine's own checks (`task_checks.py`, no
 model) found complete; anything else is `partial`, with the reason in the report's
 control list and stop line, worded by the code in EN, HU, DA and DE:
 
+- An explicitly requested management summary is written in the report from the final tables,
+  not planned as SQL prose or omitted just because a control failed. If the editor leaves it
+  empty, the report can show the displayed figures of a compact percentage comparison as a
+  fallback. This does not clear an existing stop or mark the result done.
+- the delivered-result gate (`delivered_checks.py`) also inspects the final tables rather
+  than accepting a successful aggregate or count as proof of the detail. For priced
+  rows from a numbered log it checks source entry references against the matching log
+  record and disallows currency as the measured unit. It checks generated text for
+  clear language mismatches without translating quotes, and flags identifiable latest
+  note summaries when concrete, same-language per-subject observations cannot be
+  confirmed. These checks do not replace evidence or modify the computed cells; a
+  failed check leaves the result partial. Note coverage is conservative lexical
+  verification, not a complete assessment of paraphrases or translations.
 - a plan control passes only on the rows its query tested: when the rule names a
   column of a result table that is empty in some rows (SQL compares an empty value
   to nothing, so "every row's code is in the dictionary" passed on rows without a
@@ -3616,7 +3699,12 @@ control list and stop line, worded by the code in EN, HU, DA and DE:
   tolerance as facts (`tolerance_checks.py`, `OUT OF TOLERANCE`: "+23 V" against the
   certificate's or the item's register row's "±2 V", the same unit; a superseded
   certificate left out; a deviation equal to the tolerance is within it), and a result
-  no row of which names such an item fails (`control_tolerance_missing`).
+  that omits such an item fails (`control_tolerance_missing`). A dedicated exception
+  table is checked independently of any overview: the engine can restore missing
+  exception rows and, if needed, add a column for the measured deviation and limit.
+  It also corrects inconsistent flags and fills blank calibration verdicts for
+  verified exceptions.
+  Results repaired this way remain partial.
   AL8 (test 22, O1: a renewed licence under a new number;
   `renewed_items.py`): a row's date tied to its source record (a validity column's
   row dated that day, holding one of the row's words or ids, or the only record of
@@ -3924,6 +4012,16 @@ with `ADAPTER_PURPOSE=required` and no query log, approval and save are refused
 | `ADAPTER_TEMPLATE_FILL` | `on` | E32: fill a task's named sample (`task.sample`) in its own format; `off` (or an unknown value, with a warning) saves the own report with the notice `template_fill_off`. |
 | `ADAPTER_TEMPLATE_MAX_ROWS` | `5000` | Rows one data range of a filled sample workbook may get (1..100000); a longer engine table falls back to the own report (`too_many_rows`). |
 | `ADAPTER_PPTX_MAX_SLIDES` | `30` | Slides of one presentation the adapter writes (1..200; E32 S5): a saved chat answer, or a task's result as PPTX; a longer deck is cut (the cover and the sources slide stay; the continuation slides of a long table go first, the notice `rows_cut` says how many rows are not shown, `slides_cut` how many slides went). |
+
+### Publication corrections
+
+For tasks asking which documents still publish outdated prices or opening hours,
+the adapter can rebuild a correction list from an unambiguous price list and dated
+schedule in the work pack. It pairs exact service headings with explicit prices in
+the same currency and checks published hours against the explicitly superseded
+schedule. The list retains both document references and the published value.
+A rebuilt list is partial: unrecognized document layouts or ambiguous references
+are not evidence that there are no other corrections.
 
 ### Scheduled tasks (F2, R-M12)
 
@@ -4448,7 +4546,9 @@ server-side scope and the caller's access (`service._office_chat_contexts`):
   (`llm.translate_query`, ADAPTER_TRANSLATE_TIMEOUT) and every search of the
   request sends it to the RAG as `alternates` (one more vector run, its words in
   the keyword search, which cannot match across languages); the first search is
-  made again with it. The weighed focus is checked (`uncertain`, `weak`) with the
+  made again with it. The RAG searches a compound question both whole and
+  clause by clause, and can split its translation too. A translation of a
+  single question cannot add independent clause searches. The weighed focus is checked (`uncertain`, `weak`) with the
   question's terms and, apart, with the translation's: a focus doubtful in either
   gives way. A failed or untrusted translation (empty, unchanged, far longer)
   leaves the search as it was. `office_focus.cross_lingual` says `{lang,
@@ -5567,6 +5667,10 @@ the arithmetic finds wrong still is.
   has none. Numbers are right-aligned in the report language's format; header
   rows repeat on every page. Method, sources and the query trace go to the end
   (the trace is in the workbook only).
+- When the engine corrects a category tally, it leaves out results computed from the
+  stale classification, but keeps independent aggregates. Report and presentation
+  counts and verbal shares are checked against the corrected categories. Writers receive the
+  exact count and percentage; corrections stay partial.
 - **Customer text** (R-M4): the main part is business text in the report's
   language. The tables' origin (a method, or computed for the task; never worded
   as tested or untested, decision 2026-12-03),
@@ -6058,3 +6162,7 @@ cd adapter; python -m unittest acl_negative_test   # E03 negative suite: real RA
                                                    # (both backends), mocked model
 python sim/vivesecbox_sim.py sync   # drive the adapter with the real simulator
 ```
+
+### OpenAI-compatible generation
+
+`ADAPTER_LLM_API=openai` selects `/v1/chat/completions`; unset or `ollama` preserves Ollama. `OLLAMA_URL` remains the GPU gate; `ADAPTER_GEN_MODEL` must name the served model. The OpenAI warmup checks `/v1/models` at most every 3 seconds and never starts a model load. Refused or reset connections and HTTP 502/503/504 indicate loading; timeouts and other failures retain the previous state. Once a job has produced text, its poll does not report model loading.

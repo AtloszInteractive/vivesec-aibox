@@ -22,6 +22,20 @@ class ReprocessError(Exception):
     """The run cannot start (no file source, already running)."""
 
 
+def wait_idle(graph_client, forward, cancel_event, interval):
+    """Wait until the forwarder and the graph queue are empty; False on cancel."""
+    while not cancel_event.is_set():
+        if not forward.stats()["pending"]:
+            try:
+                status = graph_client.post("/ingest/status", {})
+            except Exception:  # noqa: BLE001 -- the graph restarting: keep waiting
+                status = {"queued": 1}
+            if not status.get("queued"):
+                return True
+        cancel_event.wait(interval)
+    return False
+
+
 class Reprocessor:
     def __init__(self, graph_client, forward, fetch, idle_wait=2.0):
         """fetch(user, path) -> bytes, or None when the file is gone; raises
@@ -78,17 +92,7 @@ class Reprocessor:
             self.run.update(changes)
 
     def _idle(self):
-        """Wait until the forwarder and the graph queue are empty; False on cancel."""
-        while not self.cancel_event.is_set():
-            if not self.forward.stats()["pending"]:
-                try:
-                    status = self.graph.post("/ingest/status", {})
-                except Exception:  # noqa: BLE001 -- the graph restarting: keep waiting
-                    status = {"queued": 1}
-                if not status.get("queued"):
-                    return True
-            self.cancel_event.wait(self.idle_wait)
-        return False
+        return wait_idle(self.graph, self.forward, self.cancel_event, self.idle_wait)
 
     def _loop(self, user, docs):
         state = "done"

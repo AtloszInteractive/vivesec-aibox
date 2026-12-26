@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -36,6 +36,15 @@ import { CHANNEL_LOST_TEXT } from "@/lib/rag/frame-channel";
 import { ACCENT, ACCENT_TEXT, ON_ACCENT } from "./brand";
 import { useLang } from "./i18n";
 import { formatDateTime } from "./date-format";
+import { VideoPanel } from "./VideoPanel";
+import { VideoSearch } from "./VideoSearch";
+import {
+  VideoError,
+  videoErrorText,
+  videoList,
+  videoMediaUrl,
+  type Video,
+} from "@/lib/rag/video-client";
 
 const PANEL = "var(--surface-3)";
 const BG = "var(--surface-1)";
@@ -86,7 +95,7 @@ function errorText(code: string, tm: (s: string) => string): string {
   return tm(known[code] ?? "The operation failed.");
 }
 
-function statusText(upload: StoreUpload, tm: (s: string) => string): string {
+function statusText(upload: StoreUpload, tm: (s: string) => string, videoEnabled: boolean): string {
   switch (upload.status) {
     case "queued":
       return tm("Waiting for the virus scan");
@@ -99,6 +108,7 @@ function statusText(upload: StoreUpload, tm: (s: string) => string): string {
     case "indexed":
       return tm("Indexed, searchable");
     case "stored":
+      if (videoEnabled && upload.reason === "video") return tm("Video status unavailable");
       return upload.reason === "too_large"
         ? tm("Stored, but too large to index")
         : upload.reason === "own_output"
@@ -128,6 +138,44 @@ function visibleUpload(rel: string): boolean {
   return rel.split("/").every((part) => part && !part.startsWith("."));
 }
 
+function formatVideoState(video: Video, tm: (s: string) => string): string {
+  if (video.state === "analyzing") {
+    return tm("Analysis {count}%").replace(
+      "{count}",
+      String(Math.round(Math.max(0, Math.min(100, video.progress || 0)))),
+    );
+  }
+  if (video.stale) return tm("Analysis outdated");
+  const states = {
+    waiting: "Analysis waiting",
+    queued: "Analysis queued",
+    ready: "Analysis ready",
+    failed: "Analysis failed",
+  } as const;
+  return tm(states[video.state]);
+}
+
+function readableDuration(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    const url = URL.createObjectURL(file);
+    const finish = (duration: number | null) => {
+      window.clearTimeout(timeout);
+      video.onloadedmetadata = null;
+      video.onerror = null;
+      video.removeAttribute("src");
+      video.load();
+      URL.revokeObjectURL(url);
+      resolve(duration);
+    };
+    const timeout = window.setTimeout(() => finish(null), 5000);
+    video.preload = "metadata";
+    video.onloadedmetadata = () => finish(Number.isFinite(video.duration) ? video.duration : null);
+    video.onerror = () => finish(null);
+    video.src = url;
+  });
+}
+
 /**
  * The file store of a standalone AI Box (E27 S5): browse a room, upload files
  * and folders, create folders, delete, download. Uploads are virus-scanned in
@@ -137,10 +185,14 @@ export function DocumentStoreModal({
   drive,
   onClose,
   onOpen,
+  onPurposeRequired,
+  purposeDialogOpen,
 }: {
   drive: string;
   onClose: () => void;
   onOpen: (path: string) => void;
+  onPurposeRequired: (code: string) => void;
+  purposeDialogOpen: boolean;
 }) {
   const { tm, lang } = useLang();
   const [mounted, setMounted] = useState(false);
@@ -160,13 +212,53 @@ export function DocumentStoreModal({
   } | null>(null);
   const [folderName, setFolderName] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [videos, setVideos] = useState<Video[]>([]);
+  const [videoError, setVideoError] = useState("");
+  const [videoRefresh, setVideoRefresh] = useState(0);
+  const [videoView, setVideoView] = useState<
+    | { kind: "search" }
+    | { kind: "video"; id: string; at: number; fromSearch: boolean; moments: number[] }
+    | null
+  >(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  const videoSearchButton = useRef<HTMLButtonElement>(null);
+  const scrollContainer = useRef<HTMLDivElement>(null);
+  const searchScroll = useRef(0);
+  const restoreSearchScroll = useRef<number | null>(null);
+  const videoOpener = useRef<HTMLButtonElement | null>(null);
+  const videoOpenerPath = useRef("");
+  const listScroll = useRef(0);
+  const restoreFocus = useRef<"video" | "search" | null>(null);
   const abort = useRef<AbortController | null>(null);
   const finished = useRef(new Set<string>());
 
+  function closeVideoView() {
+    if (videoView?.kind === "video" && videoView.fromSearch) {
+      restoreSearchScroll.current = searchScroll.current;
+      setVideoView({ kind: "search" });
+      return;
+    }
+    restoreFocus.current = videoView?.kind === "video" ? "video" : "search";
+    setVideoView(null);
+  }
+
   const closeRef = useRef(onClose);
-  closeRef.current = onClose;
+  closeRef.current = purposeDialogOpen ? () => {} : videoView ? closeVideoView : onClose;
+
+  useLayoutEffect(() => {
+    if (videoView?.kind === "search" && restoreSearchScroll.current !== null) {
+      if (scrollContainer.current) scrollContainer.current.scrollTop = restoreSearchScroll.current;
+      restoreSearchScroll.current = null;
+    }
+    if (!videoView && restoreFocus.current) {
+      if (restoreFocus.current === "video") {
+        if (scrollContainer.current) scrollContainer.current.scrollTop = listScroll.current;
+        videoOpener.current?.focus({ preventScroll: true });
+      } else videoSearchButton.current?.focus({ preventScroll: true });
+      restoreFocus.current = null;
+    }
+  }, [videoView]);
 
   useEffect(() => {
     setMounted(true);
@@ -193,6 +285,7 @@ export function DocumentStoreModal({
         const res = await storeList(drive, path);
         setEntries(res.entries);
         setCwd(res.path);
+        setVideoRefresh((n) => n + 1);
       } catch (err) {
         setEntries([]);
         setError(errorText(err instanceof StoreError ? err.code : "", tm));
@@ -238,6 +331,41 @@ export function DocumentStoreModal({
     };
   }, [drive, load, refreshUploads, tm]);
 
+  useEffect(() => {
+    if (!info?.video || !cwd) {
+      setVideos([]);
+      setVideoError("");
+      return;
+    }
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const next = await videoList(room || drive, cwd);
+        if (cancelled) return;
+        setVideos(next);
+        setVideoError("");
+        if (next.some((v) => ["waiting", "queued", "analyzing"].includes(v.state))) {
+          timer = window.setTimeout(poll, document.hidden ? 15000 : POLL_MS);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setVideoError(
+            err instanceof VideoError
+              ? videoErrorText(err.code, tm)
+              : tm("The video list could not be loaded."),
+          );
+          timer = window.setTimeout(poll, 15000);
+        }
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [info, cwd, drive, room, videoRefresh, tm]);
+
   // While an upload is still on its way through scan and index, keep asking;
   // when one lands, the folder on screen may have changed.
   const unfinished = uploads.some((u) => !STORE_FINAL_STATES.has(u.status));
@@ -266,6 +394,9 @@ export function DocumentStoreModal({
 
   function accepts(file: File, rel: string): string | null {
     if (!info) return "network";
+    if (info.video?.extensions.includes(extensionOf(rel))) {
+      return file.size > info.video.maxBytes ? "too_large" : null;
+    }
     if (info.extensions && !info.extensions.includes(extensionOf(rel))) return "type_not_allowed";
     if (file.size > info.maxBytes) return "too_large";
     return null;
@@ -293,11 +424,12 @@ export function DocumentStoreModal({
       }
       await refreshUploads();
     }
+    await load(cwd);
     setActive(null);
     abort.current = null;
   }
 
-  function startUploads(picked: Pending[]) {
+  async function startUploads(picked: Pending[]) {
     setNotice("");
     const usable: Pending[] = [];
     let skipped = 0;
@@ -306,6 +438,13 @@ export function DocumentStoreModal({
       if (accepts(item.file, item.rel)) {
         skipped += 1;
         continue;
+      }
+      if (info?.video?.extensions.includes(extensionOf(item.rel))) {
+        const duration = await readableDuration(item.file);
+        if (duration !== null && duration > info.video.maxSeconds) {
+          setNotice(`${item.rel}: ${tm("This video is longer than the allowed duration.")}`);
+          continue;
+        }
       }
       usable.push(item);
     }
@@ -333,7 +472,7 @@ export function DocumentStoreModal({
       file,
       rel: folder && file.webkitRelativePath ? file.webkitRelativePath : file.name,
     }));
-    startUploads(picked);
+    void startUploads(picked);
   }
 
   function onDrop(event: React.DragEvent) {
@@ -352,7 +491,7 @@ export function DocumentStoreModal({
       const file = item.getAsFile() ?? event.dataTransfer.files[index];
       if (file) files.push({ file, rel: file.name });
     });
-    startUploads(files);
+    void startUploads(files);
     if (folders) setNotice(tm("Folders cannot be dropped here; use Upload folder."));
   }
 
@@ -497,6 +636,21 @@ export function DocumentStoreModal({
           >
             <RefreshCw className={`h-4 w-4 ${listing ? "animate-spin" : ""}`} />
           </button>
+          {info?.video && !videoView && (
+            <button
+              ref={videoSearchButton}
+              className={button}
+              disabled={!cwd}
+              onClick={() => setVideoView({ kind: "search" })}
+            >
+              {tm("Video search")}
+            </button>
+          )}
+          {videoView?.kind === "search" && (
+            <button className={button} onClick={closeVideoView}>
+              {tm("Back to files")}
+            </button>
+          )}
           {writable && (
             <>
               <button className={button} disabled={!cwd} onClick={() => setFolderName("")}>
@@ -521,7 +675,11 @@ export function DocumentStoreModal({
                 type="file"
                 multiple
                 hidden
-                accept={info?.extensions?.join(",")}
+                accept={
+                  info?.extensions
+                    ? [...info.extensions, ...(info.video?.extensions ?? [])].join(",")
+                    : undefined
+                }
                 onChange={(event) => {
                   pickFiles(event.target.files, false);
                   event.target.value = "";
@@ -571,7 +729,7 @@ export function DocumentStoreModal({
           </form>
         )}
 
-        {(notice || (info?.scanner && !info.scanner.ok)) && (
+        {(notice || videoError || (info?.scanner && !info.scanner.ok)) && (
           <div className="space-y-1 border-b border-amber-300/20 bg-amber-300/[0.06] px-3 py-2 text-[12px] text-amber-800 dark:text-amber-100">
             {info?.scanner && !info.scanner.ok && (
               <div className="flex items-center gap-2">
@@ -592,10 +750,11 @@ export function DocumentStoreModal({
                 </button>
               </div>
             )}
+            {videoError && <div role="alert">{videoError}</div>}
           </div>
         )}
 
-        <div className="relative min-h-0 flex-1 overflow-y-auto">
+        <div ref={scrollContainer} className="relative min-h-0 flex-1 overflow-y-auto">
           {dragging && (
             <div
               className="pointer-events-none absolute inset-2 z-10 grid place-items-center rounded-lg border-2 border-dashed text-[13px]"
@@ -604,7 +763,37 @@ export function DocumentStoreModal({
               {tm("Drop files to upload them here")}
             </div>
           )}
-          {info === undefined ? (
+          {info?.video &&
+            (videoView?.kind === "search" ||
+              (videoView?.kind === "video" && videoView.fromSearch)) && (
+              <div hidden={videoView.kind !== "search"}>
+                <VideoSearch
+                  drive={room || drive}
+                  path={cwd}
+                  active={videoView.kind === "search"}
+                  onPurposeRequired={onPurposeRequired}
+                  onOpen={(id, at, moments) => {
+                    searchScroll.current = scrollContainer.current?.scrollTop ?? 0;
+                    setVideoView({ kind: "video", id, at, fromSearch: true, moments });
+                    if (scrollContainer.current) scrollContainer.current.scrollTop = 0;
+                  }}
+                />
+              </div>
+            )}
+          {videoView?.kind === "video" && info?.video ? (
+            <VideoPanel
+              drive={room || drive}
+              videoId={videoView.id}
+              initialTime={videoView.at}
+              searchMoments={videoView.moments}
+              fromSearch={videoView.fromSearch}
+              writable={writable}
+              onClose={() => {
+                closeVideoView();
+                setVideoRefresh((n) => n + 1);
+              }}
+            />
+          ) : videoView?.kind === "search" && info?.video ? null : info === undefined ? (
             <div className="grid place-items-center p-6">
               <Loader2 className="h-5 w-5 animate-spin text-ink/50" />
             </div>
@@ -617,100 +806,156 @@ export function DocumentStoreModal({
               {error}
             </p>
           ) : (
-            <table className="w-full text-left text-[12.5px]">
+            <table className="w-full table-fixed text-left text-[12.5px]">
               <thead
                 className="sticky top-0 text-[10.5px] uppercase text-ink/40"
                 style={{ backgroundColor: BG }}
               >
                 <tr>
                   <th className="px-3 py-2 font-normal">{tm("Name")}</th>
-                  <th className="hidden px-3 py-2 font-normal sm:table-cell">{tm("Size")}</th>
-                  <th className="hidden px-3 py-2 font-normal md:table-cell">
+                  <th className="hidden w-20 px-3 py-2 font-normal lg:table-cell">{tm("Size")}</th>
+                  <th className="hidden w-40 px-3 py-2 font-normal lg:table-cell">
                     {tm("Date modified")}
                   </th>
-                  <th className="px-3 py-2 font-normal">{tm("State")}</th>
-                  <th className="w-20 px-3 py-2" />
+                  <th className="w-24 px-1 py-2 font-normal sm:w-32 sm:px-3">{tm("State")}</th>
+                  <th className="w-16 px-1 py-2" />
                 </tr>
               </thead>
               <tbody>
-                {entries.map((entry) => (
-                  <tr key={entry.path} className="border-t border-ink/[0.05] hover:bg-ink/[0.03]">
-                    <td className="max-w-0 overflow-hidden px-3 py-2">
-                      {entry.file ? (
-                        entry.stored ? (
+                {entries.map((entry) => {
+                  const video = videos.find((v) => v.path === entry.path);
+                  return (
+                    <tr key={entry.path} className="border-t border-ink/[0.05] hover:bg-ink/[0.03]">
+                      <td className="max-w-0 overflow-hidden px-3 py-2">
+                        {entry.file ? (
+                          entry.stored ? (
+                            <button
+                              ref={(element) => {
+                                if (videoOpenerPath.current === entry.path)
+                                  videoOpener.current = element;
+                              }}
+                              onClick={(event) => {
+                                if (video) {
+                                  videoOpener.current = event.currentTarget;
+                                  videoOpenerPath.current = entry.path;
+                                  listScroll.current = scrollContainer.current?.scrollTop ?? 0;
+                                  setVideoView({
+                                    kind: "video",
+                                    id: video.id,
+                                    at: 0,
+                                    fromSearch: false,
+                                    moments: [],
+                                  });
+                                  if (scrollContainer.current)
+                                    scrollContainer.current.scrollTop = 0;
+                                } else if (
+                                  !info?.video?.extensions.includes(extensionOf(entry.name))
+                                ) {
+                                  onOpen(entry.path);
+                                }
+                              }}
+                              disabled={Boolean(
+                                info?.video?.extensions.includes(extensionOf(entry.name)) && !video,
+                              )}
+                              className="flex min-w-0 max-w-full items-center gap-2 text-left hover:text-brand-soft"
+                            >
+                              <FileText className="h-4 w-4 shrink-0 text-ink/45" />
+                              <span className="break-all" title={entry.name}>
+                                {entry.name}
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="flex min-w-0 max-w-full items-center gap-2">
+                              <FileText className="h-4 w-4 shrink-0 text-ink/45" />
+                              <span className="truncate" title={entry.name}>
+                                {entry.name}
+                              </span>
+                            </span>
+                          )
+                        ) : (
                           <button
-                            onClick={() => onOpen(entry.path)}
+                            onClick={() => void load(entry.path)}
                             className="flex min-w-0 max-w-full items-center gap-2 text-left hover:text-brand-soft"
                           >
-                            <FileText className="h-4 w-4 shrink-0 text-ink/45" />
-                            <span className="truncate" title={entry.name}>{entry.name}</span>
-                          </button>
-                        ) : (
-                          <span className="flex min-w-0 max-w-full items-center gap-2">
-                            <FileText className="h-4 w-4 shrink-0 text-ink/45" />
-                            <span className="truncate" title={entry.name}>{entry.name}</span>
-                          </span>
-                        )
-                      ) : (
-                        <button
-                          onClick={() => void load(entry.path)}
-                          className="flex min-w-0 max-w-full items-center gap-2 text-left hover:text-brand-soft"
-                        >
-                          <Folder className="h-4 w-4 shrink-0" style={{ color: ACCENT_TEXT }} />
-                          <span className="truncate" title={entry.name}>{entry.name}</span>
-                        </button>
-                      )}
-                    </td>
-                    <td className="hidden whitespace-nowrap px-3 py-2 text-ink/60 sm:table-cell">
-                      {entry.file ? formatSize(entry.size) : ""}
-                    </td>
-                    <td className="hidden whitespace-nowrap px-3 py-2 text-ink/60 md:table-cell">
-                      {entry.modified ? formatDateTime(entry.modified, lang) : ""}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2 text-[11.5px]">
-                      {entry.file &&
-                        (!entry.stored ? (
-                          <span className="text-ink/50">
-                            {tm("Indexed only, original not on the box")}
-                          </span>
-                        ) : entry.own_output && !entry.indexed ? (
-                          <span className="text-ink/60">{tm("Saved by the box, not a source")}</span>
-                        ) : entry.indexed ? (
-                          <span className="text-emerald-700 dark:text-emerald-300">
-                            {tm("Searchable")}
-                          </span>
-                        ) : (
-                          <span className="text-amber-800 dark:text-amber-200">
-                            {tm("Not searchable yet")}
-                          </span>
-                        ))}
-                    </td>
-                    <td className="px-2 py-1.5">
-                      <div className="flex justify-end gap-0.5">
-                        {entry.file && entry.stored && (
-                          <button
-                            className={iconButton}
-                            onClick={() => void download(entry)}
-                            aria-label={tm("Download")}
-                            title={tm("Download")}
-                          >
-                            <Download className="h-3.5 w-3.5" />
+                            <Folder className="h-4 w-4 shrink-0" style={{ color: ACCENT_TEXT }} />
+                            <span className="truncate" title={entry.name}>
+                              {entry.name}
+                            </span>
                           </button>
                         )}
-                        {writable && (
-                          <button
-                            className={iconButton}
-                            onClick={() => setConfirmDelete(entry)}
-                            aria-label={tm("Delete")}
-                            title={tm("Delete")}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="hidden whitespace-nowrap px-3 py-2 text-ink/60 lg:table-cell">
+                        {entry.file ? formatSize(entry.size) : ""}
+                      </td>
+                      <td className="hidden whitespace-nowrap px-3 py-2 text-ink/60 lg:table-cell">
+                        {entry.modified ? formatDateTime(entry.modified, lang) : ""}
+                      </td>
+                      <td className="px-1 py-2 text-[11px] sm:px-3">
+                        {entry.file &&
+                          (video ? (
+                            <span>{formatVideoState(video, tm)}</span>
+                          ) : info?.video?.extensions.includes(extensionOf(entry.name)) &&
+                            entry.stored ? (
+                            <span className="text-ink/60">{tm("Video status unavailable")}</span>
+                          ) : !entry.stored ? (
+                            <span className="text-ink/50">
+                              {tm("Indexed only, original not on the box")}
+                            </span>
+                          ) : entry.own_output && !entry.indexed ? (
+                            <span className="text-ink/60">
+                              {tm("Saved by the box, not a source")}
+                            </span>
+                          ) : entry.indexed ? (
+                            <span className="text-emerald-700 dark:text-emerald-300">
+                              {tm("Searchable")}
+                            </span>
+                          ) : (
+                            <span className="text-amber-800 dark:text-amber-200">
+                              {tm("Not searchable yet")}
+                            </span>
+                          ))}
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <div className="flex justify-end gap-0.5">
+                          {entry.file && entry.stored && video && (
+                            <a
+                              className={iconButton}
+                              href={videoMediaUrl(video.id, "stream")}
+                              download={entry.name}
+                              aria-label={tm("Download")}
+                              title={tm("Download")}
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          )}
+                          {entry.file &&
+                            entry.stored &&
+                            !video &&
+                            !info?.video?.extensions.includes(extensionOf(entry.name)) && (
+                              <button
+                                className={iconButton}
+                                onClick={() => void download(entry)}
+                                aria-label={tm("Download")}
+                                title={tm("Download")}
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          {writable && (
+                            <button
+                              className={iconButton}
+                              onClick={() => setConfirmDelete(entry)}
+                              aria-label={tm("Delete")}
+                              title={tm("Delete")}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {!entries.length && !listing && (
                   <tr>
                     <td colSpan={5} className="px-3 py-8 text-center text-ink/45">
@@ -753,40 +998,49 @@ export function DocumentStoreModal({
                 </button>
               </div>
             )}
-            {uploads.map((upload) => (
-              <div key={upload.id} className="flex items-center gap-2 py-1 text-[12px]">
-                {STORE_FINAL_STATES.has(upload.status) ? (
-                  <span className="h-3.5 w-3.5 shrink-0" />
-                ) : (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ink/50" />
-                )}
-                <span className="min-w-0 flex-1 truncate" title={upload.path}>
-                  {baseName(upload.path)}
-                </span>
-                <span className={`whitespace-nowrap ${statusTone(upload.status)}`}>
-                  {statusText(upload, tm)}
-                  {upload.signature ? ` (${upload.signature})` : ""}
-                </span>
-                {upload.status !== "indexing" && upload.status !== "index_pending" && (
-                  <button
-                    className={iconButton}
-                    onClick={() => void dismiss(upload)}
-                    aria-label={
-                      STORE_FINAL_STATES.has(upload.status)
-                        ? tm("Remove from the list")
-                        : tm("Cancel")
-                    }
-                    title={
-                      STORE_FINAL_STATES.has(upload.status)
-                        ? tm("Remove from the list")
-                        : tm("Cancel")
-                    }
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            ))}
+            {uploads.map((upload) => {
+              const video = videos.find((item) => item.path === upload.path);
+              // The video list covers the folder on screen; elsewhere the state is not known here.
+              const listed = upload.path.startsWith(`${cwd.replace(/\/+$/, "")}/`);
+              return (
+                <div key={upload.id} className="flex items-center gap-2 py-1 text-[12px]">
+                  {STORE_FINAL_STATES.has(upload.status) ? (
+                    <span className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-ink/50" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate" title={upload.path}>
+                    {baseName(upload.path)}
+                  </span>
+                  <span className={`whitespace-nowrap ${statusTone(upload.status)}`}>
+                    {upload.status === "stored" && upload.reason === "video" && video
+                      ? formatVideoState(video, tm)
+                      : info?.video && upload.reason === "video" && !listed
+                        ? tm("Uploaded")
+                        : statusText(upload, tm, Boolean(info?.video))}
+                    {upload.signature ? ` (${upload.signature})` : ""}
+                  </span>
+                  {upload.status !== "indexing" && upload.status !== "index_pending" && (
+                    <button
+                      className={iconButton}
+                      onClick={() => void dismiss(upload)}
+                      aria-label={
+                        STORE_FINAL_STATES.has(upload.status)
+                          ? tm("Remove from the list")
+                          : tm("Cancel")
+                      }
+                      title={
+                        STORE_FINAL_STATES.has(upload.status)
+                          ? tm("Remove from the list")
+                          : tm("Cancel")
+                      }
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
 

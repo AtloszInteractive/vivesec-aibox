@@ -47,11 +47,21 @@ VALUE_ENDING = 3        # letters an inflected value may add ("rote", "roten" fo
 POINT_STEMS = ("pont", "point", "punkt", "ziffer", "klausel", "klausul", "clause", "abschnitt",
                "paragra")
 _POINT_NO = re.compile(r"^\s*(?:§\s*)?\d{1,3}(?:\.\d{1,2}){1,3}\.?\s*$")
+_NAMED_CLAIM = re.compile(r"(?<![\w.])(?P<n>\d{1,4}|[^\W\d_]{2,10})(?!\w|\.\d)", re.UNICODE)
+_COUNT_COLUMN = re.compile(r"count|number|qty|quantity|darab|\bdb\b|menny|antal|menge|tally|returns?|visszakuld|complaint")
+_ENTITY_COLUMN = re.compile(r"product|termek|customer|vevo|partner|item|tetel|order|rendeles|worker|employee|person")
+_POINT_ID = re.compile(
+    r"(?<![\d.])(?:§\s*)?(?P<point>\d{1,3}(?:\.\d{1,2}){1,3})\.?(?!\d|\.\d)")
+_IDENTIFIER = re.compile(
+    r"(?<![\w-])(?P<id>[A-Z]{1,8}-\d{1,6}(?:-\d{1,6})*)(?![\w-])", re.I)
+_STANDARD_ID = re.compile(r"^(?:ISO|IEC|EN|DIN|MSZ)(?:-|$)", re.I)
 # 54/10 (AL14): the findings a count may be of ("fünf Änderungen sind kritisch (Rot)"), folded
 FINDING_STEMS = ("anderung", "aenderung", "abweich", "change", "deviation", "elteres", "valtozas",
                  "befund", "finding", "issue", "risik", "risk", "problem", "hiba", "fehler",
                  "verst", "kritisch", "critical")
 MAX_VALUE_KINDS = 6     # values a small column (a traffic-light level) may have
+ROW_STEMS = ("record", "row", "entry", "rekord", "bejegyzes", "eintrag", "zeile",
+             "post", "raekke")
 # "five of the nine points": the words between the count and the thing counted
 _PARTITIVE = {"der", "den", "dem", "von", "vom", "dieser", "diesen", "of", "the", "these",
               "those", "af", "de", "disse"}
@@ -63,17 +73,23 @@ _UNIT = re.compile(
     r"|het(?:re|ig|en|es|et)|tag(?:e|en)?|monat\w{0,3}|jahr\w{0,3}|stunden?|minuten?"
     r"|wochen?|days?|months?|years?|hours?|weeks?|minutes?|dage?|maned\w{0,3}|uger?"
     r"|eur|euro|huf|usd|ft|forint\w{0,3}|prozent|percent|szazalek\w{0,3}")
-WORD_NUMBERS = {
+WORD_NUMBERS_BY_LANGUAGE = {
+    "hu": {
     # "egy"/"one"/"ein"/"en" are articles as often as counts: left out
     "ket": 2, "ketto": 2, "harom": 3, "negy": 4, "ot": 5, "hat": 6, "het": 7, "nyolc": 8,
-    "kilenc": 9, "tiz": 10, "tizenegy": 11, "tizenket": 12, "tizenketto": 12, "husz": 20,
+    "kilenc": 9, "tiz": 10, "tizenegy": 11, "tizenket": 12, "tizenketto": 12, "husz": 20},
+    "en": {
     "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
-    "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "twenty": 20,
+    "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "twenty": 20},
+    "de": {
     "zwei": 2, "drei": 3, "vier": 4, "funf": 5, "sechs": 6, "sieben": 7, "acht": 8,
-    "neun": 9, "zehn": 10, "elf": 11, "zwolf": 12, "zwanzig": 20,
+    "neun": 9, "zehn": 10, "elf": 11, "zwolf": 12, "zwanzig": 20},
+    "da": {
     "to": 2, "tre": 3, "fire": 4, "fem": 5, "seks": 6, "syv": 7, "otte": 8, "ni": 9, "ti": 10,
-    "tolv": 12, "tyve": 20,
+    "tolv": 12, "tyve": 20},
 }
+WORD_NUMBERS = {word: value for numbers in WORD_NUMBERS_BY_LANGUAGE.values()
+                for word, value in numbers.items()}
 _CLAIM = re.compile(r"(?<![\w.,/:-])(?P<n>\d{1,4}|[^\W\d_]{2,10})(?![\w.,/:%-])"
                     r"(?=\s+(?P<first>[^\W\d_]{2,40})(?:\s+(?P<second>[^\W\d_]{3,40}))?)",
                     re.UNICODE)
@@ -107,10 +123,16 @@ def fold(text):
     return "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
 
 
-def _number(token):
+def _number(token, lang=None):
+    if isinstance(token, bool):
+        return None
+    if isinstance(token, (int, float)):
+        return int(token) if float(token).is_integer() else None
+    if not isinstance(token, str):
+        return None
     if token.isdigit():
         return int(token)
-    return WORD_NUMBERS.get(fold(token))
+    return WORD_NUMBERS_BY_LANGUAGE.get(lang, WORD_NUMBERS).get(fold(token))
 
 
 def _stems(label):
@@ -171,6 +193,16 @@ def counts(noun, tables):
     """(facts, totals, parts) the tables give for the thing `noun` names: facts
     [(table, column, different values, rows)]; see the module doc."""
     facts, totals, parts = [], set(), set()
+    folded = fold(noun)
+    if any(folded.startswith(stem) for stem in ROW_STEMS):
+        for table in tables or ():
+            rows = table.get("rows") or []
+            if len(rows) >= 2:
+                label = table.get("name") or ""
+                facts.append((label, "rows", len(rows), len(rows)))
+                totals.add(len(rows))
+                parts.add(len(rows))
+        return facts, totals - {0}, parts - {0}
     for table in tables or ():
         columns, rows = table.get("columns") or [], table.get("rows") or []
         if len(rows) < 2:
@@ -259,6 +291,190 @@ def listed(noun, tables, sentence):
     return out
 
 
+def point_claims(text, tables):
+    """Claims that list point ids absent from the point columns of the result.
+
+    A point list is checked even when the sentence gives no explicit count. One of the
+    result's matching point columns must contain every id the text names.
+    """
+    found = []
+    sentences = []
+    begin = 0
+    for mark in _SENTENCE.finditer(text):
+        sentences.append((begin, mark.end(), text[begin:mark.end()]))
+        begin = mark.end()
+    if begin < len(text):
+        sentences.append((begin, len(text), text[begin:]))
+    for begin, end, sentence in sentences:
+        words = re.findall(r"[^\W\d_]+", fold(sentence))
+        nouns = list(dict.fromkeys(word for word in words if _point_word(word)))
+        if not nouns:
+            continue
+        listed_points = list(dict.fromkeys(point.group("point")
+                                           for point in _POINT_ID.finditer(sentence)))
+        if not listed_points:
+            continue
+        candidates = []
+        for table in tables or ():
+            columns, rows = table.get("columns") or [], table.get("rows") or []
+            for index, label in enumerate(columns):
+                if not any(_names(noun, label) for noun in nouns) or \
+                        not _point_column(rows, index):
+                    continue
+                values = {str(value).strip().rstrip(".") for value in _distinct(rows, index)}
+                candidates.append((values, (table.get("name") or "", label,
+                                            len(values), len(rows))))
+        if not candidates or any(set(listed_points).issubset(values)
+                                 for values, _ in candidates):
+            continue
+        available, fact = max(enumerate(candidates),
+                              key=lambda item: (len(set(listed_points) & item[1][0]),
+                                                -item[0]))[1]
+        missing = [point for point in listed_points if point not in available]
+        bad = next((point for point in _POINT_ID.finditer(sentence)
+                    if point.group("point") in missing), None)
+        found.append({
+            "start": begin + bad.start(), "stop": begin + bad.end(),
+            "end": end, "said": bad.group(0).strip(),
+            "noun": nouns[0], "facts": [fact], "value": None, "fix": None,
+            "points": listed_points, "missing": missing,
+            "available": sorted(available),
+        })
+    return found
+
+
+def _identifiers(text):
+    """Normalized equipment/certificate identifiers in text (not standards)."""
+    return list(dict.fromkeys(match.group("id").upper()
+                              for match in _IDENTIFIER.finditer(str(text or ""))
+                              if not _STANDARD_ID.match(match.group("id"))))
+
+
+def identifier_claims(text, tables):
+    """Identifier names in prose absent from the result tables it discusses.
+
+    The item rows, not the prose, are authoritative: e.g. a sentence naming ME-09 as
+    out of tolerance fails when its table names ME-06 and ME-10.  Whole sentence spans
+    let the report editor repair the sentence and let the task report fail the control
+    if it stays wrong after the correction.
+    """
+    available = {_identifiers(value)[0] for table in tables or ()
+                 for row in table.get("rows") or () for value in row
+                 if _identifiers(value)}
+    out = []
+    for match in re.finditer(r"[^.!?\n]*(?:[.!?](?=\s|$)|$)", str(text or "")):
+        sentence = match.group(0)
+        named = _identifiers(sentence)
+        missing = [token for token in named if token not in available]
+        if not missing:
+            continue
+        bad = next((item for item in _IDENTIFIER.finditer(sentence)
+                    if item.group("id").upper() in missing), None)
+        out.append({"start": match.start() + (bad.start() if bad else 0),
+                    "stop": match.start() + (bad.end() if bad else len(sentence)),
+                    "end": match.end(), "said": bad.group("id") if bad else missing[0],
+                    "missing": missing, "available": sorted(available)})
+    return out
+def named_claims(text, tables, request=""):
+    """Counts stated beside a named result row (a category, product or item).
+
+    The ordinary column-count check covers claims such as "seven employees".  It cannot
+    hold "A, B and C have 4 items each" to the three named rows.  This check associates a
+    number with the text of the row; an immediately adjacent number can be repaired, while
+    an ambiguous shared count is reported for deterministic sentence removal.
+    """
+    text = str(text or "")
+    asked = {int(token) for token in re.findall(r"\d+", str(request or ""))}
+    sentence_spans = []
+    begin = 0
+    for mark in _SENTENCE.finditer(text):
+        sentence_spans.append((begin, mark.end(), text[begin:mark.end()]))
+        begin = mark.end()
+    if begin < len(text):
+        sentence_spans.append((begin, len(text), text[begin:]))
+    found = []
+    for table in tables or ():
+        columns, rows = table.get("columns") or [], table.get("rows") or []
+        if len(rows) < 2:
+            continue
+        count_columns = [index for index, label in enumerate(columns)
+                         if _COUNT_COLUMN.search(fold(label)) and all(
+                             _number(row[index]) is not None for row in rows
+                             if index < len(row))]
+        if not count_columns:
+            continue
+        count_at = count_columns[0]
+        # Counts in a category-by-product matrix are a part of that entity.  A prose count
+        # beside only a category is checked against the global category summary, not
+        # against each product row.
+        entity_columns = [index for index, label in enumerate(columns)
+                          if index != count_at and _ENTITY_COLUMN.search(fold(label))]
+        category_columns = [index for index, label in enumerate(columns)
+                            if index != count_at and re.search(
+                                r"category|reason|kategoria|okcsoport", fold(label))]
+        if entity_columns and category_columns:
+            continue
+        for row in rows:
+            if count_at >= len(row):
+                continue
+            expected = _number(row[count_at])
+            if expected is None or expected < 2:
+                continue
+            names = [str(row[index]).strip() for index, value in enumerate(row)
+                     if index != count_at and isinstance(row[index], str)
+                     and len(re.findall(r"[^\W\d_]", row[index])) >= 3
+                     and not re.fullmatch(r"[\d\s.,%+()\-]+", row[index])]
+            for start, stop, sentence in sentence_spans:
+                folded_sentence = fold(sentence)
+                present = []
+                for name in names:
+                    key = fold(name)
+                    at = folded_sentence.find(key)
+                    if at >= 0:
+                        present.append((at, at + len(key), name))
+                if not present:
+                    continue
+                claims = []
+                for match in _NAMED_CLAIM.finditer(sentence):
+                    value = _number(match.group("n"))
+                    if value is None or value < 2 or 1900 <= value <= 2100 or value in asked:
+                        continue
+                    after = sentence[match.end("n"):]
+                    if re.match(r"\s*(?:Ft|HUF|EUR|USD|%|nap|hour|day|month|year)\b", after,
+                                re.IGNORECASE) or re.match(
+                                    r"\s+\d{1,3}(?:\s+\d{3})*\s*(?:Ft|HUF|EUR|USD)\b",
+                                    after, re.IGNORECASE):
+                        continue
+                    claims.append((match.start("n"), match.end("n"), match))
+                if not claims:
+                    continue
+                at, end, shown = min(present, key=lambda value: len(folded_sentence) - value[1])
+                claim_at, claim_end, claim = min(
+                    claims, key=lambda value: min(abs(value[0] - end), abs(value[1] - at)))
+                distance = min(abs(claim_at - end), abs(claim_end - at))
+                sentence_shared = bool(re.search(r"\d\s*-\s*\d", sentence))
+                if distance > 20 and not sentence_shared:
+                    continue
+                if _number(claim.group("n")) == expected:
+                    continue
+                shared = bool(re.search(r"\d\s*-\s*\d", sentence[max(0, claim_at - 4):
+                                                                 claim_end + 4]))
+                direct = not shared and ((claim_at >= end and claim_at - end <= 16) or
+                                         (claim_end <= at and at - claim_end <= 8))
+                found.append({
+                    "start": start + claim_at, "stop": start + claim_end,
+                    "end": start + len(sentence), "said": claim.group("n"),
+                    "noun": shown, "facts": [(table.get("name") or "", columns[count_at],
+                                              expected, len(rows))],
+                    "value": (table.get("name") or "", columns[count_at], shown, expected),
+                    "named": True, "fix": expected if direct else None,
+                })
+    unique = {}
+    for item in found:
+        unique.setdefault((item["start"], item["stop"], item["noun"]), item)
+    return list(unique.values())
+
+
 def _following(text, match, limit=6):
     """[(word, end)] of the words (or numbers) after the count, up to the first mark."""
     out, at = [], match.end("n")
@@ -292,7 +508,7 @@ def wrong(text, tables, request=""):
     out = []
     for match in _CLAIM.finditer(text):
         said = _number(match.group("n"))
-        if said is None or said < 2 or said in asked:
+        if said is None or said < 2 or 1900 <= said <= 2100 or said in asked:
             continue
         if _UNIT.fullmatch(fold(match.group("first"))):
             continue
@@ -307,6 +523,11 @@ def wrong(text, tables, request=""):
         if not checked or any(item is True for item in checked):
             continue
         out.append(checked[0])
+    out += point_claims(text, tables)
+    for item in named_claims(text, tables, request):
+        if not any(item["start"] == other["start"] and item["stop"] == other["stop"]
+                   and not other.get("named") for other in out):
+            out.append(item)
     return out
 
 
@@ -383,9 +604,11 @@ def _verdict(text, match, noun, end, said, tables):
         | _clause_values(tables, re.findall(r"[^\W\d_]+", clause))
     if said in given:
         return True
+    row_count = next(iter(totals)) if len(totals) == 1 and any(
+        fold(noun).startswith(stem) for stem in ROW_STEMS) else None
     return {"start": match.start("n"), "stop": match.end("n"), "end": end,
             "said": match.group("n"), "noun": noun, "facts": facts, "value": None,
-            "fix": next(iter(given)) if len(given) == 1 else None}
+            "fix": next(iter(given)) if len(given) == 1 else row_count}
 
 
 def repair(text, found):
@@ -404,7 +627,17 @@ def ask(found):
     """The editor's instruction for the counts `wrong` found."""
     parts = []
     for item in found:
-        if item.get("value"):
+        if item.get("points"):
+            parts.append("\"%s\" lists point ids %s, but the matching table has no %s "
+                         "(ids: %s)" % (
+                             item["said"], ", ".join(item["points"]),
+                             ", ".join(item["missing"]), ", ".join(item["available"])))
+            continue
+        elif item.get("named"):
+            table, column, value, rows = item["value"]
+            facts = "the table \"%s\" gives %d for \"%s\" in \"%s\"" % (
+                table, rows, value, column)
+        elif item.get("value"):
             table, column, value, rows = item["value"]
             facts = "the table \"%s\" has %d rows with \"%s\" in \"%s\"" % (
                 table, rows, value, column)
@@ -414,5 +647,9 @@ def ask(found):
                     table, distinct, column, rows)
                 for table, column, distinct, rows in item["facts"])
         parts.append("\"%s %s\" (%s)" % (item["said"], item["noun"], facts))
+    if any(item.get("points") for item in found):
+        return ("Your text gives claims the tables do not: %s. Correct the identifiers and never "
+                "count rows yourself: write the count the table gives, or leave the count out."
+                % ", ".join(parts))
     return ("Your text gives counts the tables do not: %s. Never count rows yourself: write "
             "the count the table gives, or leave the count out." % ", ".join(parts))

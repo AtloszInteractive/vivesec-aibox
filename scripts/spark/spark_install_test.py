@@ -3,12 +3,17 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
+import socket
+import sys
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import firewall_lan
 import spark_install as si
+import video_proxy
 
 
 class FilesTest(unittest.TestCase):
@@ -38,7 +43,104 @@ class FilesTest(unittest.TestCase):
             self.assertEqual(key.read_text(), first)
 
 
+class LicenseWarningTest(unittest.TestCase):
+    def test_not_checked_missing_libraries_and_distinct_probe_failures(self):
+        conf = {"MATRIX_LICENSE": "required"}
+        before = list(sys.path)
+        library = mock.Mock()
+        library.__str__ = mock.Mock(return_value="isolated-library")
+        library.is_dir.return_value = False
+        with mock.patch.object(si, "UPDATER_LIB", library), mock.patch.object(si, "run") as probe, \
+             mock.patch.object(si, "log") as log:
+            si.license_warning(conf)
+            probe.assert_not_called()
+            self.assertIn("not checked yet", log.call_args.args[0])
+            library.is_dir.return_value = True
+            for stdout, code, expected in (("valid", 0, None), ("grace", 0, None),
+                                            ("expired", 0, "no usable licence"),
+                                            ("", 1, "could not be checked")):
+                log.reset_mock()
+                probe.return_value = SimpleNamespace(stdout=stdout, returncode=code)
+                si.license_warning(conf)
+                if expected:
+                    self.assertIn(expected, log.call_args.args[0])
+                else:
+                    log.assert_not_called()
+                self.assertIn("-S", probe.call_args.args)
+                self.assertEqual(probe.call_args.kwargs["env"]["PYTHONPATH"], "isolated-library")
+        self.assertEqual(sys.path, before)
+
+    def test_real_probe_checks_signed_licence_with_isolated_python(self):
+        try:
+            import base64
+            import hashlib
+            import cryptography
+            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        except ImportError:
+            self.skipTest("cryptography not installed")
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            key = Ed25519PrivateKey.generate()
+            raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+            kid = hashlib.sha256(raw).hexdigest()[:16]
+            keys = base / "keys.json"
+            keys.write_text(json.dumps({"keys": {kid: base64.b64encode(raw).decode()}}))
+            body = {"format": "license/1", "expires": "2999-12-01", "products": {"vivesec-aibox": {}}}
+            canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+            body["signature"] = {"alg": "Ed25519", "kid": kid,
+                                 "sig": base64.b64encode(key.sign(canonical)).decode()}
+            license_file = base / "license.json"
+            license_file.write_text(json.dumps(body))
+            library = Path(cryptography.__file__).resolve().parent.parent
+            before = list(sys.path)
+            with mock.patch.object(si, "UPDATER_LIB", library), mock.patch.object(si, "LICENSE_KEYS", keys), \
+                 mock.patch.object(si, "LICENSE_FILE", license_file), mock.patch.object(si, "ROOT", base), \
+                 mock.patch.object(si, "log") as log:
+                si.license_warning({"MATRIX_LICENSE": "required"})
+                log.assert_not_called()
+                body["expires"] = "2998-12-01"
+                license_file.write_text(json.dumps(body))
+                si.license_warning({"MATRIX_LICENSE": "required"})
+                self.assertIn("no usable licence", log.call_args.args[0])
+            self.assertEqual(sys.path, before)
+
+
 class SettingsTest(unittest.TestCase):
+    def test_product_license_mode(self):
+        self.assertEqual(si.settings(env={})[0]["MATRIX_LICENSE"], "off")
+        self.assertEqual(si.settings("MATRIX_LICENSE=required", env={})[0]["MATRIX_LICENSE"], "required")
+        with self.assertRaises(si.InstallError):
+            si.settings("MATRIX_LICENSE=typo", env={})
+
+    def test_video_settings_are_validated(self):
+        conf, _ = si.settings("", env={})
+        self.assertEqual((conf["MATRIX_VIDEO"], conf["MATRIX_VIDEO_PORT"], conf["MATRIX_VIDEO_THREADS"]),
+                         ("off", 8087, 10))
+        conf, _ = si.settings("MATRIX_VIDEO=main\nMATRIX_VIDEO_THREADS=12\n"
+                              "ADAPTER_VIDEO_MAX_BYTES=209715200\nADAPTER_VIDEO_MAX_SECONDS=600\n", env={})
+        self.assertEqual((conf["MATRIX_VIDEO"], conf["MATRIX_VIDEO_THREADS"]), ("main", 12))
+        for text in ("MATRIX_VIDEO=unknown", "MATRIX_VIDEO_THREADS=0", "MATRIX_VIDEO_THREADS=257",
+                     "MATRIX_VIDEO_PORT=8088", "ADAPTER_VIDEO=on", "ADAPTER_VIDEO_URL=http://localhost",
+                     "ADAPTER_VIDEO_KEY_FILE=/tmp/key", "ADAPTER_VIDEO_DIR=/tmp/video",
+                     "ADAPTER_VIDEO_TRANSCRIPT=yes", "ADAPTER_VIDEO_LANGUAGE=xx",
+                     "ADAPTER_VIDEO_MAX_BYTES=0", "ADAPTER_VIDEO_MAX_BYTES=1099511627777",
+                     "ADAPTER_VIDEO_MAX_SECONDS=86401"):
+            with self.subTest(text=text):
+                self.assertRaises(si.InstallError, si.settings, text, {})
+
+    def test_video_instance_settings_do_not_override_installer_wiring(self):
+        base = "MATRIX_RAG_PORT=8190\nMATRIX_ADAPTER_PORT=8188\nMATRIX_UI_PORT=8180\n"
+        conf, _ = si.settings("MATRIX_INSTANCES=office\nMATRIX_VIDEO=office\n", env={},
+                              read_instance=lambda _: base + "ADAPTER_VIDEO_LANGUAGE=hu\n")
+        self.assertEqual(conf["MATRIX_VIDEO"], "office")
+        for line in ("ADAPTER_VIDEO=on", "ADAPTER_VIDEO_URL=http://localhost",
+                     "ADAPTER_VIDEO_KEY_FILE=/tmp/key", "ADAPTER_VIDEO_DIR=/tmp/video",
+                     "ADAPTER_VIDEO_MAX_SECONDS=0"):
+            with self.subTest(line=line):
+                self.assertRaises(si.InstallError, si.settings, "MATRIX_INSTANCES=office\n", {},
+                                  lambda _: base + line + "\n")
+
     def test_defaults_are_safe(self):
         conf, warnings = si.settings("", env={})
         self.assertEqual((conf["MATRIX_TUNNEL_PKI"], conf["MATRIX_TUNNEL_FIREWALL"]), ("off", "off"))
@@ -405,7 +507,7 @@ class ContainerArgsTest(unittest.TestCase):
                 self.assertEqual(conf["MATRIX_TIMEZONE"], "Europe/Berlin")
                 with mock.patch.object(si, "host_timezone", return_value="Etc/UTC"):
                     self.assertEqual(self.env_of(si.adapter_args(conf, "k" * 64))["TZ"], "Europe/Berlin")
-                for bad in ("Europe/Berlín", "Mars/Base", "../etc/passwd", "UTC; reboot"):
+                for bad in ("Europe/BerlĂ­n", "Mars/Base", "../etc/passwd", "UTC; reboot"):
                     with self.assertRaises(si.InstallError, msg=bad):
                         si.settings("MATRIX_TIMEZONE=%s\n" % bad, env={})
         conf, _ = si.settings("", env={})
@@ -608,11 +710,14 @@ class InstancesTest(unittest.TestCase):
     def test_every_instance_is_an_app_of_the_sign_in_service(self):
         legal = "MATRIX_RAG_PORT=8290\nMATRIX_ADAPTER_PORT=8288\nMATRIX_UI_PORT=8280\n"
         self.assertEqual(si.auth_app_env(self.settings()),
-                         {"AUTH_APPS": "main", "AUTH_PAIRED_APPS": "", "AUTH_LINK_KEY_FILE": "",
+                         {"AUTH_VIVEFLOW_URL": "", "AUTH_VIVEFLOW_KEY_FILE": "", "AUTH_VIVEFLOW_PORT": "0",
+                          "AUTH_APPS": "main", "AUTH_PAIRED_APPS": "", "AUTH_LINK_KEY_FILE": "",
                           "AUTH_TUNNEL_PAIRED_BOX": "off", "AUTH_PRINCIPAL_APPS": "main",
                           "AUTH_PRINCIPAL_KEY_FILE": "/data/auth/principal.key"})
         conf = self.settings("MATRIX_INSTANCES=office legal\n", office=OFFICE + PAIRED, legal=legal)
-        self.assertEqual(si.auth_app_env(conf), {"AUTH_APPS": "main,office,legal", "AUTH_PAIRED_APPS": "office",
+        self.assertEqual(si.auth_app_env(conf), {"AUTH_VIVEFLOW_URL": "", "AUTH_VIVEFLOW_KEY_FILE": "",
+                                                 "AUTH_VIVEFLOW_PORT": "0",
+                                                 "AUTH_APPS": "main,office,legal", "AUTH_PAIRED_APPS": "office",
                                                  "AUTH_LINK_KEY_FILE": "/data/auth/link.key",
                                                  "AUTH_TUNNEL_PAIRED_BOX": "off", "AUTH_PRINCIPAL_APPS": "main",
                                                  "AUTH_PRINCIPAL_KEY_FILE": "/data/auth/principal.key"})
@@ -793,6 +898,7 @@ class InstancesTest(unittest.TestCase):
                                                     (b"office", 200, False)):
                 with mock.patch.object(si, "ROOT", Path(tmp)), mock.patch.object(si, "OPT", opt), \
                         mock.patch.object(si, "stale_services", return_value=[]), \
+                        mock.patch.object(si, "container_env", return_value=None), \
                         mock.patch.object(si, "http_status", side_effect=answers(ui_version, manifest_status)):
                     if ok:
                         si.phase_verify(conf)
@@ -801,6 +907,7 @@ class InstancesTest(unittest.TestCase):
             (opt / "office-app" / "bundle.json").write_text("{}")
             with mock.patch.object(si, "ROOT", Path(tmp)), mock.patch.object(si, "OPT", opt), \
                     mock.patch.object(si, "stale_services", return_value=[]), \
+                    mock.patch.object(si, "container_env", return_value=None), \
                     mock.patch.object(si, "http_status", side_effect=answers(b"office", 404)):
                 self.assertRaisesRegex(si.InstallError, "1 check", si.phase_verify, conf)
 
@@ -923,8 +1030,8 @@ class SharedCompanyProfileTest(unittest.TestCase):
     def test_the_own_profiles_are_taken_in_once_the_matrix_first(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            main = self.own_profile(root, "Fenyőliget Kft.", "a" * 16)
-            self.own_profile(root / "instances" / "office", "Más Kft.", "b" * 16)
+            main = self.own_profile(root, "FenyĹ‘liget Kft.", "a" * 16)
+            self.own_profile(root / "instances" / "office", "MĂˇs Kft.", "b" * 16)
             before = main.read_bytes()
             with mock.patch.object(si, "ROOT", root), mock.patch.object(si, "log") as log:
                 # An --instance run of the Office AI still takes the Matrix's profile first.
@@ -936,7 +1043,7 @@ class SharedCompanyProfileTest(unittest.TestCase):
                                      "COMPANY_PROFILE main: nothing new", "COMPANY_PROFILE office: nothing new"])
             shared = json.loads((root / "company" / "profile.json").read_text(encoding="utf-8"))
             self.assertEqual([(f["value"], f["state"]) for f in shared["facts"]],
-                             [("Fenyőliget Kft.", "effective"), ("Más Kft.", "draft")])
+                             [("FenyĹ‘liget Kft.", "effective"), ("MĂˇs Kft.", "draft")])
             self.assertEqual(main.read_bytes(), before)
             if os.name == "posix":
                 self.assertEqual((root / "company").stat().st_mode & 0o777, 0o700)
@@ -1052,11 +1159,374 @@ class GpuGateConfigTest(unittest.TestCase):
         self.assertIn("systemctl is-active --quiet %s || drop" % si.PARTNER_ADAPTER_UNIT, script)
 
 
+class VideoInstallerTest(unittest.TestCase):
+    def test_status_flag_and_vault_docker_restart_dependencies(self):
+        conf, _ = si.settings("MATRIX_VIDEO=main\nMATRIX_VAULT=on\n", env={})
+        unit = si.video_proxy_unit(conf)
+        self.assertIn("Requires=aibox-vault.service", unit)
+        self.assertIn("After=aibox-vault.service", unit)
+        self.assertIn("PartOf=docker.service", unit)
+        self.assertIn("WantedBy=multi-user.target docker.service", unit)
+        with mock.patch.object(si, "load_settings", return_value=conf), \
+                mock.patch.object(si, "status") as status:
+            self.assertEqual(si.main(["--status"]), 0)
+            status.assert_called_once_with(conf)
+
+    def test_old_kit_detection_ignores_incomplete_swaps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = Path(tmp)
+            self.assertFalse(video_proxy.obsolete_kit(kit))
+            (kit / "KIT.json").write_text("{}")
+            self.assertFalse(video_proxy.obsolete_kit(kit))
+            spark = kit / "src" / "scripts" / "spark"
+            spark.mkdir(parents=True)
+            (spark / "spark_install.py").write_text("# old")
+            self.assertTrue(video_proxy.obsolete_kit(kit))
+            (spark / "video_proxy.py").write_text("# new")
+            self.assertFalse(video_proxy.obsolete_kit(kit))
+            (kit / "KIT.json").write_text("{")
+            self.assertFalse(video_proxy.obsolete_kit(kit))
+
+    @unittest.skipUnless(os.name == "posix", "cleanup locking and systemd are Linux-only")
+    def test_cleanup_is_idempotent_and_preserves_data_and_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            unit = base / "video.service"
+            dropin = base / "video.service.d" / "vault.conf"
+            proxy = base / "video-proxy.py"
+            data = base / "data"
+            data.mkdir()
+            (data / "index").write_text("keep")
+            (data / "key").write_text("keep")
+            unit.write_text("unit")
+            dropin.parent.mkdir()
+            dropin.write_text("dropin")
+            proxy.write_text("proxy")
+            calls = []
+            parked = "vivesec-video-prev-20261223-123456"
+            existing = {video_proxy.CONTAINER: True, parked: True}
+            real_open = os.open
+
+            def open_lock(path, flags, mode=0o777):
+                return real_open(str(base / "lock") if path == "/run/vivesec-video-cleanup.lock" else path,
+                                 flags, mode)
+
+            def command(args, **kwargs):
+                calls.append(args)
+                code, out, err = 0, "", ""
+                if args[:3] == ["docker", "container", "inspect"]:
+                    if existing.get(args[-1]):
+                        out = "true\n"
+                    else:
+                        code, err = 1, "Error: No such container"
+                elif args[:2] == ["docker", "ps"]:
+                    out = parked + "\nvivesec-video-prev-other\n"
+                elif args[:2] == ["docker", "rm"]:
+                    existing[args[-1]] = False
+                elif args[:2] in (["systemctl", "is-active"], ["systemctl", "is-enabled"]):
+                    code = 1
+                return subprocess.CompletedProcess(args, code, out, err)
+
+            with mock.patch.multiple(video_proxy, UNIT_PATH=unit, DROPIN=dropin, PROXY_PATH=proxy), \
+                    mock.patch.object(video_proxy.os, "open", side_effect=open_lock), \
+                    mock.patch.object(video_proxy.subprocess, "run", side_effect=command):
+                video_proxy.cleanup()
+                video_proxy.cleanup()
+            self.assertEqual(calls.count(["docker", "stop", "-t", "30", video_proxy.CONTAINER]), 1)
+            self.assertEqual(calls.count(["docker", "rm", video_proxy.CONTAINER]), 1)
+            self.assertEqual(calls.count(["docker", "rm", parked]), 1)
+            self.assertNotIn(["docker", "rm", "vivesec-video-prev-other"], calls)
+            self.assertFalse(unit.exists())
+            self.assertFalse(proxy.exists())
+            self.assertEqual((data / "index").read_text(), "keep")
+            self.assertEqual((data / "key").read_text(), "keep")
+
+    @unittest.skipUnless(os.name == "posix" and getattr(os, "geteuid", lambda: -1)() == 0,
+                         "the real ownership and mode changes require root on Linux")
+    def test_key_is_stable_private_and_data_is_uid_private(self):
+        conf, _ = si.settings("MATRIX_VIDEO=main\n", env={})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(si, "ROOT", Path(tmp)):
+            (Path(tmp) / "secrets").mkdir()
+            instance = si.video_instance(conf)
+            si.prepare_video_files(instance)
+            key = si.video_key(instance)
+            first = key.read_text().strip()
+            self.assertRegex(first, r"^[0-9a-f]{64}$")
+            self.assertEqual(os.stat(key).st_uid, 0)
+            self.assertEqual(os.stat(key).st_mode & 0o777, 0o600)
+            self.assertEqual(si.video_env_file(instance).read_text(), "VIDEO_KEY=" + first + "\n")
+            self.assertEqual(os.stat(si.video_data(instance)).st_uid, 65534)
+            self.assertEqual(os.stat(si.video_data(instance)).st_mode & 0o777, 0o700)
+            si.prepare_video_files(instance)
+            self.assertEqual(key.read_text().strip(), first)
+
+    def test_actual_docker_run_has_isolation_limits_and_no_key_in_arguments(self):
+        conf, _ = si.settings("MATRIX_VIDEO=main\nMATRIX_VIDEO_THREADS=12\n"
+                              "ADAPTER_VIDEO_MAX_BYTES=200000000\nADAPTER_VIDEO_MAX_SECONDS=500\n", env={})
+        image_id = "sha256:" + "a" * 64
+        info = {"video_image": True, "images": [{"name": "vivesec-video", "id": image_id}]}
+        calls = []
+
+        def fake_run(*args, **kwargs):
+            calls.append(args)
+            code = 1 if args[:4] == ("docker", "container", "inspect", si.VIDEO_CONTAINER) else 0
+            return subprocess.CompletedProcess(args, code, "", "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with mock.patch.multiple(si, ROOT=base / "data", UNIT_DIR=base / "units",
+                                     VIDEO_PROXY=base / "opt" / "video-proxy.py",
+                                     INSTALLED_KIT=si.KIT,
+                                     kit_info=lambda: info, release_image=lambda *a: image_id,
+                                     prepare_video_files=lambda instance: None,
+                                     wait_for=lambda *args: None, run=fake_run), \
+                    mock.patch.dict(os.environ, {"AIBOX_CLAMAV_MAX_MB": "300"}):
+                si.phase_video(conf)
+                command = next(call for call in calls if call[:3] == ("docker", "run", "-d"))
+                self.assertEqual(list(command[5:-1]), si.video_args(conf))
+                self.assertEqual(command[-1], "vivesec-video:latest")
+                self.assertIn("--network", command)
+                self.assertEqual(command[command.index("--network") + 1], "none")
+                self.assertNotIn("-p", command)
+                self.assertIn("--read-only", command)
+                self.assertIn("65534:65534", command)
+                self.assertIn("--cap-drop", command)
+                self.assertIn("no-new-privileges", command)
+                self.assertIn(str(si.VIDEO_MEMORY), command)
+                self.assertIn("512", command)
+                self.assertIn("--cpus", command)
+                self.assertIn("--restart", command)
+                self.assertIn("--env-file", command)
+                self.assertNotIn("VIDEO_KEY=", " ".join(command))
+                self.assertIn("VIDEO_THREADS=12", command)
+                self.assertIn("VIDEO_MAX_BYTES=200000000", command)
+                self.assertIn("VIDEO_MAX_SECONDS=500", command)
+                self.assertEqual((base / "data" / "state" / "video-instance").read_text().strip(), "main")
+                unit = (base / "units" / si.VIDEO_UNIT).read_text()
+                self.assertIn("PartOf=docker.service", unit)
+                self.assertIn("WantedBy=multi-user.target docker.service", unit)
+                self.assertIn(" 8087", unit)
+                self.assertFalse(any(call and call[0] == "nft" for call in calls))
+
+    def test_selected_instance_gets_key_file_and_shared_limits_only(self):
+        office = ("MATRIX_RAG_PORT=8190\nMATRIX_ADAPTER_PORT=8188\nMATRIX_UI_PORT=8180\n"
+                  "ADAPTER_VIDEO_MAX_BYTES=190000000\nADAPTER_VIDEO_MAX_SECONDS=300\n")
+        conf, _ = si.settings("MATRIX_INSTANCES=office\nMATRIX_VIDEO=office\n", env={},
+                              read_instance=lambda _: office)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(si, "ROOT", Path(tmp)):
+            instance = si.video_instance(conf)
+            key = si.video_key(instance)
+            key.parent.mkdir(parents=True)
+            key.write_text("a" * 64)
+            selected = si.adapter_args(conf, "rag", instance)
+            other = si.adapter_args(conf, "rag", si.main_instance(conf))
+            self.assertIn("ADAPTER_VIDEO=on", selected)
+            self.assertIn("ADAPTER_VIDEO_DIR=/data/videos", selected)
+            self.assertIn("%s:/run/aibox-video/video.key:ro" % key, selected)
+            self.assertFalse(any("ADAPTER_VIDEO=" in item for item in other))
+            self.assertIn("VIDEO_MAX_BYTES=190000000", si.video_args(conf))
+            self.assertIn("VIDEO_MAX_SECONDS=300", si.video_args(conf))
+            self.assertNotIn("a" * 64, " ".join(selected + si.video_args(conf)))
+
+    def test_clamav_limit_and_release_metadata_fail_closed(self):
+        conf, _ = si.settings("MATRIX_VIDEO=main\nADAPTER_VIDEO_MAX_BYTES=314572801\n", env={})
+        self.assertIn("below the video limit", si.video_clamav_problem(conf, {"AIBOX_CLAMAV_MAX_MB": "300"}))
+        self.assertIsNone(si.video_clamav_problem(conf, {"AIBOX_CLAMAV_MAX_MB": "301"}))
+        self.assertIn("1..4000", si.video_clamav_problem(conf, {"AIBOX_CLAMAV_MAX_MB": "bad"}))
+        info = {"video_image": False, "images": [{"name": "vivesec-rag", "id": "sha256:" + "a" * 64}]}
+        with mock.patch.object(si, "kit_info", return_value=info), \
+                mock.patch.object(si, "INSTALLED_KIT", si.KIT), \
+                mock.patch.object(si, "video_clamav_problem", return_value=None):
+            self.assertRaisesRegex(si.InstallError, "video_image=true", si.phase_video, conf)
+
+    def test_source_build_checks_local_docker_storage_before_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.CompletedProcess([], 0, tmp + "\n", "")
+            with mock.patch.object(si, "run", return_value=result), \
+                    mock.patch.object(si.shutil, "disk_usage", return_value=mock.Mock(free=si.VIDEO_BUILD_FREE - 1)), \
+                    mock.patch.dict(os.environ, {"DOCKER_HOST": "unix:///var/run/docker.sock"}):
+                self.assertIn("16 GiB", si.video_build_space_problem())
+            with mock.patch.dict(os.environ, {"DOCKER_HOST": "tcp://example:2375"}):
+                self.assertIn("local Docker", si.video_build_space_problem())
+
+    def test_off_removes_runtime_and_keeps_data(self):
+        conf, _ = si.settings("", env={})
+        calls = []
+
+        def fake_run(*args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root, unit = base / "data", base / "units"
+            (root / "state").mkdir(parents=True)
+            (root / "state" / "video-instance").write_text("main")
+            (root / "video").mkdir()
+            unit.mkdir()
+            (unit / si.VIDEO_UNIT).write_text("old")
+            with mock.patch.multiple(si, ROOT=root, UNIT_DIR=unit, VIDEO_PROXY=base / "proxy", run=fake_run), \
+                    mock.patch.object(si, "log") as log:
+                si.phase_video(conf)
+                self.assertTrue((root / "video").is_dir())
+                self.assertFalse((unit / si.VIDEO_UNIT).exists())
+                self.assertTrue(any("data kept at" in call.args[0] for call in log.call_args_list))
+                self.assertIn(("docker", "stop", "-t", "30", si.VIDEO_CONTAINER), calls)
+                self.assertIn(("docker", "rm", si.VIDEO_CONTAINER), calls)
+
+    def test_failed_start_restores_previous_container_and_proxy_unit(self):
+        conf, _ = si.settings("MATRIX_VIDEO=main\n", env={})
+        image_id = "sha256:" + "a" * 64
+        info = {"video_image": True, "images": [{"name": "vivesec-video", "id": image_id}]}
+        calls = []
+
+        def fake_run(*args, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            units = base / "units"
+            units.mkdir()
+            (units / si.VIDEO_UNIT).write_text("previous unit")
+            with mock.patch.multiple(si, ROOT=base / "data", UNIT_DIR=units, VIDEO_PROXY=base / "proxy",
+                                     INSTALLED_KIT=si.KIT,
+                                     kit_info=lambda: info, release_image=lambda *a: image_id,
+                                     prepare_video_files=lambda instance: None, run=fake_run), \
+                    mock.patch.object(si, "wait_for", side_effect=si.InstallError("health failed")), \
+                    mock.patch.dict(os.environ, {"AIBOX_CLAMAV_MAX_MB": "300"}):
+                self.assertRaisesRegex(si.InstallError, "health failed", si.phase_video, conf)
+                self.assertEqual((units / si.VIDEO_UNIT).read_text(), "previous unit")
+                self.assertTrue(any(call[:2] == ("docker", "start") and "-prev-" not in call[-1]
+                                    for call in calls))
+                self.assertIn(("docker", "stop", "-t", "30", si.VIDEO_CONTAINER), calls)
+                self.assertIn(("docker", "rm", si.VIDEO_CONTAINER), calls)
+
+    def test_live_and_persistent_network_proof_rejects_bridge(self):
+        conf, _ = si.settings("MATRIX_VIDEO=main\n", env={})
+        host = {"NetworkMode": "none", "PortBindings": {}, "Privileged": False, "PidMode": "",
+                "CapAdd": None, "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges"],
+                "ReadonlyRootfs": True, "Memory": si.VIDEO_MEMORY, "PidsLimit": 512,
+                "Tmpfs": {"/tmp": "rw,nosuid,nodev,size=2g"},
+                "NanoCpus": 10000000000, "RestartPolicy": {"Name": "unless-stopped"}}
+        fields = {"host": json.dumps(host), "networks": json.dumps({"none": {"IPAddress": ""}}),
+                  "mounts": json.dumps([{"Destination": "/data", "Source": str(si.ROOT / "video"), "RW": True}]),
+                  "pid": "123", "user": "65534:65534"}
+        with mock.patch.object(si, "video_inspect", side_effect=lambda field: fields[field]), \
+                mock.patch.object(si, "video_uses_host_netns", return_value=False), \
+                mock.patch.object(si, "lan_addresses", return_value=["192.168.10.2"]), \
+                mock.patch.object(si, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+            self.assertEqual(si.video_isolation_problems(conf), [])
+            command = run.call_args.args
+            self.assertIn("docker", command)
+            self.assertIn("/sys/class/net", command[5])
+            self.assertIn("192.168.10.2", command[-1])
+            host["NetworkMode"] = "bridge"
+            fields["host"] = json.dumps(host)
+            self.assertTrue(any("network mode" in item for item in si.video_isolation_problems(conf)))
+            host["NetworkMode"] = "none"
+            fields["host"] = json.dumps(host)
+            run.return_value = subprocess.CompletedProcess([], 1, "", "")
+            self.assertTrue(any("probe failed" in item for item in si.video_isolation_problems(conf)))
+
+    def test_loopback_relay_streams_both_directions_and_half_closes(self):
+        client, ingress = socket.socketpair()
+        egress, service = socket.socketpair()
+        worker = threading.Thread(target=video_proxy.relay, args=(ingress, egress), daemon=True)
+        try:
+            client.settimeout(3)
+            service.settimeout(3)
+            worker.start()
+            client.sendall(b"upload")
+            client.shutdown(socket.SHUT_WR)
+            self.assertEqual(service.recv(64), b"upload")
+            self.assertEqual(service.recv(64), b"")
+            service.sendall(b"response")
+            service.shutdown(socket.SHUT_WR)
+            self.assertEqual(client.recv(64), b"response")
+            self.assertEqual(client.recv(64), b"")
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+        finally:
+            for sock in (client, ingress, egress, service):
+                sock.close()
+
+    def test_proxy_refuses_host_namespace_or_a_replaced_container(self):
+        target = mock.Mock(st_dev=1, st_ino=2)
+        host = mock.Mock(st_dev=1, st_ino=2)
+        with mock.patch.object(video_proxy, "container_pid", return_value=123), \
+                mock.patch.object(video_proxy.os, "open", return_value=42), \
+                mock.patch.object(video_proxy.os, "fstat", return_value=target), \
+                mock.patch.object(video_proxy.os, "stat", return_value=host), \
+                mock.patch.object(video_proxy.os, "close"), \
+                mock.patch.object(video_proxy.socket, "create_connection") as connect:
+            self.assertRaises(RuntimeError, video_proxy.connect_container)
+            connect.assert_not_called()
+        host.st_ino = 1
+        with mock.patch.object(video_proxy, "container_pid", side_effect=[123, 124]), \
+                mock.patch.object(video_proxy.os, "open", return_value=42), \
+                mock.patch.object(video_proxy.os, "fstat", return_value=target), \
+                mock.patch.object(video_proxy.os, "stat", return_value=host), \
+                mock.patch.object(video_proxy.os, "close"), \
+                mock.patch.object(video_proxy.socket, "create_connection") as connect:
+            self.assertRaises(RuntimeError, video_proxy.connect_container)
+            connect.assert_not_called()
+
+    def test_proxy_drops_its_rights_before_it_talks_to_the_container(self):
+        calls = mock.Mock()
+        calls.setns.return_value = 0
+        with mock.patch.object(video_proxy, "container_pid", return_value=123), \
+                mock.patch.object(video_proxy.os, "open", return_value=42), \
+                mock.patch.object(video_proxy.os, "fstat", return_value=mock.Mock(st_dev=1, st_ino=2)), \
+                mock.patch.object(video_proxy.os, "stat", return_value=mock.Mock(st_dev=1, st_ino=1)), \
+                mock.patch.object(video_proxy.os, "close"), \
+                mock.patch.object(video_proxy.ctypes, "CDLL", return_value=calls), \
+                mock.patch.object(video_proxy, "drop_privileges", calls.drop), \
+                mock.patch.object(video_proxy.socket, "create_connection", calls.connect):
+            video_proxy.connect_container()
+        self.assertEqual(["setns", "drop", "connect"], [c[0] for c in calls.mock_calls])
+
+    def test_proxy_can_return_an_early_refusal_before_upload_eof(self):
+        client, ingress = socket.socketpair()
+        egress, service = socket.socketpair()
+        worker = threading.Thread(target=video_proxy.relay, args=(ingress, egress), daemon=True)
+        try:
+            client.settimeout(3)
+            service.settimeout(3)
+            worker.start()
+            client.sendall(b"partial")
+            self.assertEqual(service.recv(64), b"partial")
+            service.sendall(b"refused")
+            self.assertEqual(client.recv(64), b"refused")
+            client.shutdown(socket.SHUT_WR)
+            service.shutdown(socket.SHUT_WR)
+            worker.join(3)
+            self.assertFalse(worker.is_alive())
+        finally:
+            for sock in (client, ingress, egress, service):
+                sock.close()
+
+
 class WebFrontTest(unittest.TestCase):
     BASE = "MATRIX_WEB_PORT=9443\nMATRIX_WEB_DNS=spark-one\nMATRIX_WEB_IPS=192.168.0.161\n"
 
     def settings(self, text, **files):
         return si.settings(text, env={}, read_instance=files.get)
+
+    def test_video_only_relaxes_exact_upload_and_streams_playback(self):
+        off, _ = self.settings(self.BASE)
+        self.assertNotIn("location = /api/v1/ui/store/upload", si.web_conf(off))
+        conf, _ = self.settings(self.BASE + "MATRIX_VIDEO=main\nADAPTER_VIDEO_MAX_BYTES=209715200\n")
+        text = si.web_conf(conf)
+        self.assertIn("client_max_body_size 64m;", text)
+        self.assertEqual(text.count("client_max_body_size 210763776;"), 1)
+        self.assertIn("location = /api/v1/ui/store/upload {", text)
+        self.assertIn('location ~ "^/api/v1/ui/video/[0-9a-f]{32}/stream$" {', text)
+        video = si.web_video_locations(conf, "main")
+        self.assertEqual(video.count("proxy_request_buffering off;"), 2)
+        self.assertEqual(video.count("proxy_buffering off;"), 2)
+        self.assertEqual(video.count("proxy_read_timeout 7200s;"), 2)
+        self.assertIn('proxy_set_header VVS-User "";', video)
 
     def test_the_web_front_is_off_unless_a_port_is_given_and_unclear_values_stop(self):
         conf, warnings = self.settings("")
@@ -1187,6 +1657,15 @@ class PartnerTest(unittest.TestCase):
 
     def settings(self, text, office):
         return si.settings(text, env={}, read_instance={"office": office}.get)
+
+    def test_video_uses_the_same_isolation_with_or_without_the_partner(self):
+        for text, office in ((self.ABSENT, self.TAKEOVER),
+                             ("MATRIX_INSTANCES=office\n", OFFICE + PAIRED)):
+            with self.subTest(settings=text):
+                conf, _ = self.settings(text + "MATRIX_VIDEO=office\n", office)
+                self.assertEqual(si.video_instance(conf)["id"], "office")
+                args = si.video_args(conf)
+                self.assertEqual(args[args.index("--network") + 1], "none")
 
     def test_its_ports_open_only_once_it_is_absent(self):
         conf, warnings = self.settings(self.ABSENT, self.TAKEOVER)
@@ -1722,6 +2201,25 @@ class ReleaseModelsTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+
+class UnsupportedModelServerTest(unittest.TestCase):
+    def test_ollama_vllm_and_legacy_kits_are_accepted(self):
+        si.require_supported_model_server({})
+        si.require_supported_model_server({"model_server": "ollama"})
+        si.require_supported_model_server({"model_server": "vllm"})
+        for server in ("unknown", "", None):
+            with self.subTest(server=server), self.assertRaisesRegex(si.InstallError, "model_server"):
+                si.require_supported_model_server({"model_server": server})
+
+    def test_prefetch_accepts_vllm_but_rejects_an_unknown_server(self):
+        with mock.patch.object(si, "kit_info", return_value={"model_server": "vllm", "models": []}), \
+                mock.patch.object(si, "fetch_model") as fetch:
+            si.fetch_release_models({"MATRIX_OLLAMA": "own", "MATRIX_PARTNER": "absent"})
+            fetch.assert_not_called()
+        with mock.patch.object(si, "kit_info", return_value={"model_server": "unknown"}):
+            with self.assertRaisesRegex(si.InstallError, "model_server"):
+                si.fetch_release_models({"MATRIX_OLLAMA": "own"})
 
 
 if __name__ == "__main__":

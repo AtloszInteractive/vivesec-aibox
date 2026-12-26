@@ -91,6 +91,63 @@ def table_headers(document):
     return headers
 
 
+class ManagementSummaryTest(unittest.TestCase):
+    def result(self, **extra):
+        data = fake_result(lang="English", request="Compare turnover. Write a management summary.",
+                           controls=[], steps=[], methods=[], recipes=[], parameters=[], tables=[
+            {"name": "Turnover", "columns": ["Current HUF", "Prior HUF", "Change %"],
+             "formats": [None, None, "percent:1"], "rows": [[516.27, 1000, -0.48373]]},
+        ])
+        data.update(extra)
+        return data
+
+    def test_missing_editor_summary_uses_displayed_figures_and_is_partial(self):
+        result = self.result()
+        report = tr.describe(result)
+        self.assertIn("Current HUF: 516.27", report["summary"])
+        self.assertIn("Prior HUF: 1,000", report["summary"])
+        self.assertIn("Change %: -48.4%", report["summary"])
+        self.assertEqual(report["tables"][0]["rows"][0][-1], -0.48373)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(report["stop_code"], "report_summary")
+
+    def test_editor_summary_survives_and_resolves_obsolete_planning_note(self):
+        result = self.result(plan={"not_covered": ["The management summary is not a SQL step.",
+                                                    "The source lacks weekly data."]})
+        summary = "Turnover fell from 1,000 HUF to 516.27 HUF (-48.4%)."
+        calls = []
+
+        def model(system, user, **kwargs):
+            calls.append(user)
+            return editor(title="Turnover", summary=summary, sections=[])
+
+        report = tr.describe(result, model)
+        self.assertIn("requested management summary in the JSON summary field", calls[0])
+        self.assertEqual(report["summary"], summary)
+        self.assertEqual(report["not_covered"], ["The source lacks weekly data."])
+        self.assertEqual(result["status"], "done")
+
+    def test_recovery_keeps_failed_control_and_does_not_summarize_working_rows(self):
+        error = {"code": "check_failed", "message": "Control failed"}
+        result = self.result(status="partial", error=error)
+        self.assertEqual(tr.describe(result)["stop_code"], "check_failed")
+        self.assertEqual(result["error"], error)
+        result["tables"][0]["working"] = True
+        self.assertEqual(tr.describe(result)["summary"], "")
+
+    def test_explicit_summary_requests_are_recognized_in_each_language(self):
+        for request in ("Write an executive summary.", "Írj vezetői összefoglalót.",
+                        "Skriv et ledelsesresumé.",
+                        "Eine Zusammenfassung für die Geschäftsleitung, bitte."):
+            with self.subTest(request=request):
+                self.assertTrue(tr.wants_management_summary(request))
+
+    def test_requests_without_a_management_summary_keep_existing_behavior(self):
+        result = self.result(request="Compare turnover.")
+        self.assertEqual(tr.describe(result)["summary"], "")
+        self.assertEqual(result["status"], "done")
+
+
 class NumberTest(unittest.TestCase):
     def test_numbers_are_found_with_identifiers_dates_and_suffixes_left_out(self):
         found = [(written, body, scale) for _, _, written, body, scale in tr.numbers_in(
@@ -112,6 +169,9 @@ class NumberTest(unittest.TestCase):
         for written in ("77,5", "1 236", "84,7", "21 345", "8"):
             with self.subTest(written=written):
                 self.assertFalse(grounding.has(written), written)
+        grounding = tr.Grounding()
+        grounding.add_text("A hibás pontlista 6.1,6.2,6.3, a zárópontok 6.1.6.2.6.3.")
+        self.assertEqual(grounding._values, set())
 
     def test_the_figures_of_the_sources_ground_the_text_only_with_the_store(self):
         store = TableStore()
@@ -480,6 +540,156 @@ class DescribeTest(unittest.TestCase):
         self.assertFalse(any("counts the tables do not" in call["user"]
                              for call in model.calls))
 
+    def test_named_prose_count_mismatches_are_mended_and_make_the_result_partial(self):
+        result = fake_result(controls=[])
+        result["tables"] = [{
+            "name": "Return reasons", "table": "return_reasons", "origin": "plan",
+            "step": "return_reasons", "columns": ["Category", "Count"],
+            "keys": ["category", "count"], "formats": None,
+            "rows": [["Manufacturing defect", 5], ["Colour differs", 4]],
+        }, {
+            "name": "Returns by product", "table": "return_products", "origin": "plan",
+            "step": "return_products", "columns": ["Product", "Count"],
+            "keys": ["product", "count"], "formats": None,
+            "rows": [["Gerecse coat", 9], ["M\u00e1tra fleece", 4], ["Pilis boot", 5]],
+        }]
+        wrong = editor(summary="Manufacturing defect 4; Colour differs 3.", sections=[{
+            "heading": "Products", "text": "Gerecse coat, M\u00e1tra fleece and Pilis boot "
+            "each account for 4-4 items.", "tables": ["t4"],
+        }])
+        model = agent_test.ScriptedModel(wrong, wrong)
+        report = tr.describe(result, model)
+        self.assertEqual(report["summary"], "Manufacturing defect 5; Colour differs 4.")
+        self.assertEqual(report["sections"][0]["text"], "")
+        self.assertEqual(report["status"], tr.PARTIAL)
+        self.assertEqual(result["status"], tr.PARTIAL)
+        self.assertTrue(any(control.get("wording", {}).get("key") == "control_prose_count"
+                            and control["status"] == "failed"
+                            for control in report["controls"]))
+
+    def test_settled_category_counts_override_stale_numbers_in_summary_and_deck(self):
+        request = "Make a two-slide presentation about allocated claims."
+        result = fake_result(lang="English", request=request, controls=[], recipes=[],
+                             steps=[{"status": "done", "table": "verified", "settled_amount_at": 2,
+                                     "settled_categories": {
+                                 "defect": ("Manufacturing defect", 3),
+                                 "colour": ("Colour differs", 1),
+                             }}])
+        result["tables"] = [{"name": "Verified reasons", "table": "verified",
+                             "columns": ["Category", "Count", "Refund (EUR)"],
+                             "rows": [["Manufacturing defect", 3, 250], ["Colour differs", 1, 150]]},
+                            {"name": "Independent figures", "columns": ["Records"],
+                             "rows": [[7]]}]
+        report = tr.describe(result, agent_test.ScriptedModel(editor(
+            title="Claims report", summary="Seven defects; colour mismatch: 3 claims.",
+            sections=[])))
+        self.assertEqual(report["summary"], "3 defects; colour mismatch: 1 claims.")
+        self.assertEqual((result["status"], report["status"]), (tr.PARTIAL, tr.PARTIAL))
+        report["status"] = result["status"] = tr.DONE
+        reply = json.dumps({"slides": [{"kind": "cover", "title": "Claims"},
+            {"kind": "closing", "title": "Claims by reason", "bullets": [
+                "Defect: 7 claims", "Total refunds: 400 EUR"],
+             "kpis": [{"value": "7", "label": "Defect"}],
+             "notes": "3 issues were due to colour mismatch."}]})
+        with patch.dict(deck_outline.SETTINGS, {"design": True}):
+            deck = deck_outline.plan(report, result, request, (),
+                                     agent_test.ScriptedModel(reply, reply))
+        slide = deck["slides"][1]
+        self.assertEqual(slide["bullets"], ["Defect: 3 claims", "Total refunds: 400 EUR"])
+        self.assertEqual(slide["kpis"][0]["value"], "3")
+        self.assertEqual(slide["notes"], "1 issues were due to colour mismatch.")
+        self.assertEqual((result["status"], report["status"]), (tr.PARTIAL, tr.PARTIAL))
+
+    def test_settled_shares_are_prompted_repaired_and_marked_partial(self):
+        request = "Make a two-slide presentation about claims."
+        facts = {"defect": ("Manufacturing defect", 5), "colour": ("Colour differs", 4),
+                 "late": ("Arrived late", 15)}
+        result = fake_result(lang="English", request=request, controls=[], recipes=[],
+                             steps=[{"status": "done", "settled_categories": facts}],
+                             tables=[{"name": "Verified reasons", "columns": ["Category", "Count"],
+                                      "rows": list(facts.values())}])
+        claim = "Manufacturing defect and Colour differs account for half of returns."
+        writer = agent_test.ScriptedModel(editor(
+            title="Returns", summary=claim + " Arrived late accounts for 62.5%.", sections=[]))
+        report = tr.describe(result, writer)
+        self.assertIn("Manufacturing defect: 5 (20.8% of 24)", writer.calls[0]["user"])
+        self.assertIn("37.5% (9 cases)", report["summary"])
+        self.assertIn("62.5%", report["summary"])
+        self.assertEqual((result["status"], report["status"]), (tr.PARTIAL, tr.PARTIAL))
+        report["status"] = result["status"] = tr.DONE
+        model = agent_test.ScriptedModel(*[json.dumps({"slides": [
+            {"kind": "cover", "title": "Returns"},
+            {"kind": "closing", "title": "Product problems drive half of returns", "bullets": [claim],
+             "notes": "Product problems \u2014 manufacturing defect and colour differs combined \u2014 lead."},
+        ]})] * 2)
+        with patch.dict(deck_outline.SETTINGS, {"design": True}):
+            deck = deck_outline.plan(report, result, request, (), model)
+        self.assertIn("Manufacturing defect: 5 (20.8% of 24)", model.calls[0]["user"])
+        self.assertIn("37.5% (9 cases)", deck["slides"][1]["bullets"][0])
+        self.assertIn("37.5% (9 cases)", deck["slides"][1]["title"])
+        self.assertEqual((result["status"], report["status"]), (tr.PARTIAL, tr.PARTIAL))
+
+    def test_a_prose_total_or_currency_against_the_result_is_failed_not_rewritten(self):
+        result = fake_result(controls=[])
+        result["tables"] = [{
+            "name": "Visszaküldési okok", "table": "returns", "origin": "plan",
+            "step": "returns", "columns": [
+                "Ok-kategoria", "Darabszám", "Összeg (Ft)", "Arány (%)"],
+            "keys": ["reason", "count", "amount", "share"], "formats": None,
+            "rows": [
+                ["MÉRET", 8, 249920, 33.3],
+                ["MINŐSÉG", 5, 146950, 20.8],
+                ["SZÍN", 4, 98960, 16.7],
+                ["Összesen", 24, 708760, 100.0],
+            ],
+        }]
+        for summary, kind in (
+                ("A 24 tételből 8 méretes, 5 sérült; a visszatérítés "
+                 "összesen 691 760 Ft.", "amount"),
+                ("A 24 tételből 8 méretes, 5 sérült; a visszatérítés "
+                 "összesen 708 760 USD.", "currency")):
+            with self.subTest(kind=kind):
+                wrong = editor(summary=summary, sections=[{
+                    "heading": "Összegzés",
+                    "text": "A Gerecse kabát 24-ből 9 alkalommal került vissza; "
+                            "a 7/9 méretprobléma közül 5 sérült.",
+                    "tables": ["t1"],
+                }])
+                model = agent_test.ScriptedModel(wrong, wrong)
+                report = tr.describe(result, model, texts=[
+                    ("report-source.txt", "Hibás összeg: 691 760 Ft.")])
+                self.assertIn("monetary totals or currencies", model.calls[1]["user"])
+                self.assertEqual(report["summary"], summary)
+                self.assertEqual(report["status"], "partial")
+                self.assertEqual(result["status"], "partial")
+                self.assertTrue(any(
+                    control["status"] == "failed" and
+                    control.get("wording", {}).get("key") == "control_prose_total"
+                    for control in report["controls"]))
+                self.assertTrue(any(
+                    item["kind"] == kind for item in report["editor"]["total_claims"]))
+
+    def test_prose_item_ids_must_agree_with_the_section_table(self):
+        result = fake_result(controls=[])
+        result["tables"].append({
+            "name": "Turesen kivuli meresi pontok", "table": "oot", "origin": "plan",
+            "step": "oot", "columns": ["Eszkoz", "Elteres", "Tures"],
+            "keys": ["eszkoz", "elteres", "tures"], "formats": None,
+            "rows": [["ME-06", "+0,09 bar", "\u00b10,06 bar"],
+                     ["ME-10", "+23 V", "\u00b120 V"]],
+        })
+        wrong = editor(sections=[{
+            "heading": "Turesen kivul", "text": "A ME-09 es a ME-10 van turesen kivul.",
+            "tables": ["t3"]}])
+        model = agent_test.ScriptedModel(wrong, wrong)
+        report = tr.describe(result, model)
+        self.assertIn("identifiers that are not rows", model.calls[1]["user"])
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(result["status"], "partial")
+        self.assertIn("ME-09", report["editor"]["item_claims"][0]["missing"])
+        self.assertTrue(any(control.get("wording", {}).get("key") == "control_prose_item"
+                            for control in report["controls"]))
+
     def test_a_ranking_other_than_the_tables_own_is_asked_again_then_left_out(self):
         # 44/3 (AF4): the second of the table left out of "the largest decreases"
         result = fake_result(controls=[])
@@ -530,6 +740,31 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(report["summary"], "A COM 42,4%-kal.")
         self.assertEqual(report["editor"]["period_claims"],
                          ["A Bramac forgalma 50,1%-kal csökkent."])
+
+    def test_a_prose_percentage_disagreeing_with_the_result_table_is_partial(self):
+        store = TableStore()
+        self.addCleanup(store.close)
+        store.load("bramac", ["Megrendel\u0151", "2022 Azonos id\u0151szak",
+                               "2023 \u00c9v\u00e9rt\u00e9k"],
+                   [["M1", 10875529883.07, 5608497733.35],
+                    ["\u00d6sszeredm\u00e9ny", 10875529883.07, 5608497733.35]], summaries=True,
+                   source={"file": "f.xlsx", "path": "/d/f.xlsx", "sheet": "Bramac"})
+        result = fake_result(controls=[])
+        result["tables"].append({
+            "name": "Lapok", "table": "lapok", "origin": "plan", "step": "lapok",
+            "columns": ["Lap", "V\u00e1ltoz\u00e1s %"], "keys": ["lap", "valtozas"],
+            "formats": None, "rows": [["Bramac", -48.1]],
+        })
+        right = editor(summary="A Bramac forgalma 48,4%-kal cs\u00f6kkent.")
+        model = agent_test.ScriptedModel(right, right)
+        report = tr.describe(result, model, store=store,
+                             texts=[("note.txt", "Bramac: 48,4%")])
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(report["summary"], "A Bramac forgalma 48,4%-kal cs\u00f6kkent.")
+        self.assertTrue(any(control.get("wording", {}).get("key") == "control_prose_period"
+                            for control in report["controls"]))
+        self.assertEqual(report["editor"]["table_period_claims"][0]["said"], "48,4%")
 
     def test_a_query_alias_reads_as_words_unless_it_is_camel_case(self):
         self.assertEqual([tr.pretty_label(label) for label in
@@ -918,6 +1153,16 @@ class CustomerTextTest(unittest.TestCase):
         self.assertNotIn('w:orient="landscape"', document)
         with zipfile.ZipFile(io.BytesIO(tr.render_xlsx(report))) as package:
             self.assertIn("Üres 9", package.read("xl/worksheets/sheet1.xml").decode("utf-8"))
+
+
+class ReportedRecoveryTest(unittest.TestCase):
+    def test_report_total_failure_does_not_claim_the_task_was_stopped(self):
+        for lang, forbidden in (("hu", "A feladat le\u00e1llt"), ("en", "stopped before"),
+                                ("da", "stoppede, f\u00f8r"), ("de", "vor dem Abschluss")):
+            report = {"stop_code": "prose_total", "lang": lang}
+            text = tr._stop_reason(report)
+            self.assertNotIn(forbidden, text, lang)
+            self.assertTrue(text, lang)
 
 
 class PhaseLimitTest(unittest.TestCase):

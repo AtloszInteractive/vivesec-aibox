@@ -32,7 +32,7 @@ MATRIX_OLLAMA=shared (default) it uses that Ollama read-only (MATRIX_OLLAMA_URL)
 it neither pulls nor deletes a model. With MATRIX_OLLAMA=own it runs an Ollama of
 its own (vivesec-ollama, loopback, another port) with its models in
 /var/lib/vivesec-matrix-ollama. A release kit pins its models in KIT.json: they come
-from the release's USB stick (pack_models.py, matrix-usb.sh models) or, when neither
+from the release's USB stick (pack_models.py, aibox-usb.sh models) or, when neither
 the stick nor the box holds them, are downloaded (MATRIX_MODEL_SOURCE: the model's
 registry by default, a copy of the stick's folder on a web server, or off); either
 way each file is checked against the pin. A build kit pulls what is missing.
@@ -66,6 +66,10 @@ Phases:
     core       vivesec-rag, vivesec-adapter (standalone, loopback, its model calls through the gate), vivesec-ui (loopback),
                and the same for each further instance; the one with MATRIX_INTEGRATION=vivesecbox
                pairs with the ViVeSecBox (pairing over plain HTTP, the rest over mutual TLS)
+    superagent MATRIX_SUPERAGENT=on: ViveFlow (AI1Q's SuperAgent) in a container without a network, reached
+               and served by one relay (viveflow_relay.py); MATRIX_SUPERAGENT_WEB_SEARCH=on lets it reach
+               the Brave search with the customer's own key and nothing else; off (default) removes it.
+               The web front serves it on a TLS port of its own (MATRIX_SUPERAGENT_TLS_PORT)
     tunnel     tunnel gateway + front (MATRIX_TUNNEL_PKI), optional dev firewall rule
     web        MATRIX_WEB_PORT: one HTTPS front for the local accounts of every instance (the
                matrix_app cookie, set by /_app/<name>, picks the instance); its certificate from
@@ -80,10 +84,12 @@ Phases:
     verify     every service answers; the gateway refuses what it must refuse
 """
 import argparse
+from decimal import Decimal
 import hashlib
 import http.client
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -98,16 +104,18 @@ import tarfile
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 import zipfile
 from pathlib import Path
 
 from firewall_lan import LAN_SET, lan_addresses, lan_networks, set_commands
+import vllm_models
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[1]
 KIT = SRC.parent
 
-PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "render", "auth", "graph",
-          "core", "tunnel", "web", "updater", "power", "verify")
+PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "render", "video", "auth", "graph",
+          "core", "superagent", "tunnel", "web", "updater", "power", "verify")
 CONF_FILE = Path("/etc/vivesec-matrix/matrix.conf")
 ROOT = Path("/var/lib/vivesec-matrix")
 STATE_FILE = ROOT / "install-state"
@@ -142,6 +150,7 @@ VAULT_NAME = "matrix_vault"
 VAULT_UNIT = "aibox-vault.service"
 # Every service that reads or writes ROOT starts only once the volume is open.
 VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", WEB_UNIT,
+                    "vivesec-matrix-video-proxy.service", "vivesec-matrix-superagent.service",
                     "vivesec-matrix-pki-sync.service", "vivesec-matrix-updater-check.service",
                     "vivesec-matrix-updater-request.service", "vivesec-matrix-clamav-defs.service",
                     "vivesec-matrix-timezone.service", "vivesec-matrix-power-request.service", "vivesec-matrix-power-status.service",
@@ -165,13 +174,15 @@ PARTNER_ADAPTER_UNIT = "vivetech-vivesec-adapter.service"
 OLLAMA_CONTAINER = "vivesec-ollama"
 # Outside the encrypted volume: public model weights, and the Ollama may start before the volume opens.
 OLLAMA_DIR = Path("/var/lib/vivesec-matrix-ollama")
-# A release's models, copied from its USB stick by matrix-usb.sh (same disk as OLLAMA_DIR):
+# A release's models, copied from its USB stick by aibox-usb.sh (same disk as OLLAMA_DIR):
 # nothing in it is trusted until the ollama phase checked it against the signed kit.
 OLLAMA_INCOMING = Path("/var/lib/vivesec-matrix-ollama.incoming")
+VLLM_DIR = vllm_models.VLLM_DIR
+VLLM_INCOMING = vllm_models.VLLM_INCOMING
 OLLAMA_PULL_TIMEOUT = 6 * 3600
 # MATRIX_MODEL_SOURCE: where a release's pinned models come from when neither the box nor its stick
 # holds them. registry: the registry the model is named after (registry.ollama.ai); an http(s):// URL:
-# a copy of a stick's matrix-models/ folder on a web server; off: the stick only. Whatever the source,
+# a copy of a stick's models/ folder on a web server; off: the stick only. Whatever the source,
 # every file is checked against the signed kit's pins before Ollama sees it.
 MODEL_SOURCE_REGISTRY = "registry"
 MODEL_SOURCE_URL = re.compile(r"^https?://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/%-]*)?$")
@@ -220,6 +231,13 @@ DEFAULTS = {
     "MATRIX_OLLAMA": "shared",
     "MATRIX_OLLAMA_URL": "http://127.0.0.1:11434",
     "MATRIX_OLLAMA_IMAGE": "ollama/ollama:0.40.18",
+    "MATRIX_EMBED_PORT": "8091",
+    "MATRIX_LLM_PORT": "8093",
+    "MATRIX_EMBED_MEMORY": "0.1",
+    "MATRIX_LLM_MEMORY": "0.5",
+    "MATRIX_LLM_MAX_SEQS": "12",
+    "MATRIX_LLM_MAX_LEN": "131072",
+    "MATRIX_VLLM_START_WAIT": "600",
     "MATRIX_GEN_MODEL": "qwen3.6:35b",
     "MATRIX_EMBED_MODEL": "bge-m3",
     "MATRIX_MODEL_SOURCE": MODEL_SOURCE_REGISTRY,
@@ -233,6 +251,13 @@ DEFAULTS = {
     "MATRIX_CLAMAV_ONLINE": "on",
     "MATRIX_DECK_RENDER": "on",
     "MATRIX_DECK_RENDER_PORT": "8086",
+    "MATRIX_VIDEO": "off",
+    "MATRIX_VIDEO_PORT": "8087",
+    "MATRIX_VIDEO_THREADS": "10",
+    "MATRIX_SUPERAGENT": "off",
+    "MATRIX_SUPERAGENT_PORT": "8089",
+    "MATRIX_SUPERAGENT_TLS_PORT": "8444",
+    "MATRIX_SUPERAGENT_WEB_SEARCH": "off",
     # IANA zone of the box ("Europe/Berlin"). Empty: the host's zone stays (no guess; UTC is warned about).
     "MATRIX_TIMEZONE": "",
     "MATRIX_GATEWAY_PORT": "18476",
@@ -261,6 +286,7 @@ DEFAULTS = {
     "MATRIX_HEAVY_WORKERS": "2",
     "MATRIX_NEO4J_IMAGE": "neo4j:5-community",
     "MATRIX_GRAPH_START_WAIT": "600",
+    "MATRIX_LICENSE": "off",
     "MATRIX_UPDATE": "off",
     "MATRIX_UPDATE_URL": "",
     "MATRIX_UPDATE_CHANNEL": "stable",
@@ -323,6 +349,47 @@ GRAPH_MODES = ("on", "off")
 DECK_RENDER_MODES = ("on", "off")
 DECK_RENDER_CONTAINER = "vivesec-deck-render"
 DECK_RENDER_IMAGE = "vivesec-deck-render"
+VIDEO_CONTAINER = "vivesec-video"
+VIDEO_IMAGE = "vivesec-video"
+VIDEO_UNIT = "vivesec-matrix-video-proxy.service"
+VIDEO_PROXY = OPT / "video-proxy.py"
+VIDEO_DEFAULT_BYTES = 209715200
+VIDEO_DEFAULT_SECONDS = 600
+# Measured peak 5.6 GB (10 minutes of 1080p with transcript, page cache included).
+VIDEO_MEMORY = 10 * 1024 ** 3
+VIDEO_BUILD_FREE = 16 * 1024 ** 3
+SUPERAGENT_CONTAINER = "vivesec-superagent"
+SUPERAGENT_IMAGE = "vivesec-superagent"
+SUPERAGENT_UNIT = "vivesec-matrix-superagent.service"
+SUPERAGENT_RELAY = OPT / "viveflow-relay.py"
+# What the box's owner puts in place: license.json, brand/ (brand.json and its pictures) and, for the web
+# search, the customer's own Brave key. The key never goes into matrix.conf, a log or a command line.
+SUPERAGENT_DIR = Path("/etc/vivesec-matrix/superagent")
+SUPERAGENT_KEY_FILE = SUPERAGENT_DIR / "brave-search.key"
+SUPERAGENT_BRAND = "vivesec"
+SUPERAGENT_APP = "/opt/super-agent-web"
+SUPERAGENT_OWNER = (1000, 3000)
+SUPERAGENT_ADMIN = "viveflow-breakglass"
+SUPERAGENT_SEARCH_HOST = "api.search.brave.com"
+SUPERAGENT_MODES = ("on", "off")
+# Closed on the TLS port. The integration API (only the box calls it, on loopback) and the password sign-in:
+# the box's own sign-in is the only way in, the emergency administrator uses an SSH tunnel. Then the doors
+# for other programs: their keys and tokens would outlive a user's sign-out or suspension.
+SUPERAGENT_CLOSED = (r"^/(api/integration/|api/auth/(login|oidc)|openapi\.json|docs|redoc|v1/|mcp|a2a|\.well-known/|"
+                     r"api/(device|endpoints|triggers|actions|addin)(/|$)|addin/)")
+SUPERAGENT_ABOUT = """[product]
+name = "ViveFlow"
+security_support_until = "2027-11"
+
+[provider]
+name = "AI1Q Ltd."
+email = "info@ai1q.ai"
+security_email = "security@ai1q.ai"
+web = "https://ai1q.ai"
+
+[conformity]
+ce_marking = false
+"""
 UPDATE_MODES = ("on", "off")
 AUTOCREATE_MODES = ("analyst", "off")
 OWNER_ADMIN_MODES = ("on", "off")
@@ -334,7 +401,7 @@ UPDATE_CHANNELS = ("stable", "pilot", "labor")
 PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT", "MATRIX_AUTH_PORT",
              "MATRIX_CLAMAV_PORT", "MATRIX_GATEWAY_PORT", "MATRIX_TUNNEL_PORT",
              "MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT", "MATRIX_GPU_GATE_PORT",
-             "MATRIX_DECK_RENDER_PORT")
+             "MATRIX_DECK_RENDER_PORT", "MATRIX_VIDEO_PORT", "MATRIX_SUPERAGENT_PORT")
 GRAPH_PORT_KEYS = ("MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT")
 # Who may hold each port when it is already in use: our container or our unit.
 PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec-adapter",
@@ -343,14 +410,17 @@ PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec
                "MATRIX_TUNNEL_PORT": "unit:vivesec-matrix-front", "MATRIX_GRAPH_PORT": "vivesec-graph",
                "MATRIX_BROKER_PORT": "vivesec-adapter", "MATRIX_NEO4J_PORT": "vivesec-neo4j",
                "MATRIX_GPU_GATE_PORT": "unit:vivesec-matrix-gpu-gate",
-               "MATRIX_DECK_RENDER_PORT": DECK_RENDER_CONTAINER}
+               "MATRIX_DECK_RENDER_PORT": DECK_RENDER_CONTAINER,
+               "MATRIX_VIDEO_PORT": "unit:vivesec-matrix-video-proxy",
+               "MATRIX_SUPERAGENT_PORT": "unit:vivesec-matrix-superagent"}
 # matrix.conf may set adapter behaviour (ADAPTER_APP_MODE, ADAPTER_PURPOSE, ...),
 # but not what the installer owns: where it listens, how identity, storage and
 # the services it talks to are wired.
 ADAPTER_OWNED = re.compile(
     r"^ADAPTER_(HOST|PORT|TLS[A-Z_]*|DISCOVERY[A-Z_]*|HTTP_SCOPE|INTEGRATION|IDENTITY_[A-Z_]+|DIRECTORY|"
     r"WEB_IDENTITY_MODE|AUTH_URL|LINK_KEY_FILE|LOCAL_PREFIX|ENTITLEMENTS|UI_VERSION|MATRIX_RELAY_[A-Z_]+|"
-    r"STORAGE_MODE|CLAMD|DECK_RENDER_URL|GPU_BROKER_PORT|GRAPH_ADMINS|TENANT_ID|DRIVE_PREFIX|ACL_RULES|"
+    r"STORAGE_MODE|CLAMD|DECK_RENDER_URL|VIDEO|VIDEO_URL|VIDEO_KEY_FILE|GPU_BROKER_PORT|"
+    r"GRAPH_ADMINS|TENANT_ID|DRIVE_PREFIX|ACL_RULES|"
     r"[A-Z_]*_DIR|[A-Z_]*_PATH|NUM_CTX|ANALYZE_NUM_CTX|GEN_MODEL)$")
 # Extra instances (MATRIX_INSTANCES): another app (e.g. the Office AI) with its own rag, adapter and ui
 # next to the first one, the Matrix. The machine's services (Ollama, auth, ClamAV, tunnel, updater) are shared.
@@ -358,7 +428,8 @@ INSTANCES_DIR = Path("/etc/vivesec-matrix/instances")
 MAIN = "main"
 INSTANCE_ID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 # "main" names the first instance on the command line; parked containers are called <name>-prev-<stamp>.
-RESERVED_INSTANCE_IDS = (MAIN, "prev", "all")
+# "viveflow" is ViveFlow in the app switcher.
+RESERVED_INSTANCE_IDS = (MAIN, "prev", "all", "viveflow")
 INSTANCE_SERVICES = ("rag", "adapter", "ui")
 INSTANCE_PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT")
 # Only the paired instance (MATRIX_INTEGRATION=vivesecbox): its mutual-TLS port, SSDP discovery and
@@ -527,12 +598,15 @@ def paired_pki(instance):
     return instance_root(instance) / "adapter" / "pki"
 
 
-def settings(conf_text="", env=None, read_instance=None):
+def settings(conf_text="", env=None, read_instance=None, model_server="ollama"):
     """The effective settings. Unknown modes fall back to the safe one (off).
     ADAPTER_* lines of matrix.conf (never of the environment) go to the adapter.
     `read_instance(name)` gives the text of instances/<name>.conf, None when it is missing."""
     env = os.environ if env is None else env
+    if model_server not in ("ollama", "vllm"):
+        raise InstallError("unknown KIT.json model_server %r" % model_server)
     values = dict(DEFAULTS)
+    values["MODEL_SERVER"] = model_server
     from_file = parse_conf(conf_text)
     adapter_extra = {key: value for key, value in from_file.items() if key.startswith("ADAPTER_")}
     owned = sorted(key for key in adapter_extra if ADAPTER_OWNED.match(key))
@@ -542,6 +616,11 @@ def settings(conf_text="", env=None, read_instance=None):
     values.update({key: value for key, value in env.items() if key.startswith("MATRIX_")})
     values["ADAPTER_EXTRA"] = adapter_extra
     values["EXPLICIT"] = frozenset(key for key in list(from_file) + list(env) if key.startswith("MATRIX_"))
+    if model_server == "vllm":
+        for key, default in (("MATRIX_GPU_GATE_SLOTS", "12"), ("MATRIX_GPU_GATE_MAX_TASK", "6"),
+                             ("MATRIX_GPU_GATE_MAX_BACKGROUND", "2")):
+            if key not in values["EXPLICIT"]:
+                values[key] = default
     apply_gen_model(values)
     warnings = []
     values["MATRIX_PARTNER"] = values["MATRIX_PARTNER"].strip().lower()
@@ -555,11 +634,24 @@ def settings(conf_text="", env=None, read_instance=None):
                          ("MATRIX_TUNNEL_AUTOCREATE", AUTOCREATE_MODES),
                          ("MATRIX_TUNNEL_OWNER_ADMIN", OWNER_ADMIN_MODES),
                          ("MATRIX_TUNNEL_ROOM_CHOICE", ROOM_CHOICE_MODES),
-                         ("MATRIX_CLAMAV_ONLINE", UPDATE_MODES), ("MATRIX_DECK_RENDER", DECK_RENDER_MODES)):
+                         ("MATRIX_CLAMAV_ONLINE", UPDATE_MODES), ("MATRIX_DECK_RENDER", DECK_RENDER_MODES),
+                         ("MATRIX_SUPERAGENT_WEB_SEARCH", SUPERAGENT_MODES)):
         values[key] = values[key].strip().lower()
         if values[key] not in allowed:
             warnings.append("unknown %s=%r -> off" % (key, values[key]))
             values[key] = "off"
+    # An unclear answer stops: a typo must not remove a program people work in.
+    values["MATRIX_SUPERAGENT"] = values["MATRIX_SUPERAGENT"].strip().lower()
+    if values["MATRIX_SUPERAGENT"] not in SUPERAGENT_MODES:
+        raise InstallError("MATRIX_SUPERAGENT must be on or off, not %r" % values["MATRIX_SUPERAGENT"])
+    if values["MATRIX_SUPERAGENT"] == "on" and model_server != "vllm":
+        raise InstallError("MATRIX_SUPERAGENT=on needs a vLLM release (its tool calls are only tested there)")
+    if values["MATRIX_SUPERAGENT"] == "off" and values["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on":
+        warnings.append("MATRIX_SUPERAGENT_WEB_SEARCH=on has no effect with MATRIX_SUPERAGENT=off")
+        values["MATRIX_SUPERAGENT_WEB_SEARCH"] = "off"
+    values["MATRIX_LICENSE"] = values["MATRIX_LICENSE"].strip().lower()
+    if values["MATRIX_LICENSE"] not in ("off", "required"):
+        raise InstallError("MATRIX_LICENSE must be off or required")
     channel = values["MATRIX_UPDATE_CHANNEL"].strip().lower()
     values["MATRIX_UPDATE_URL"] = values["MATRIX_UPDATE_URL"].strip().rstrip("/")
     if channel not in UPDATE_CHANNELS:
@@ -598,7 +690,8 @@ def settings(conf_text="", env=None, read_instance=None):
                     or Path(out).is_relative_to(ROOT) or Path(out).is_relative_to(VAULT_MOUNT)):
             raise InstallError("MATRIX_VAULT_RECOVERY_OUT must be an absolute path outside the volume")
     ports = {}
-    for key in PORT_KEYS:
+    port_keys = PORT_KEYS + (("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT") if model_server == "vllm" else ())
+    for key in port_keys:
         ports[key] = port_number("", key, values[key], {port: name for name, port in ports.items()}, reserved)
     values.update(ports)
     if not values["MATRIX_NUM_CTX"].isdigit():
@@ -647,6 +740,28 @@ def settings(conf_text="", env=None, read_instance=None):
         if port in ports.values():
             raise InstallError("MATRIX_OLLAMA_URL port %d is used by another Matrix service" % port)
         values["MATRIX_OLLAMA_PORT"] = port
+    if model_server == "vllm":
+        if values["MATRIX_OLLAMA"] != "own" or values["MATRIX_PARTNER"] != "absent":
+            raise InstallError("vLLM requires MATRIX_OLLAMA=own and MATRIX_PARTNER=absent")
+        memories = []
+        for key in ("MATRIX_EMBED_MEMORY", "MATRIX_LLM_MEMORY"):
+            raw = str(values[key]).strip()
+            if not re.fullmatch(r"(?:0|1)(?:\.\d+)?", raw) or not Decimal("0.03") <= Decimal(raw) <= Decimal("0.8"):
+                raise InstallError("%s must be between 0.03 and 0.8" % key)
+            values[key] = raw
+            memories.append(Decimal(raw))
+        if sum(memories) > Decimal("0.8"):
+            raise InstallError("vLLM memory fractions must total at most 0.8")
+        for key, low, high in (("MATRIX_LLM_MAX_SEQS", 1, 32), ("MATRIX_LLM_MAX_LEN", int(values["MATRIX_NUM_CTX"]), None),
+                               ("MATRIX_VLLM_START_WAIT", 1, None)):
+            raw = str(values[key]).strip()
+            try:
+                number = int(raw) if re.fullmatch(r"[0-9]+", raw) else -1
+            except ValueError:
+                number = -1
+            if number < low or (high is not None and number > high):
+                raise InstallError("%s is outside its permitted range" % key)
+            values[key] = number
     gate_slots(values, warnings)
     source = values["MATRIX_MODEL_SOURCE"].strip()
     if source.lower() in (MODEL_SOURCE_REGISTRY, "off"):
@@ -656,7 +771,7 @@ def settings(conf_text="", env=None, read_instance=None):
     else:
         # The files are checked against the pins anyway; an unclear source would only fail later.
         raise InstallError("MATRIX_MODEL_SOURCE must be registry, off or an http(s):// URL of a copy of a "
-                           "stick's matrix-models/ folder, not %r" % source)
+                           "stick's models/ folder, not %r" % source)
     values["MATRIX_MODEL_SOURCE"] = source
     if values["MATRIX_PARTNER"] == "absent":
         # Fail closed: both would follow a product that is gone (and might come back with another model).
@@ -670,12 +785,89 @@ def settings(conf_text="", env=None, read_instance=None):
     firewall_settings(values)
     web_settings(values, ports, warnings)
     values["INSTANCES"] = instances_of(values, read_instance)
+    superagent_tls_port(values, warnings)
+    video_settings(values)
     values["MATRIX_APP_LABELS"] = app_labels(values["MATRIX_APP_LABELS"],
                                              [instance["id"] for instance in all_instances(values)])
     if values["MATRIX_TUNNEL_PKI"] == "paired" and paired_instance(values) is None:
         raise InstallError("MATRIX_TUNNEL_PKI=paired takes the certificate of the paired instance, but no instance "
                            "has MATRIX_INTEGRATION=vivesecbox")
     return values, warnings
+
+
+def video_settings(values):
+    """Validate video settings before any phase can act on them."""
+    video = values["MATRIX_VIDEO"].strip().lower()
+    ids = {instance["id"] for instance in all_instances(values)}
+    if video != "off" and video not in ids:
+        raise InstallError("MATRIX_VIDEO must be off or the id of an existing instance")
+    values["MATRIX_VIDEO"] = video
+    raw = str(values["MATRIX_VIDEO_THREADS"]).strip()
+    if not re.fullmatch(r"[0-9]{1,3}", raw) or not 1 <= int(raw) <= 256:
+        raise InstallError("MATRIX_VIDEO_THREADS must be an integer from 1 to 256")
+    values["MATRIX_VIDEO_THREADS"] = int(raw)
+    for instance in all_instances(values):
+        extra = instance["adapter_extra"]
+        for key, allowed in (("ADAPTER_VIDEO_TRANSCRIPT", ("on", "off")),
+                             ("ADAPTER_VIDEO_LANGUAGE", ("auto", "hu", "en", "da", "de"))):
+            if key in extra:
+                value = extra[key].strip().lower()
+                if value not in allowed:
+                    raise InstallError("%s: %s has an invalid value" % (instance["id"], key))
+                extra[key] = value
+        for key, maximum in (("ADAPTER_VIDEO_MAX_BYTES", 1099511627776),
+                             ("ADAPTER_VIDEO_MAX_SECONDS", 86400)):
+            if key in extra:
+                raw = extra[key].strip()
+                if not re.fullmatch(r"[0-9]{1,13}", raw) or not 1 <= int(raw) <= maximum:
+                    raise InstallError("%s: %s must be an integer from 1 to %d" %
+                                       (instance["id"], key, maximum))
+                extra[key] = str(int(raw))
+
+
+def video_instance(conf):
+    return next((instance for instance in all_instances(conf)
+                 if instance["id"] == conf["MATRIX_VIDEO"]), None)
+
+
+def video_limits(conf):
+    instance = video_instance(conf)
+    extra = instance["adapter_extra"] if instance else {}
+    return (int(extra.get("ADAPTER_VIDEO_MAX_BYTES", VIDEO_DEFAULT_BYTES)),
+            int(extra.get("ADAPTER_VIDEO_MAX_SECONDS", VIDEO_DEFAULT_SECONDS)))
+
+
+def video_clamav_problem(conf, env=None):
+    if conf["MATRIX_VIDEO"] == "off":
+        return None
+    env = os.environ if env is None else env
+    raw = str(env.get("AIBOX_CLAMAV_MAX_MB") or "300").strip()
+    if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 4000:
+        return "AIBOX_CLAMAV_MAX_MB must be 1..4000 for video"
+    limit = video_limits(conf)[0]
+    if int(raw) * 1024 * 1024 < limit:
+        return "ClamAV AIBOX_CLAMAV_MAX_MB=%s is below the video limit %d bytes" % (raw, limit)
+    return None
+
+
+def video_build_space_problem():
+    endpoint = os.environ.get("DOCKER_HOST", "")
+    if not endpoint:
+        result = run("docker", "context", "inspect", "-f", "{{.Endpoints.docker.Host}}", check=False)
+        endpoint = result.stdout.strip() if result.returncode == 0 else ""
+    if not endpoint.startswith("unix://"):
+        return "video source build requires a local Docker endpoint to check disk space"
+    result = run("docker", "info", "--format", "{{.DockerRootDir}}", check=False)
+    root = Path(result.stdout.strip()) if result.returncode == 0 else None
+    if root is None or not root.is_absolute() or not root.is_dir():
+        return "cannot determine Docker's local storage directory for the video build"
+    try:
+        free = shutil.disk_usage(root).free
+    except OSError:
+        return "cannot check free space at Docker's storage directory %s" % root
+    if free < VIDEO_BUILD_FREE:
+        return "building the video image needs at least 16 GiB free at %s" % root
+    return None
 
 
 def gate_slots(values, warnings):
@@ -785,6 +977,34 @@ def web_settings(values, ports, warnings):
         addresses.extend(lan_addresses())
 
 
+def superagent_tls_port(values, warnings):
+    """MATRIX_SUPERAGENT_TLS_PORT: ViveFlow's port on the network, None when it stays on loopback (ViveFlow
+    off, the setting empty, or no web front, whose certificate and nginx it uses)."""
+    raw = values["MATRIX_SUPERAGENT_TLS_PORT"].strip()
+    values["MATRIX_SUPERAGENT_TLS_PORT"] = None
+    if values["MATRIX_SUPERAGENT"] == "off" or not raw:
+        return
+    if not values["MATRIX_WEB_PORT"]:
+        warnings.append("ViveFlow stays on loopback: its TLS port needs the web front (MATRIX_WEB_PORT)")
+        return
+    values["MATRIX_SUPERAGENT_TLS_PORT"] = port_number("", "MATRIX_SUPERAGENT_TLS_PORT", raw, taken_ports(values),
+                                                       reserved_ports(values))
+
+
+def taken_ports(values):
+    """{port: holder} of the machine's services and of every instance."""
+    keys = PORT_KEYS + (("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT") if values.get("MODEL_SERVER") == "vllm" else ())
+    taken = {port: key for key, port in values.items() if key in keys}
+    if values["MATRIX_OLLAMA_PORT"]:
+        taken[values["MATRIX_OLLAMA_PORT"]] = "MATRIX_OLLAMA_URL"
+    if values.get("MATRIX_WEB_PORT"):
+        taken[values["MATRIX_WEB_PORT"]] = "MATRIX_WEB_PORT"
+    for instance in values.get("INSTANCES", ()):
+        taken.update({instance[key]: "%s %s" % (instance["id"], key)
+                      for key in INSTANCE_PORT_KEYS + ("MATRIX_TLS_PORT",) if key in instance})
+    return taken
+
+
 def instance_names(raw):
     """MATRIX_INSTANCES: names separated by commas or blanks; a bad or doubled one stops."""
     names = [name for name in re.split(r"[\s,]+", raw.strip()) if name]
@@ -798,11 +1018,7 @@ def instance_names(raw):
 
 
 def instances_of(values, read_instance):
-    taken = {port: key for key, port in values.items() if key in PORT_KEYS}
-    if values["MATRIX_OLLAMA_PORT"]:
-        taken[values["MATRIX_OLLAMA_PORT"]] = "MATRIX_OLLAMA_URL"
-    if values.get("MATRIX_WEB_PORT"):
-        taken[values["MATRIX_WEB_PORT"]] = "MATRIX_WEB_PORT"
+    taken = taken_ports(values)
     instances = []
     for name in instance_names(values["MATRIX_INSTANCES"]):
         text = read_instance(name) if read_instance else None
@@ -890,9 +1106,11 @@ def model_think_values(url, model):
 
 def load_settings():
     text = CONF_FILE.read_text(encoding="utf-8") if CONF_FILE.is_file() else ""
-    values, warnings = settings(text, read_instance=read_instance_file)
-    if (KIT / "KIT.json").is_file():
-        warning = release_gen_model(values, kit_info())
+    info = kit_info() if (KIT / "KIT.json").is_file() else {}
+    values, warnings = settings(text, read_instance=read_instance_file, model_server=info.get("model_server", "ollama"))
+    if info:
+        require_supported_model_server(info)
+        warning = release_gen_model(values, info)
         if warning:
             warnings.append(warning)
     for warning in warnings:
@@ -940,7 +1158,7 @@ def write_file(path, text, mode=0o644, owner=None):
     temp = path.with_name(".%s.%s.tmp" % (path.name, secrets.token_hex(8)))
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             if hasattr(os, "fchmod"):
                 os.fchmod(handle.fileno(), mode)
                 if owner is not None:
@@ -1042,22 +1260,97 @@ def model_digest(models, name):
     return None, None
 
 
+def embed_pin(conf, info=None):
+    info = kit_info() if info is None else info
+    name = (vllm_models.pin_name(vllm_models.MODELS["bge-m3"])
+            if conf.get("MODEL_SERVER") == "vllm" else conf["MATRIX_EMBED_MODEL"])
+    return next((pin for pin in kit_models(info) if pin["name"] in (name, name + ":latest")), None)
+
+
+def embed_identity(models, conf):
+    if conf.get("MODEL_SERVER") == "vllm":
+        pin = embed_pin(conf)
+        if not pin or conf["MATRIX_EMBED_MODEL"] != "bge-m3":
+            raise InstallError("vLLM requires the pinned bge-m3 embedding model")
+        return "bge-m3", pin["sha256"]
+    return model_digest(models, conf["MATRIX_EMBED_MODEL"])
+
+
+def read_embed_record(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+        for key in ("server", "name", "model", "digest"):
+            if key in data and not isinstance(data[key], str):
+                raise ValueError("invalid " + key)
+        known = data.get("ollama_digests", [])
+        if not isinstance(known, list) or not all(isinstance(digest, str) for digest in known):
+            raise ValueError("invalid known Ollama digests")
+        return data
+    except (OSError, ValueError, TypeError) as exc:
+        raise InstallError("invalid embedding record %s: %s" % (path, exc)) from exc
+
+
 def embed_change_problem(models, conf, record=None):
-    """Why the embedding model may not be used: another digest than the index was built with."""
+    """A server-only bge-m3 switch is safe because the RAG rebuilds its own vectors."""
     record = Path(record or EMBED_RECORD)
-    name, digest = model_digest(models, conf["MATRIX_EMBED_MODEL"])
+    name, digest = embed_identity(models, conf)
     if not digest or not record.is_file() or conf["MATRIX_ACCEPT_EMBED_CHANGE"]:
         return None
-    recorded = json.loads(record.read_text(encoding="utf-8"))
-    if recorded.get("digest") == digest:
+    recorded = read_embed_record(record)
+    server = conf.get("MODEL_SERVER", "ollama")
+    old_server = recorded.get("server", "ollama")
+    old_name = recorded.get("name", recorded.get("model", ""))
+    canonical = lambda value: value.removesuffix(":latest") if isinstance(value, str) else ""
+    same_name = canonical(old_name) == canonical(name)
+    if same_name and old_server == server and recorded.get("digest") == digest:
         return None
-    return ("the embedding model %s changed (%s -> %s): the index was built with the old one; "
+    if same_name and canonical(name) == "bge-m3" and {old_server, server} == {"ollama", "vllm"}:
+        known = set(recorded.get("ollama_digests") or [])
+        if old_server == "ollama" and recorded.get("digest"):
+            known.add(recorded["digest"])
+        if server == "ollama":
+            pin = embed_pin(conf)
+            if pin:
+                known.add(pin["sha256"])
+        ollama_digest = recorded.get("digest") if old_server == "ollama" else digest
+        if ollama_digest and ollama_digest in known:
+            return None
+    return ("the embedding model %s changed (%s/%s -> %s/%s): the index was built with the old one; "
             "reindex first, then set MATRIX_ACCEPT_EMBED_CHANGE=yes once"
-            % (name, recorded.get("digest", "?")[:12], digest[:12]))
+            % (name, old_server, str(recorded.get("digest", "?"))[:12], server, digest[:12]))
+
+
+def write_embed_record(models, conf):
+    name, digest = embed_identity(models, conf)
+    if not name or not digest:
+        raise InstallError("cannot record an unknown embedding model")
+    problem = embed_change_problem(models, conf)
+    if problem:
+        raise InstallError(problem)
+    old = read_embed_record(EMBED_RECORD) if EMBED_RECORD.is_file() else {}
+    known = set(old.get("ollama_digests") or []) if old.get("name", old.get("model", "")).removesuffix(":latest") == "bge-m3" else set()
+    if old.get("server", "ollama") == "ollama" and old.get("model", old.get("name", "")).removesuffix(":latest") == "bge-m3" and old.get("digest"):
+        known.add(old["digest"])
+    if conf.get("MODEL_SERVER", "ollama") == "ollama" and name.removesuffix(":latest") == "bge-m3":
+        known.add(digest)
+    # Keep 'model' for R1's record readers; no synthetic Ollama digest is ever recorded.
+    data = {"server": conf.get("MODEL_SERVER", "ollama"), "name": name, "model": name, "digest": digest,
+            "ollama_digests": sorted(known), "recorded": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    write_file(EMBED_RECORD, json.dumps(data) + "\n", 0o600)
+    return name, digest
 
 
 def kit_info():
     return json.loads((KIT / "KIT.json").read_text(encoding="utf-8"))
+
+
+def require_supported_model_server(info):
+    """Never interpret a release for an unsupported model server as an Ollama release."""
+    server = info.get("model_server", "ollama")
+    if server not in ("ollama", "vllm"):
+        raise InstallError("unsupported KIT.json model_server %r" % server)
 
 
 def kit_images(info):
@@ -1114,13 +1407,21 @@ def model_pin(models_dir, name):
     """What a release kit records of a model: its manifest by hash (and its text, so a box can download
     the blobs it names); the manifest names its blobs by hash."""
     manifest = Path(models_dir) / "manifests" / model_manifest(name)
-    if not manifest.is_file():
+    if not manifest.is_file() or (model_manifest(name).startswith("huggingface.co/") and manifest.is_symlink()):
         raise InstallError("%s is not in %s" % (name, models_dir))
     data = manifest.read_bytes()
     blobs = manifest_blobs(data)
+    huggingface = model_manifest(name).startswith("huggingface.co/")
+    if huggingface:
+        try:
+            vllm_models.model_dir({"manifest": model_manifest(name)})
+            vllm_models.entries(data)
+        except ValueError as exc:
+            raise InstallError(str(exc)) from exc
     for blob, size in blobs:
         path = Path(models_dir) / "blobs" / blob
-        if not path.is_file() or path.stat().st_size != size:
+        if (not path.is_file() or path.stat().st_size != size or
+                (huggingface and (path.is_symlink() or file_sha256(path) != blob[7:]))):
             raise InstallError("%s lacks its blob %s in %s" % (name, blob, models_dir))
     return {"name": name, "manifest": model_manifest(name), "sha256": hashlib.sha256(data).hexdigest(),
             "bytes": sum(size for _, size in blobs), "manifest_json": data.decode("utf-8")}
@@ -1139,14 +1440,44 @@ def kit_models(info):
         if text is not None and (not isinstance(text, str)
                                  or hashlib.sha256(text.encode("utf-8")).hexdigest() != entry["sha256"]):
             raise InstallError("KIT.json: the manifest text of %s does not match its hash" % entry["name"])
+        if entry["manifest"].startswith("huggingface.co/"):
+            try:
+                vllm_models.model_dir(entry)
+                if text is None:
+                    raise ValueError("a Hugging Face model needs its pinned manifest")
+                rows = vllm_models.entries(text)
+                if sum(row["size"] for row in rows) != entry["bytes"]:
+                    raise ValueError("manifest byte count differs from the pin")
+            except ValueError as exc:
+                raise InstallError("KIT.json: %s" % exc) from exc
         models.append(entry)
     return models
+
+
+def is_huggingface(pin):
+    return pin["manifest"].split("/", 1)[0] == "huggingface.co"
+
+
+def model_dirs(pin):
+    return (VLLM_DIR, VLLM_INCOMING) if is_huggingface(pin) else (OLLAMA_DIR, OLLAMA_INCOMING)
+
+
+def model_blob_url(pin, source, data, blob):
+    if is_huggingface(pin) and source == MODEL_SOURCE_REGISTRY:
+        _, org, repo, revision = pin["manifest"].split("/")
+        rows = vllm_models.entries(data)
+        path = next((row["path"] for row in rows if row["digest"].replace(":", "-") == blob), None)
+        if path is None:
+            raise InstallError("blob is not in the model manifest")
+        return "https://huggingface.co/%s/%s/resolve/%s/%s" % (
+            org, repo, revision, urllib.parse.quote(path, safe="/"))
+    return model_urls(pin, source)[1] + blob.split("-", 1)[1]
 
 
 def model_in_place(models_dir, pin):
     """The pinned manifest is installed and its blobs have their sizes (each was hashed when placed)."""
     manifest = Path(models_dir) / "manifests" / pin["manifest"]
-    if not manifest.is_file():
+    if not manifest.is_file() or (is_huggingface(pin) and manifest.is_symlink()):
         return False
     data = manifest.read_bytes()
     if hashlib.sha256(data).hexdigest() != pin["sha256"]:
@@ -1154,6 +1485,8 @@ def model_in_place(models_dir, pin):
     for blob, size in manifest_blobs(data):
         path = Path(models_dir) / "blobs" / blob
         if not path.is_file() or path.stat().st_size != size:
+            return False
+        if is_huggingface(pin) and (path.is_symlink() or file_sha256(path) != blob[7:]):
             return False
     return True
 
@@ -1168,6 +1501,11 @@ def place_model(pin, source, target, move=False):
     data = manifest.read_bytes()
     if hashlib.sha256(data).hexdigest() != pin["sha256"]:
         raise InstallError("the manifest of %s in %s is not the release's" % (pin["name"], source))
+    if is_huggingface(pin):
+        try:
+            vllm_models.entries(data)
+        except ValueError as exc:
+            raise InstallError(str(exc)) from exc
     (target / "blobs").mkdir(parents=True, exist_ok=True)
     placed = 0
     for blob, size in manifest_blobs(data):
@@ -1231,7 +1569,7 @@ def pinned_manifest(pin, source):
         if hashlib.sha256(data).hexdigest() == pin["sha256"]:
             return data
     raise InstallError("%s at %s is not the release's model (the tag has moved on): copy the models from the "
-                       "release's USB stick (sudo bash matrix-usb.sh models)" % (pin["name"], url))
+                       "release's USB stick (sudo bash aibox-usb.sh models)" % (pin["name"], url))
 
 
 def connect_in_turn(address, timeout=None, source_address=None, *args, **kwargs):
@@ -1276,7 +1614,14 @@ class connections_in_turn:
         return False
 
 
-def download_blob(url, part, size, report=None):
+class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
+            raise InstallError("model registry redirect must use HTTPS")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download_blob(url, part, size, report=None, https_only=False):
     """`url` into `part` until it holds `size` bytes, continuing what an earlier try (or run) left there."""
     error = None
     for attempt in range(1, MODEL_DOWNLOAD_TRIES + 1):
@@ -1288,7 +1633,11 @@ def download_blob(url, part, size, report=None):
             return
         request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
         try:
-            with urllib.request.urlopen(request, timeout=MODEL_DOWNLOAD_TIMEOUT) as response:
+            opener = urllib.request.build_opener(HttpsOnlyRedirect()) if https_only else None
+            if https_only and urllib.parse.urlsplit(url).scheme.lower() != "https":
+                raise InstallError("model registry URL must use HTTPS")
+            open_url = opener.open if opener else urllib.request.urlopen
+            with open_url(request, timeout=MODEL_DOWNLOAD_TIMEOUT) as response:
                 if have and response.status != 206:
                     have = 0  # the server does not continue a download: from the start
                 with open(part, "ab" if have else "wb") as handle:
@@ -1331,10 +1680,11 @@ def fetch_model(pin, source, target=None, installed=None):
     """Download a pinned model from MATRIX_MODEL_SOURCE into `target` (an Ollama models folder,
     OLLAMA_INCOMING), each blob checked by its sha256; blobs `installed` (OLLAMA_DIR) holds are not
     fetched again. place_model checks everything against the pin once more. Returns the bytes fetched."""
-    target, installed = Path(target or OLLAMA_INCOMING), Path(installed or OLLAMA_DIR)
+    default_installed, default_target = model_dirs(pin)
+    target, installed = Path(target or default_target), Path(installed or default_installed)
     if source == "off":
         raise InstallError("%s (%d GB) of this release is not on the box and MATRIX_MODEL_SOURCE=off: copy the "
-                           "models from the release's USB stick (sudo bash matrix-usb.sh models)"
+                           "models from the release's USB stick (sudo bash aibox-usb.sh models)"
                            % (pin["name"], pin["bytes"] >> 30))
     with connections_in_turn():
         return _fetch_model(pin, source, target, installed)
@@ -1342,15 +1692,17 @@ def fetch_model(pin, source, target=None, installed=None):
 
 def _fetch_model(pin, source, target, installed):
     data = pinned_manifest(pin, source)
-    blob_url = model_urls(pin, source)[1]
     (target / "blobs").mkdir(parents=True, exist_ok=True)
     os.chmod(target, 0o700)
 
     def held(folder, blob, size):
         path = folder / "blobs" / blob
-        return not path.is_symlink() and path.is_file() and path.stat().st_size == size
+        return (not path.is_symlink() and path.is_file() and path.stat().st_size == size
+                and (not is_huggingface(pin) or file_sha256(path) == blob[7:]))
     missing = [(blob, size) for blob, size in manifest_blobs(data)
                if not held(target, blob, size) and not held(installed, blob, size)]
+    if is_huggingface(pin):
+        missing = list(dict.fromkeys(missing))
     partial = sum((target / "blobs" / ("." + blob + ".download")).stat().st_size
                   for blob, _ in missing if (target / "blobs" / ("." + blob + ".download")).is_file())
     need = sum(size for _, size in missing) - partial
@@ -1361,8 +1713,14 @@ def _fetch_model(pin, source, target, installed):
     for blob, size in missing:
         digest = blob.split("-", 1)[1]
         part = target / "blobs" / ("." + blob + ".download")
-        log("MODEL_DOWNLOAD %s %s (%d MB) from %s" % (pin["name"], blob[:19], size >> 20, blob_url.split("/")[2]))
-        download_blob(blob_url + digest, part, size, download_progress(pin["name"], size))
+        if is_huggingface(pin) and part.is_symlink():
+            raise InstallError("model download staging file is a symlink: %s" % part)
+        url = model_blob_url(pin, source, data, blob)
+        log("MODEL_DOWNLOAD %s %s (%d MB) from %s" % (pin["name"], blob[:19], size >> 20, url.split("/")[2]))
+        if is_huggingface(pin) and source == MODEL_SOURCE_REGISTRY:
+            download_blob(url, part, size, download_progress(pin["name"], size), https_only=True)
+        else:
+            download_blob(url, part, size, download_progress(pin["name"], size))
         if file_sha256(part) != digest:
             part.unlink()
             raise InstallError("%s: blob %s from %s is damaged (sha256); run again to download it anew"
@@ -1379,13 +1737,26 @@ def _fetch_model(pin, source, target, installed):
 
 def model_staged(pin, folder=None):
     """The pinned manifest waits in OLLAMA_INCOMING (from a stick or a download)."""
-    manifest = Path(folder or OLLAMA_INCOMING) / "manifests" / pin["manifest"]
-    return manifest.is_file() and hashlib.sha256(manifest.read_bytes()).hexdigest() == pin["sha256"]
+    installed, incoming = model_dirs(pin)
+    incoming = Path(folder or incoming)
+    manifest = incoming / "manifests" / pin["manifest"]
+    if not manifest.is_file() or (is_huggingface(pin) and manifest.is_symlink()):
+        return False
+    data = manifest.read_bytes()
+    if hashlib.sha256(data).hexdigest() != pin["sha256"]:
+        return False
+    if is_huggingface(pin):
+        for blob, size in manifest_blobs(data):
+            paths = [root / "blobs" / blob for root in (incoming, installed)]
+            if not any(not p.is_symlink() and p.is_file() and p.stat().st_size == size
+                       and file_sha256(p) == blob[7:] for p in paths):
+                return False
+    return True
 
 
 def fetch_release_models(conf, kit_tgz=None):
     """`models`: a release kit's pinned models into OLLAMA_INCOMING ahead of its installation: from
-    matrix-usb.sh when its stick holds none, from the updater's check (`--kit`, the downloaded new
+    aibox-usb.sh when its stick holds none, from the updater's check (`--kit`, the downloaded new
     release kit) before a release is offered. The ollama phase then only checks and moves them."""
     if kit_tgz:
         try:
@@ -1395,17 +1766,23 @@ def fetch_release_models(conf, kit_tgz=None):
             raise InstallError("%s is not a release kit: %s" % (kit_tgz, e))
     else:
         info = kit_info()
+    if info.get("model_server", "ollama") not in ("ollama", "vllm"):
+        raise InstallError("unsupported KIT.json model_server %r" % info.get("model_server"))
+    if info.get("model_server") == "vllm" and (conf["MATRIX_OLLAMA"] != "own"
+                                                    or conf.get("MATRIX_PARTNER", "present") != "absent"):
+        raise InstallError("a vLLM release requires MATRIX_OLLAMA=own and MATRIX_PARTNER=absent")
     pins = kit_models(info)
     if conf["MATRIX_OLLAMA"] != "own" or not pins:
         log("MODELS_NONE (%s)" % ("MATRIX_OLLAMA=shared" if pins else "this kit pins no models"))
         return
     for pin in pins:
-        if model_in_place(OLLAMA_DIR, pin) or model_staged(pin):
+        if model_in_place(model_dirs(pin)[0], pin) or model_staged(pin):
             log("MODEL_PRESENT %s" % pin["name"])
             continue
         fetched = fetch_model(pin, conf["MATRIX_MODEL_SOURCE"])
         log("MODEL_FETCHED %s (%d MB downloaded)" % (pin["name"], fetched >> 20))
-    log("MODELS_READY %s in %s" % (", ".join(pin["name"] for pin in pins), OLLAMA_INCOMING))
+    log("MODELS_READY %s in %s" % (", ".join(pin["name"] for pin in pins),
+                                    ", ".join(sorted({str(model_dirs(pin)[1]) for pin in pins}))))
 
 
 def release_image(name, image_id):
@@ -1422,7 +1799,51 @@ def release_image(name, image_id):
 
 # ---------------------------------------------------------------- phases
 
+LICENSE_FILE = Path("/etc/vivesec-matrix/license.json")
+LICENSE_KEYS = SRC / "matrix_updater" / "license_keys.json"
+
+LICENSE_PROBE = r"""
+import datetime
+import json
+import sys
+from pathlib import Path
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+Ed25519PublicKey.from_public_bytes(bytes(32))
+sys.path.insert(0, sys.argv[1])
+import product_license
+keys = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")).get("keys", {})
+today = datetime.date.today()
+try:
+    state = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
+    today = max(today, datetime.date.fromisoformat(state.get("license_seen_date", "")))
+except (OSError, ValueError, TypeError, AttributeError):
+    pass
+print(product_license.load(sys.argv[4], keys, today=today, ids=product_license.machine_ids())["state"])
+"""
+
+
+def license_warning(conf):
+    if conf.get("MATRIX_LICENSE") != "required":
+        return
+    if not UPDATER_LIB.is_dir():
+        log("MATRIX_LICENSE=required: licence not checked yet (updater libraries are not installed)")
+        return
+    try:
+        probe = run(sys.executable, "-S", "-B", "-c", LICENSE_PROBE, str(SRC / "matrix_updater"),
+                    str(LICENSE_KEYS), str(ROOT / "updater" / "state.json"),
+                    str(LICENSE_FILE), check=False,
+                    env=dict(os.environ, PYTHONPATH=str(UPDATER_LIB), PYTHONDONTWRITEBYTECODE="1"))
+        state = probe.stdout.strip()
+        if probe.returncode or state not in ("valid", "grace", "expired", "not_yet_valid", "invalid", "missing"):
+            log("WARNING MATRIX_LICENSE=required: licence could not be checked (updater library or probe error)")
+        elif state not in ("valid", "grace"):
+            log("WARNING MATRIX_LICENSE=required: no usable licence; updates are blocked, not installation")
+    except (OSError, AttributeError):
+        log("WARNING MATRIX_LICENSE=required: licence could not be checked (updater library or probe error)")
+
+
 def phase_preflight(conf):
+    license_warning(conf)
     problems = []
     machine = os.uname().machine
     if machine != "aarch64":
@@ -1444,7 +1865,29 @@ def phase_preflight(conf):
                 problems.append("MATRIX_VAULT=on: this kit has no scripts/jetson/standalone/%s" % name)
     if ROOT.is_symlink() and not ROOT.is_dir():
         problems.append("%s is on the encrypted volume, which is closed: sudo aibox-vault unlock" % ROOT)
-    images = kit_images(kit_info()) if (KIT / "KIT.json").is_file() else {}
+    info = kit_info() if (KIT / "KIT.json").is_file() else {}
+    images = kit_images(info)
+    if conf["MATRIX_VIDEO"] != "off":
+        problem = video_clamav_problem(conf)
+        if problem:
+            problems.append(problem)
+        if KIT.resolve() != INSTALLED_KIT.resolve():
+            problems.append("video requires running the installer from /opt/vivesec-matrix-kit "
+                            "so rollback cleanup can follow the installed kit")
+        if not (SRC / "scripts" / "spark" / "video_proxy.py").is_file():
+            problems.append("video requires scripts/spark/video_proxy.py in the kit")
+        if images:
+            if info.get("video_image") is not True or VIDEO_IMAGE not in images:
+                problems.append("MATRIX_VIDEO requires a release kit packed with the video image "
+                                "(KIT.json video_image=true); use a video-enabled release")
+        else:
+            if not (KIT / "ui-output.tgz").is_file() or not (SRC / "video_service" / "Dockerfile").is_file():
+                problems.append("MATRIX_VIDEO needs a source kit with video_service/Dockerfile")
+            problem = video_build_space_problem()
+            if problem:
+                problems.append(problem)
+    if conf["MATRIX_SUPERAGENT"] == "on":
+        problems += superagent_problems(conf, images)
     if not images and not (KIT / "ui-output.tgz").is_file():
         problems.append("kit file ui-output.tgz missing next to src/")
     if run("docker", "info", check=False).returncode:
@@ -1464,40 +1907,64 @@ def phase_preflight(conf):
         problems.append("MATRIX_OLLAMA=own needs the GPU as a CDI device (nvidia.com/gpu=all): "
                         "nvidia-ctk cdi list shows none")
     pins = kit_models(kit_info()) if own and (KIT / "KIT.json").is_file() else []
-    absent = [pin for pin in pins if not model_in_place(OLLAMA_DIR, pin) and not model_staged(pin)]
+    absent = [pin for pin in pins if not model_in_place(model_dirs(pin)[0], pin) and not model_staged(pin)]
     if absent and conf["MATRIX_MODEL_SOURCE"] == "off":
         problems.append("this release's models %s are not on the box: copy them from its USB stick "
-                        "(sudo bash matrix-usb.sh models), or set MATRIX_MODEL_SOURCE=registry"
+                        "(sudo bash aibox-usb.sh models), or set MATRIX_MODEL_SOURCE=registry"
                         % ", ".join(pin["name"] for pin in absent))
     elif absent:
-        need = sum(pin["bytes"] for pin in absent)
-        disk = OLLAMA_DIR if OLLAMA_DIR.exists() else OLLAMA_DIR.parent
-        if shutil.disk_usage(disk).free < need:
-            problems.append("this release's models %s need up to %d GB, %s has %d GB free"
-                            % (", ".join(pin["name"] for pin in absent), need >> 30, disk,
-                               shutil.disk_usage(disk).free >> 30))
-        else:
-            log("models %s (%d GB) are not on the box: the ollama phase downloads them from %s"
-                % (", ".join(pin["name"] for pin in absent), need >> 30, conf["MATRIX_MODEL_SOURCE"]))
+        for store in {model_dirs(pin)[1] for pin in absent}:
+            need = sum(pin["bytes"] for pin in absent if model_dirs(pin)[1] == store)
+            disk = existing_parent(store)
+            free = shutil.disk_usage(disk).free
+            reserve = (3 << 30) if conf.get("MODEL_SERVER") == "vllm" else (1 << 30)
+            if free < need + reserve:
+                problems.append("this release's models need up to %d GB in %s, %d GB free"
+                                % (need >> 30, disk, free >> 30))
+        log("models %s are not on the box: the ollama phase downloads them from %s"
+            % (", ".join(pin["name"] for pin in absent), conf["MATRIX_MODEL_SOURCE"]))
     models = {}
-    if own and not container_running(OLLAMA_CONTAINER):
-        log("own Ollama not running yet: the ollama phase starts it with %s, %s (%s)"
-            % (conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"],
-               "from the release" if pins else "pulled when missing"))
+    if conf.get("MODEL_SERVER") == "vllm":
+        if "vivesec-vllm" not in images:
+            problems.append("a vLLM kit must carry the signed vivesec-vllm image")
+        disk = existing_parent(VLLM_DIR)
+        if shutil.disk_usage(disk).free < (2 << 30):
+            problems.append("vLLM needs 2 GiB free for runtime caches at %s" % disk)
+        if "vivesec-vllm" in images and not release_image("vivesec-vllm", images["vivesec-vllm"]):
+            result = run("docker", "info", "-f", "{{.DockerRootDir}}", check=False)
+            root = result.stdout.strip()
+            if result.returncode or not root.startswith("/"):
+                problems.append("cannot determine the vLLM image storage directory")
+                root = "/var/lib/docker"
+            disk = existing_parent(Path(root))
+            model_need = sum(pin["bytes"] for pin in absent) if os.stat(disk).st_dev == os.stat(existing_parent(VLLM_DIR)).st_dev else 0
+            if shutil.disk_usage(disk).free < 2 * VLLM_IMAGE_BYTES + (3 << 30) + model_need:
+                problems.append("vLLM image load and missing models need up to %d GiB free at %s"
+                                % ((2 * VLLM_IMAGE_BYTES + (3 << 30) + model_need) >> 30, disk))
+        problem = embed_change_problem({}, conf)
     else:
-        try:
-            models = ollama_models(conf["MATRIX_OLLAMA_URL"])
-        except InstallError as e:
-            problems.append(str(e))
-    for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL"):
-        if models and not own and model_digest(models, conf[key])[0] is None:
-            problems.append("the shared Ollama has no %s (%s); this kit does not pull models there"
-                            % (conf[key], key))
-    problem = embed_change_problem(models, conf)
+        if own and not container_running(OLLAMA_CONTAINER):
+            log("own Ollama not running yet: the ollama phase starts it with %s, %s (%s)"
+                % (conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"],
+                   "from the release" if pins else "pulled when missing"))
+        else:
+            try:
+                models = ollama_models(conf["MATRIX_OLLAMA_URL"])
+            except InstallError as e:
+                problems.append(str(e))
+        for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL"):
+            if models and not own and model_digest(models, conf[key])[0] is None:
+                problems.append("the shared Ollama has no %s (%s); this kit does not pull models there"
+                                % (conf[key], key))
+        problem = embed_change_problem(models, conf)
     if problem:
         problems.append(problem)
     busy = listening_ports()
-    if own and conf["MATRIX_OLLAMA_PORT"] in busy and not container_running(OLLAMA_CONTAINER):
+    if conf.get("MODEL_SERVER") == "vllm":
+        for key, name in zip(("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT"), VLLM_CONTAINERS):
+            if conf[key] in busy and not container_running(name):
+                problems.append("port %d (%s) is taken by something that is not %s" % (conf[key], key, name))
+    if conf.get("MODEL_SERVER") != "vllm" and own and conf["MATRIX_OLLAMA_PORT"] in busy and not container_running(OLLAMA_CONTAINER):
         problems.append("port %d (MATRIX_OLLAMA_URL) is taken by something that is not %s"
                         % (conf["MATRIX_OLLAMA_PORT"], OLLAMA_CONTAINER))
     for key in PORT_KEYS:
@@ -1506,6 +1973,10 @@ def phase_preflight(conf):
         if key in GRAPH_PORT_KEYS and conf["MATRIX_GRAPH"] == "off":
             continue
         if key == "MATRIX_DECK_RENDER_PORT" and conf["MATRIX_DECK_RENDER"] == "off":
+            continue
+        if key == "MATRIX_VIDEO_PORT" and conf["MATRIX_VIDEO"] == "off":
+            continue
+        if key == "MATRIX_SUPERAGENT_PORT" and conf["MATRIX_SUPERAGENT"] == "off":
             continue
         port, owner = conf[key], PORT_OWNERS[key]
         if port not in busy:
@@ -1538,6 +2009,10 @@ def phase_preflight(conf):
         if conf["MATRIX_WEB_PORT"] in busy and not unit_active(WEB_UNIT):
             problems.append("port %d (MATRIX_WEB_PORT) is taken by something that is not %s"
                             % (conf["MATRIX_WEB_PORT"], WEB_UNIT))
+        port = conf["MATRIX_SUPERAGENT_TLS_PORT"]
+        # The web front already holds it when ViveFlow was on before.
+        if port and port in busy and not (unit_active(WEB_UNIT) and "listen %d ssl" % port in web_conf_installed()):
+            problems.append("port %d (MATRIX_SUPERAGENT_TLS_PORT) is taken by something that is not %s" % (port, WEB_UNIT))
         if conf["MATRIX_WEB_PKI"] == "files":
             for name in ("server.crt", "server.key"):
                 if not (WEB_FILES_PKI / name).is_file():
@@ -1560,8 +2035,7 @@ def phase_preflight(conf):
             log("WARNING ufw is active too: a port reaches the box only when both firewalls let it in")
     if problems:
         raise InstallError("preflight:\n  - " + "\n  - ".join(problems))
-    log("PREFLIGHT_OK kit=%s ollama=%s (%s)" % (json.loads((KIT / "KIT.json").read_text()).get("label"),
-                                                conf["MATRIX_OLLAMA_URL"], conf["MATRIX_OLLAMA"]))
+    log("PREFLIGHT_OK kit=%s model_server=%s" % (info.get("label"), conf.get("MODEL_SERVER", "ollama")))
 
 
 def vault_settings(conf):
@@ -1696,20 +2170,509 @@ def ollama_pull(url, model):
 
 
 def place_release_models(pins, source):
-    """The models a release pins, from the box, from what matrix-usb.sh brought from the stick (or
-    downloaded), else downloaded now from MATRIX_MODEL_SOURCE."""
+    """Place the release's verified model blobs in their server-specific stores."""
+    incoming_used = set()
     for pin in pins:
-        if model_in_place(OLLAMA_DIR, pin):
-            continue
-        if not model_staged(pin):
-            log("OLLAMA_MODEL_DOWNLOAD %s (%d GB) from %s" % (pin["name"], pin["bytes"] >> 30, source))
-            fetch_model(pin, source)
-        log("OLLAMA_MODEL_IMPORT %s (%d GB, every file checked against the kit)" % (pin["name"], pin["bytes"] >> 30))
-        place_model(pin, OLLAMA_INCOMING, OLLAMA_DIR, move=True)
-    shutil.rmtree(OLLAMA_INCOMING, ignore_errors=True)
+        installed, incoming = model_dirs(pin)
+        incoming_used.add(incoming)
+        if not model_in_place(installed, pin):
+            if not model_staged(pin):
+                log("%s_MODEL_DOWNLOAD %s (%d GB) from %s" %
+                    ("VLLM" if is_huggingface(pin) else "OLLAMA", pin["name"], pin["bytes"] >> 30, source))
+                fetch_model(pin, source)
+            log("%s_MODEL_IMPORT %s (%d GB, every file checked against the kit)" %
+                ("VLLM" if is_huggingface(pin) else "OLLAMA", pin["name"], pin["bytes"] >> 30))
+            place_model(pin, incoming, installed, move=True)
+        if is_huggingface(pin):
+            try:
+                vllm_models.materialize(pin, installed)
+            except vllm_models.ModelStoreError as exc:
+                raise InstallError("vLLM model store: %s" % exc) from exc
+    for incoming in incoming_used:
+        shutil.rmtree(incoming, ignore_errors=True)
+
+
+def vllm_container_spec(conf, served, pin):
+    """The tested vLLM arguments, with the model's manifest-pinned tree mounted read-only."""
+    if (served not in vllm_models.MODELS or pin.get("name") != vllm_models.pin_name(vllm_models.MODELS[served])
+            or pin.get("manifest") != model_manifest(pin["name"])):
+        raise InstallError("the vLLM model does not match the pinned release model %r" % served)
+    embed = served == "bge-m3"
+    name = "vivesec-vllm-embed" if embed else "vivesec-vllm-llm"
+    mount = "/models/bge-m3" if embed else "/models/Qwen4-35B-A3B-NVFP4"
+    try:
+        folder = vllm_models.model_dir(pin, VLLM_DIR)
+    except (ValueError, KeyError) as exc:
+        raise InstallError("invalid vLLM model pin: %s" % exc) from exc
+    args = ["--device", "nvidia.com/gpu=all", "--ipc=host", "-e", "HF_HUB_OFFLINE=1",
+            "-e", "VLLM_NO_USAGE_STATS=1", "-v", "%s:%s:ro" % (folder.as_posix(), mount),
+            "-v", "%s:/root/.cache" % (VLLM_DIR / "cache" / name).as_posix()]
+    if not embed:
+        args += ["-e", "VLLM_USE_RUST_FRONTEND=1"]
+    command = [mount, "--served-model-name", served, "--host", "127.0.0.1", "--port",
+               str(conf["MATRIX_EMBED_PORT"] if embed else conf["MATRIX_LLM_PORT"]),
+               "--gpu-memory-utilization", conf["MATRIX_EMBED_MEMORY"] if embed else conf["MATRIX_LLM_MEMORY"]]
+    if embed:
+        command += ["--no-enable-prefix-caching"]
+    else:
+        command += ["--trust-remote-code", "--enable-prefix-caching", "--disable-flashinfer-autotune",
+                    "--reasoning-parser", "qwen4", "--tool-call-parser", "qwen4",
+                    "--max-model-len", str(conf["MATRIX_LLM_MAX_LEN"]),
+                    "--max-num-seqs", str(conf["MATRIX_LLM_MAX_SEQS"]), "--max-num-batched-tokens", "8192",
+                    "--scheduling-policy", "priority", "--kv-cache-dtype", "nvfp4",
+                    "--attention-config.indexer_kv_dtype", "fp8",
+                    "--structured-outputs-config", '{"backend":"xgrammar","disable_any_whitespace":true}',
+                    "--speculative-config", '{"method":"mtp","draft_sample_method":"probabilistic",'
+                    '"rejection_sample_method":"standard","num_speculative_tokens":3,'
+                    '"index_share_for_mtp_iteration":true}']
+    return name, args, tuple(command)
+
+
+VLLM_UNIT = "vivesec-matrix-vllm.service"
+VLLM_WATCH_UNIT = "vivesec-matrix-vllm-watch.service"
+VLLM_WATCH_TIMER = "vivesec-matrix-vllm-watch.timer"
+
+
+def vllm_start_unit(conf):
+    # One supervisor owns both restart=no containers; bounded systemd retries avoid a crash storm.
+    # No ExecStop: Ubuntu's unattended upgrades restart services whose libraries changed (needrestart), and a
+    # restarted supervisor finds the running pair and only goes on watching it. The installer stops the containers itself.
+    return """[Unit]
+Description=Matrix AI vLLM ordered startup and supervision
+Requires=docker.service
+After=docker.service
+StartLimitIntervalSec=1800
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I -B {script} --embed-port {embed} --llm-port {llm} --wait {wait}
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
+""".format(script=(OPT / "vllm" / "start.py").as_posix(), embed=conf["MATRIX_EMBED_PORT"],
+           llm=conf["MATRIX_LLM_PORT"], wait=conf["MATRIX_VLLM_START_WAIT"])
+
+
+def vllm_probes(conf, llm_url=None, embedding_url=None):
+    """Check both served names and the measured text, JSON-schema, tool-call and embedding interfaces."""
+    llm = llm_url or "http://127.0.0.1:%d" % conf["MATRIX_LLM_PORT"]
+    embed = "http://127.0.0.1:%d" % conf["MATRIX_EMBED_PORT"]
+
+    def request(url, payload=None):
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        status, body = http_status(url, timeout=120, method="GET" if data is None else "POST",
+                                   headers={} if data is None else {"Content-Type": "application/json"}, body=data)
+        if status != 200:
+            raise InstallError("vLLM probe %s failed (%s): %s" % (url, status, body[:300]))
+        try:
+            result = json.loads(body)
+            if not isinstance(result, dict):
+                raise ValueError("not an object")
+            return result
+        except (ValueError, TypeError) as exc:
+            raise InstallError("vLLM probe %s returned invalid JSON" % url) from exc
+
+    for url, name in ((embed, "bge-m3"), (llm, "qwen4:35b-a3b")):
+        data = request(url + "/v1/models").get("data")
+        if not isinstance(data, list) or not any(isinstance(item, dict) and item.get("id") == name for item in data):
+            raise InstallError("vLLM %s does not list %s" % (url, name))
+    common = {"model": "qwen4:35b-a3b", "messages": [{"role": "user", "content": "Respond briefly."}],
+              "chat_template_kwargs": {"enable_thinking": False}, "temperature": 0}
+    reply = request(llm + "/v1/chat/completions", dict(common, max_tokens=1))
+    try:
+        if not isinstance(reply["choices"][0]["message"], dict):
+            raise ValueError("message is not an object")
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise InstallError("vLLM one-token chat returned an invalid response") from exc
+    schema = {"type": "object", "properties": {"ok": {"type": "boolean"}},
+              "required": ["ok"], "additionalProperties": False}
+    reply = request(llm + "/v1/chat/completions", dict(common, max_tokens=64,
+                    response_format={"type": "json_schema", "json_schema":
+                                     {"name": "probe", "strict": True, "schema": schema}}))
+    try:
+        content = json.loads(reply["choices"][0]["message"]["content"])
+        if not isinstance(content, dict) or set(content) != {"ok"} or type(content["ok"]) is not bool:
+            raise ValueError("response does not match schema")
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise InstallError("vLLM JSON-schema probe returned an invalid response") from exc
+    tool = {"type": "function", "function": {"name": "probe", "description": "Report the state.", "parameters": schema}}
+    reply = request(llm + "/v1/chat/completions", dict(common, max_tokens=256, tools=[tool], tool_choice="required"))
+    try:
+        function = reply["choices"][0]["message"]["tool_calls"][0]["function"]
+        if function["name"] != "probe" or not isinstance(json.loads(function["arguments"]), dict):
+            raise ValueError("not a call of the offered tool")
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise InstallError("vLLM tool-call probe returned an invalid response") from exc
+    result = request((embedding_url or embed) + "/v1/embeddings", {"model": "bge-m3", "input": ["probe"]})
+    try:
+        vectors = result["data"]
+        vector = vectors[0]["embedding"]
+        if (len(vectors) != 1 or vectors[0].get("index") != 0 or len(vector) != 1024
+                or any(type(value) not in (int, float) or not math.isfinite(value) for value in vector)):
+            raise ValueError("invalid vector")
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError) as exc:
+        raise InstallError("vLLM embedding probe did not return one 1024-dimensional vector") from exc
+
+
+VLLM_CONTAINERS = ("vivesec-vllm-embed", "vivesec-vllm-llm")
+VLLM_SPEC_LABEL = "com.vivesec.model-spec"
+VLLM_IMAGE_BYTES = 28 << 30
+
+
+def vllm_trace():
+    if any((UNIT_DIR / unit).exists() for unit in (VLLM_UNIT, VLLM_WATCH_UNIT, VLLM_WATCH_TIMER)):
+        return True
+    # Read the local Docker inventory without adding commands to the unchanged Ollama-only path.
+    endpoint = os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock")
+    if not endpoint.startswith("unix://"):
+        raise InstallError("the Spark model server needs a local Docker endpoint")
+    path = endpoint[len("unix://"):]
+    if not Path(path).exists():
+        return False
+    connection = http.client.HTTPConnection("localhost", timeout=10)
+    try:
+        connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.sock.settimeout(10)
+        connection.sock.connect(path)
+        filters = urllib.parse.quote(json.dumps({"name": list(VLLM_CONTAINERS)}))
+        connection.request("GET", "/containers/json?all=1&filters=" + filters)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise InstallError("cannot inspect the local Docker inventory")
+        rows = json.loads(response.read())
+        return any(name.lstrip("/") in VLLM_CONTAINERS for row in rows for name in row.get("Names", []))
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise InstallError("cannot inspect vLLM containers: %s" % exc) from exc
+    finally:
+        connection.close()
+
+
+def inspect_container(name):
+    result = run("docker", "container", "inspect", name, check=False)
+    if result.returncode:
+        if "No such" not in result.stderr:
+            raise InstallError("cannot inspect %s: %s" % (name, result.stderr[-600:]))
+        return None
+    try:
+        return json.loads(result.stdout)[0]
+    except (ValueError, IndexError, TypeError) as exc:
+        raise InstallError("cannot read the state of %s" % name) from exc
+
+
+def restore_deleted_container(name, info):
+    """Final cleanup can be interrupted after a delete; recreate the exact saved Docker configuration."""
+    endpoint = os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock")
+    if not endpoint.startswith("unix://"):
+        raise InstallError("model recovery requires a local Docker endpoint")
+    config = dict(info["Config"], Image=info["Image"], HostConfig=info["HostConfig"])
+    connection = http.client.HTTPConnection("localhost", timeout=30)
+    try:
+        connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.sock.settimeout(30)
+        connection.sock.connect(endpoint[len("unix://"):])
+        connection.request("POST", "/containers/create?name=" + urllib.parse.quote(name, safe=""),
+                           body=json.dumps(config).encode("utf-8"), headers={"Content-Type": "application/json"})
+        response = connection.getresponse()
+        body = response.read()
+        if response.status != 201:
+            raise InstallError("recreating %s failed (%d): %s" % (name, response.status, body[:600]))
+    except (OSError, http.client.HTTPException) as exc:
+        raise InstallError("recreating %s failed: %s" % (name, exc)) from exc
+    finally:
+        connection.close()
+
+
+def vllm_signature(image, args, command, pin):
+    return hashlib.sha256(json.dumps([image, args, command, pin["sha256"]], separators=(",", ":")).encode()).hexdigest()
+
+
+def vllm_matches(info, image, args, command, signature):
+    if not info:
+        return False
+    config, host = info.get("Config", {}), info.get("HostConfig", {})
+    environment = [args[i + 1] for i, arg in enumerate(args) if arg == "-e"]
+    binds = [args[i + 1] for i, arg in enumerate(args) if arg == "-v"]
+    return (info.get("State", {}).get("Running") is True and info.get("Image") == image
+            and (config.get("Labels") or {}).get(VLLM_SPEC_LABEL) == signature
+            and config.get("Cmd") == list(command) and set(environment) <= set(config.get("Env") or [])
+            and sorted(host.get("Binds") or []) == sorted(binds) and host.get("NetworkMode") == "host"
+            and host.get("IpcMode") == "host" and host.get("RestartPolicy", {}).get("Name") == "no")
+
+
+def memory_info():
+    try:
+        rows = dict((line.split(":", 1)[0], int(line.split()[1]) * 1024)
+                    for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith(("MemTotal:", "MemAvailable:")))
+        return rows["MemTotal"], rows["MemAvailable"]
+    except (OSError, ValueError, KeyError) as exc:
+        raise InstallError("cannot determine the Spark's available unified memory") from exc
+
+
+def existing_parent(path):
+    path = Path(path)
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def check_vllm_memory(conf):
+    total, available = memory_info()
+    needed = math.ceil(total * float(Decimal(conf["MATRIX_EMBED_MEMORY"]) + Decimal(conf["MATRIX_LLM_MEMORY"]))) + (2 << 30)
+    log("VLLM_MEMORY available=%d MiB needed=%d MiB" % (available >> 20, needed >> 20))
+    if available < needed:
+        raise InstallError("not enough free unified memory for both vLLM servers (%d MiB needed, %d MiB available); "
+                           "stop other model users first" % (needed >> 20, available >> 20))
+
+
+def wait_vllm(name, port, seconds):
+    initial = run("docker", "inspect", "-f", "{{.State.Running}} {{.RestartCount}}", name, check=False)
+    fields = initial.stdout.strip().split()
+    if initial.returncode or len(fields) != 2 or fields[0] != "true" or not fields[1].isdigit():
+        raise InstallError("%s exited before readiness\n%s" % (name, vllm_logs(name)))
+    restarts = fields[1]
+    def ready():
+        result = run("docker", "inspect", "-f", "{{.State.Running}} {{.RestartCount}}", name, check=False)
+        if result.returncode or result.stdout.strip().split() != ["true", restarts]:
+            raise InstallError("%s exited or restarted during readiness\n%s" % (name, vllm_logs(name)))
+        return http_status("http://127.0.0.1:%d/health" % port)[0] == 200
+    try:
+        wait_for(ready, seconds, name)
+    except InstallError as exc:
+        raise InstallError("%s\n%s" % (exc, vllm_logs(name))) from exc
+
+
+def vllm_logs(name):
+    result = run("docker", "logs", "--tail", "30", name, check=False)
+    return (result.stdout + result.stderr)[-2000:]
+
+
+class ModelSwitch:
+    """Keep old containers and supervisor files until the entire replacement passed its probes."""
+    def __init__(self):
+        self.old = {name: inspect_container(name) for name in (OLLAMA_CONTAINER,) + VLLM_CONTAINERS}
+        self.units = (VLLM_UNIT, VLLM_WATCH_UNIT, VLLM_WATCH_TIMER)
+        self.active = {unit: unit_active(unit) for unit in self.units}
+        self.enabled = {unit: unit_enabled(unit) for unit in self.units}
+        self.files = {}
+        for path in [UNIT_DIR / unit for unit in self.units] + [OPT / "vllm" / "start.py"]:
+            self.files[path] = (path.read_bytes(), stat.S_IMODE(path.stat().st_mode)) if path.is_file() else None
+        self.parked = {}
+        self.created = set()
+        self.touched_ollama = False
+        self.stopped = False
+
+    def stop_unit(self):
+        self.stopped = True
+        for unit in self.units:
+            if self.active[unit] or (UNIT_DIR / unit).exists():
+                run("systemctl", "stop", unit)
+            if self.enabled[unit]:
+                run("systemctl", "disable", unit)
+
+    def park(self, name):
+        if self.old[name]:
+            previous = name + "-prev-" + secrets.token_hex(6)
+            self.parked[name] = previous
+            run("docker", "rename", name, previous)
+            run("docker", "update", "--restart", "no", previous)
+            run("docker", "stop", "-t", "30", previous)
+
+    def stop_ollama(self):
+        if self.old[OLLAMA_CONTAINER]:
+            self.touched_ollama = True
+            run("docker", "update", "--restart", "no", OLLAMA_CONTAINER)
+            run("docker", "stop", "-t", "30", OLLAMA_CONTAINER)
+
+    def rollback(self):
+        errors = []
+        def attempt(action):
+            try:
+                action()
+            except BaseException as exc:
+                errors.append(str(exc))
+        if self.stopped:
+            for unit in self.units:
+                attempt(lambda unit=unit: run("systemctl", "stop", unit, check=False))
+                attempt(lambda unit=unit: run("systemctl", "disable", unit, check=False))
+        def remove_new(name):
+            result = run("docker", "rm", "-f", name, check=False)
+            if result.returncode and "No such" not in result.stderr:
+                raise InstallError("cannot remove replacement %s: %s" % (name, result.stderr[-600:]))
+        for name in self.created:
+            attempt(lambda name=name: remove_new(name))
+        def unpark(name, previous):
+            if inspect_container(previous):
+                run("docker", "rename", previous, name)
+            elif not inspect_container(name):
+                restore_deleted_container(name, self.old[name])
+        for name, previous in self.parked.items():
+            attempt(lambda name=name, previous=previous: unpark(name, previous))
+        if self.stopped:
+            for path, saved in self.files.items():
+                if saved:
+                    attempt(lambda path=path, saved=saved: write_file(path, saved[0].decode("utf-8"), saved[1]))
+                else:
+                    attempt(lambda path=path: path.unlink(missing_ok=True))
+            attempt(lambda: run("systemctl", "daemon-reload"))
+        for name in (OLLAMA_CONTAINER,) + VLLM_CONTAINERS:
+            info = self.old[name]
+            if info and (name in self.parked or name in VLLM_CONTAINERS and self.stopped or name == OLLAMA_CONTAINER and self.touched_ollama):
+                if name in VLLM_CONTAINERS and name not in self.parked:
+                    def restore_missing(name=name, info=info):
+                        if not inspect_container(name):
+                            restore_deleted_container(name, info)
+                    attempt(restore_missing)
+                policy = info["HostConfig"]["RestartPolicy"]
+                restart = policy["Name"] or "no"
+                if restart == "on-failure" and policy.get("MaximumRetryCount"):
+                    restart += ":%d" % policy["MaximumRetryCount"]
+                attempt(lambda name=name, restart=restart: run("docker", "update", "--restart", restart, name))
+                if info["State"]["Running"]:
+                    attempt(lambda name=name: run("docker", "start", name))
+                    if name in VLLM_CONTAINERS:
+                        cmd = info["Config"].get("Cmd") or []
+                        if "--port" in cmd:
+                            attempt(lambda name=name, cmd=cmd: wait_vllm(name, int(cmd[cmd.index("--port") + 1]), 600))
+                else:
+                    attempt(lambda name=name: run("docker", "stop", "-t", "30", name))
+        if self.stopped:
+            for unit in self.units:
+                if self.enabled[unit]:
+                    attempt(lambda unit=unit: run("systemctl", "enable", unit))
+                if self.active[unit]:
+                    attempt(lambda unit=unit: run("systemctl", "start", unit))
+        log("MODEL_SERVER_ROLLED_BACK" + ("; recovery errors: " + "; ".join(errors) if errors else ""))
+        return errors
+
+    def commit(self):
+        for previous in self.parked.values():
+            run("docker", "rm", previous)
+
+
+def install_vllm_unit(conf):
+    write_file(OPT / "vllm" / "start.py", (HERE / "vllm_start.py").read_text(encoding="utf-8"), 0o755)
+    write_file(UNIT_DIR / VLLM_UNIT, vllm_start_unit(conf))
+    for unit in (VLLM_WATCH_UNIT, VLLM_WATCH_TIMER):
+        (UNIT_DIR / unit).unlink(missing_ok=True)
+    run("systemctl", "daemon-reload")
+    # systemd answers 1 for a unit it has never loaded: the first installation.
+    run("systemctl", "reset-failed", VLLM_UNIT, check=False)
+    run("systemctl", "enable", VLLM_UNIT)
+    run("systemctl", "start", VLLM_UNIT)
+    if not unit_active(VLLM_UNIT) or not unit_enabled(VLLM_UNIT):
+        raise InstallError("the vLLM supervisor did not start or is not enabled")
+
+
+def phase_vllm(conf):
+    transaction = None
+    try:
+        transaction = ModelSwitch()
+        if not ollama_cdi_ready():
+            raise InstallError("vLLM needs the GPU as a CDI device (nvidia.com/gpu=all)")
+        info = kit_info()
+        pins = kit_models(info)
+        selected = []
+        for served in ("bge-m3", "qwen4:35b-a3b"):
+            pin = next((pin for pin in pins if pin["name"] == vllm_models.pin_name(vllm_models.MODELS[served])), None)
+            if pin is None:
+                raise InstallError("KIT.json lacks the pinned vLLM model " + served)
+            selected.append((served, pin))
+        if conf["MATRIX_GEN_MODEL"] != "qwen4:35b-a3b":
+            raise InstallError("a vLLM kit must select generation_model=qwen4:35b-a3b")
+        problem = embed_change_problem({}, conf)
+        if problem:
+            raise InstallError(problem)
+        place_release_models(pins, conf["MATRIX_MODEL_SOURCE"])
+        image_id = kit_images(info).get("vivesec-vllm")
+        image = release_image("vivesec-vllm", image_id) if image_id else None
+        if not image:
+            raise InstallError("the release's vivesec-vllm image is not loaded")
+        specs = []
+        for served, pin in selected:
+            name, args, command = vllm_container_spec(conf, served, pin)
+            specs.append((name, args, command, vllm_signature(image, args, command, pin)))
+        reuse = all(vllm_matches(transaction.old[name], image, args, command, signature)
+                    for name, args, command, signature in specs)
+        unit_same = ((UNIT_DIR / VLLM_UNIT).is_file() and (UNIT_DIR / VLLM_UNIT).read_text(encoding="utf-8") == vllm_start_unit(conf)
+                     and (OPT / "vllm" / "start.py").is_file()
+                     and (OPT / "vllm" / "start.py").read_bytes() == (HERE / "vllm_start.py").read_bytes()
+                     and transaction.active[VLLM_UNIT] and transaction.enabled[VLLM_UNIT])
+        if not reuse or not unit_same:
+            transaction.stop_unit()
+        transaction.stop_ollama()
+        if not reuse:
+            for name in VLLM_CONTAINERS:
+                transaction.park(name)
+            check_vllm_memory(conf)
+            for name, args, command, signature in specs:
+                (VLLM_DIR / "cache" / name).mkdir(parents=True, exist_ok=True)
+                transaction.created.add(name)
+                run("docker", "run", "-d", "--name", name, "--network", "host", "--restart", "no",
+                    "--label", VLLM_SPEC_LABEL + "=" + signature, *args, image, *command)
+                port = conf["MATRIX_EMBED_PORT"] if name == VLLM_CONTAINERS[0] else conf["MATRIX_LLM_PORT"]
+                wait_vllm(name, port, conf["MATRIX_VLLM_START_WAIT"])
+        else:
+            for name, port in zip(VLLM_CONTAINERS, (conf["MATRIX_EMBED_PORT"], conf["MATRIX_LLM_PORT"])):
+                # A release whose unit still had an ExecStop stopped the pair with it: start the kept containers in order.
+                if transaction.stopped:
+                    run("docker", "start", name)
+                wait_vllm(name, port, conf["MATRIX_VLLM_START_WAIT"])
+        vllm_probes(conf)
+        if not reuse or not unit_same:
+            install_vllm_unit(conf)
+        if container_running(OLLAMA_CONTAINER):
+            raise InstallError("Ollama must remain stopped while vLLM serves")
+        transaction.commit()
+        log("VLLM_OK ordered embedding and generation servers; Ollama parked, models kept")
+    except BaseException as exc:
+        errors = transaction.rollback() if transaction else []
+        raise InstallError("vLLM switch failed: %s%s" % (exc, "; recovery errors: " + "; ".join(errors) if errors else "")) from exc
 
 
 def phase_ollama(conf):
+    if conf.get("MODEL_SERVER") == "vllm":
+        phase_vllm(conf)
+        return
+    if not vllm_trace():
+        phase_ollama_legacy(conf)
+        return
+    transaction = None
+    try:
+        transaction = ModelSwitch()
+        transaction.stop_unit()
+        for name in VLLM_CONTAINERS:
+            if transaction.old[name]:
+                run("docker", "update", "--restart", "no", name)
+                run("docker", "stop", "-t", "30", name)
+        transaction.park(OLLAMA_CONTAINER)
+        if conf["MATRIX_OLLAMA"] == "own":
+            transaction.created.add(OLLAMA_CONTAINER)
+        phase_ollama_legacy(conf)
+        if conf["MATRIX_OLLAMA"] == "shared":
+            models = ollama_models(conf["MATRIX_OLLAMA_URL"])
+            if not all(model_digest(models, conf[key])[0] for key in ("MATRIX_EMBED_MODEL", "MATRIX_GEN_MODEL")):
+                raise InstallError("the shared Ollama lacks the configured models")
+            problem = embed_change_problem(models, conf)
+            if problem:
+                raise InstallError(problem)
+        for unit in transaction.units:
+            (UNIT_DIR / unit).unlink(missing_ok=True)
+        run("systemctl", "daemon-reload")
+        for name in VLLM_CONTAINERS:
+            if transaction.old[name]:
+                run("docker", "rm", name)
+        transaction.commit()
+        log("OLLAMA_SWITCH_OK vLLM disabled and removed; all model stores kept")
+    except BaseException as exc:
+        errors = transaction.rollback() if transaction else []
+        raise InstallError("Ollama switch failed: %s%s" % (exc, "; recovery errors: " + "; ".join(errors) if errors else "")) from exc
+
+
+def phase_ollama_legacy(conf):
     if conf["MATRIX_OLLAMA"] == "shared":
         if run("docker", "container", "inspect", OLLAMA_CONTAINER, check=False).returncode == 0:
             # Its models stay in OLLAMA_DIR for a later switch back.
@@ -1804,11 +2767,8 @@ def machine_dirs(conf):
     ensure_key(ROOT / "secrets" / "rag-api-key")
     ensure_key(ROOT / "secrets" / "tunnel-forward.key")
     ensure_key(relay_key())
-    models = ollama_models(conf["MATRIX_OLLAMA_URL"])
-    name, digest = model_digest(models, conf["MATRIX_EMBED_MODEL"])
-    write_file(EMBED_RECORD, json.dumps({"model": name, "digest": digest,
-                                         "recorded": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n",
-               0o600)
+    models = {} if conf.get("MODEL_SERVER") == "vllm" else ollama_models(conf["MATRIX_OLLAMA_URL"])
+    name, digest = write_embed_record(models, conf)
     log("DIRS_OK %s (embedding model %s %s)" % (ROOT, name, digest[:12]))
 
 
@@ -1888,11 +2848,229 @@ def phase_render(conf):
     log("DECK_RENDER_OK %s 127.0.0.1:%d" % (image, conf["MATRIX_DECK_RENDER_PORT"]))
 
 
+def video_key(instance):
+    return instance_root(instance) / "secrets" / "video.key"
+
+
+def video_data(instance):
+    return instance_root(instance) / "video"
+
+
+def video_env_file(instance):
+    return instance_root(instance) / "secrets" / "video.env"
+
+
+def prepare_video_files(instance):
+    """Keep the secret root-only and the index private to UID 65534 and root."""
+    root = instance_root(instance)
+    if (root / "secrets").is_symlink() or not (root / "secrets").is_dir():
+        raise InstallError("video: run the dirs phase for instance %s first" % instance["id"])
+    key = video_key(instance)
+    if not key.exists() and not key.is_symlink():
+        ensure_key(key)
+    try:
+        info = os.lstat(key)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0:
+            raise InstallError("video key must be a root-owned regular file")
+        fd = os.open(key, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            value = os.read(fd, 128).decode("ascii").strip()
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+    except (OSError, UnicodeError) as exc:
+        raise InstallError("cannot read the private video key") from exc
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise InstallError("video key is invalid; refusing to replace it")
+    # Docker reads this file; neither the key nor its value is passed as an argument.
+    write_file(video_env_file(instance), "VIDEO_KEY=" + value + "\n", 0o600, owner=(0, 0))
+    data = video_data(instance)
+    try:
+        data.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(data, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, 65534):
+                raise InstallError("video data folder has an unexpected owner or type")
+            os.fchmod(fd, 0o700)
+            os.fchown(fd, 65534, 65534)
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        raise InstallError("cannot prepare the private video data directory") from exc
+
+
+def video_args(conf):
+    """Arguments passed to Docker. Ingress is the host loopback proxy, not a Docker bridge."""
+    instance = video_instance(conf)
+    if instance is None:
+        raise InstallError("video is off")
+    max_bytes, max_seconds = video_limits(conf)
+    return ["--network", "none", "--restart", "unless-stopped",
+            "--user", "65534:65534", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=2g",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--memory", str(VIDEO_MEMORY), "--cpus", str(conf["MATRIX_VIDEO_THREADS"]),
+            "--pids-limit", "512", "--mount", "type=bind,src=%s,dst=/data" % video_data(instance),
+            "--env-file", str(video_env_file(instance)), "-e", "VIDEO_HOST=127.0.0.1",
+            "-e", "VIDEO_PORT=8087", "-e", "VIDEO_THREADS=%s" % conf["MATRIX_VIDEO_THREADS"],
+            "-e", "VIDEO_MAX_BYTES=%d" % max_bytes, "-e", "VIDEO_MAX_SECONDS=%d" % max_seconds]
+
+
+def video_proxy_unit(conf):
+    vault = ("Requires=%s\nAfter=%s\n" % (VAULT_UNIT, VAULT_UNIT)) if conf["MATRIX_VAULT"] == "on" else ""
+    return """[Unit]
+Description=Matrix video loopback ingress to the isolated container
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+{vault}
+[Service]
+ExecStart=/usr/bin/python3 -S -B {proxy} {port}
+Restart=always
+RestartSec=2
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+# Namespace entry, then the change to an unprivileged user; nothing else.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SETUID CAP_SETGID CAP_KILL
+
+[Install]
+WantedBy=multi-user.target docker.service
+""".format(vault=vault, proxy=VIDEO_PROXY, port=conf["MATRIX_VIDEO_PORT"])
+
+
+def build_video_image():
+    if not (KIT / "ui-output.tgz").is_file() or kit_images(kit_info()):
+        raise InstallError("video image can be built only from a source kit")
+    problem = video_build_space_problem()
+    if problem:
+        raise InstallError(problem)
+    run("docker", "build", "-f", str(SRC / "video_service" / "Dockerfile"), "-t",
+        VIDEO_IMAGE + ":latest", str(SRC), capture=False)
+
+
+def phase_video(conf):
+    unit_path = UNIT_DIR / VIDEO_UNIT
+    dropin = UNIT_DIR / (VIDEO_UNIT + ".d") / VAULT_DROPIN
+    record = ROOT / "state" / "video-instance"
+    if conf["MATRIX_VIDEO"] == "off":
+        if unit_path.exists():
+            run("systemctl", "disable", "--now", VIDEO_UNIT, check=False)
+            unit_path.unlink(missing_ok=True)
+            run("systemctl", "daemon-reload", check=False)
+        VIDEO_PROXY.unlink(missing_ok=True)
+        dropin.unlink(missing_ok=True)
+        if run("docker", "container", "inspect", VIDEO_CONTAINER, check=False).returncode == 0:
+            run("docker", "stop", "-t", "30", VIDEO_CONTAINER, check=False)
+            run("docker", "rm", VIDEO_CONTAINER)
+        old = record.read_text().strip() if record.is_file() else ""
+        folders = {video_data(item) for item in all_instances(conf)
+                   if video_data(item).is_dir() and not video_data(item).is_symlink()}
+        if old == MAIN or (INSTANCE_ID.fullmatch(old) and old not in RESERVED_INSTANCE_IDS):
+            folders.add(ROOT / "video" if old == MAIN else ROOT / "instances" / old / "video")
+        for folder in sorted(folders):
+            log("VIDEO_OFF data kept at %s; after confirming it is no longer needed: sudo rm -rf -- %s" %
+                (folder, shlex.quote(str(folder))))
+        if not folders:
+            log("VIDEO_OFF no video data folder found")
+        return
+    problem = video_clamav_problem(conf)
+    if problem:
+        raise InstallError(problem)
+    if KIT.resolve() != INSTALLED_KIT.resolve():
+        raise InstallError("video requires the installed kit at /opt/vivesec-matrix-kit for rollback cleanup")
+    info = kit_info()
+    images = kit_images(info)
+    if images:
+        if info.get("video_image") is not True or VIDEO_IMAGE not in images:
+            raise InstallError("MATRIX_VIDEO requires a release kit with KIT.json video_image=true")
+        local = release_image(VIDEO_IMAGE, images[VIDEO_IMAGE])
+        if not local:
+            raise InstallError("the release video image is not loaded")
+        run("docker", "tag", local, VIDEO_IMAGE + ":latest")
+    else:
+        build_video_image()
+    instance = video_instance(conf)
+    prepare_video_files(instance)
+    proxy_source = SRC / "scripts" / "spark" / "video_proxy.py"
+    if not proxy_source.is_file():
+        raise InstallError("video proxy is missing from this kit")
+    previous_proxy = VIDEO_PROXY.read_text(encoding="utf-8") if VIDEO_PROXY.is_file() else None
+    write_file(VIDEO_PROXY, proxy_source.read_text(encoding="utf-8"), 0o755)
+    previous_unit = unit_path.read_text(encoding="utf-8") if unit_path.is_file() else None
+    previous_dropin = dropin.read_text(encoding="utf-8") if dropin.is_file() else None
+    if conf["MATRIX_VAULT"] == "on":
+        write_file(dropin, vault_dropin_text())
+    else:
+        dropin.unlink(missing_ok=True)
+    parked = None
+    old_exists = run("docker", "container", "inspect", VIDEO_CONTAINER, check=False).returncode == 0
+    try:
+        if old_exists:
+            name = VIDEO_CONTAINER + "-prev-" + time.strftime("%Y%m%d-%H%M%S")
+            run("docker", "rename", VIDEO_CONTAINER, name)
+            parked = name
+            run("docker", "stop", "-t", "30", parked)
+        # Install the rollback watcher before creating a restartable container. A killed
+        # installer must not leave a container without anything watching the installed kit.
+        write_file(unit_path, video_proxy_unit(conf))
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", VIDEO_UNIT)
+        run("systemctl", "restart", VIDEO_UNIT)
+        run("docker", "run", "-d", "--name", VIDEO_CONTAINER, *video_args(conf), VIDEO_IMAGE + ":latest")
+        wait_for(lambda: http_status("http://127.0.0.1:%d/health" % conf["MATRIX_VIDEO_PORT"], timeout=10)[0] == 200,
+                 600, VIDEO_CONTAINER)
+    except BaseException:
+        removed = True
+        if not old_exists or parked:
+            run("docker", "stop", "-t", "30", VIDEO_CONTAINER, check=False)
+            result = run("docker", "rm", VIDEO_CONTAINER, check=False)
+            removed = result.returncode == 0 or run(
+                "docker", "container", "inspect", VIDEO_CONTAINER, check=False).returncode != 0
+        if parked and removed:
+            run("docker", "rename", parked, VIDEO_CONTAINER, check=False)
+            run("docker", "start", VIDEO_CONTAINER, check=False)
+        elif parked:
+            log("WARNING video rollback could not remove the new container; the previous container remains parked")
+        if previous_proxy is None:
+            VIDEO_PROXY.unlink(missing_ok=True)
+        else:
+            write_file(VIDEO_PROXY, previous_proxy, 0o755)
+        if previous_unit is None:
+            run("systemctl", "disable", "--now", VIDEO_UNIT, check=False)
+            unit_path.unlink(missing_ok=True)
+        else:
+            write_file(unit_path, previous_unit)
+        if previous_dropin is None:
+            dropin.unlink(missing_ok=True)
+        else:
+            write_file(dropin, previous_dropin)
+        run("systemctl", "daemon-reload", check=False)
+        if previous_unit is not None:
+            run("systemctl", "restart", VIDEO_UNIT, check=False)
+        raise
+    if parked:
+        run("docker", "rm", parked, check=False)
+    if record.is_file():
+        old = record.read_text().strip()
+        if old != instance["id"] and (old == MAIN or
+                                     (INSTANCE_ID.fullmatch(old) and old not in RESERVED_INSTANCE_IDS)):
+            folder = ROOT / "video" if old == MAIN else ROOT / "instances" / old / "video"
+            log("VIDEO_MOVED old data kept at %s; delete manually when no longer needed" % folder)
+    write_file(record, instance["id"] + "\n", 0o600)
+    log("VIDEO_OK instance=%s loopback=127.0.0.1:%d data=%s" %
+        (instance["id"], conf["MATRIX_VIDEO_PORT"], video_data(instance)))
+
+
 AUTH_UID = (10001, 10001)
 IDENTITY_AUDIENCE = "vivesec-aibox-adapter"
 LINK_KEY = "link.key"
 # The Matrix adapter's key for /auth/link/principal (its scheduled runs; AUTH_PRINCIPAL_APPS=main).
 PRINCIPAL_KEY = "principal.key"
+VIVEFLOW_KEY = "viveflow.key"
 LOCAL_PREFIX = "/storage/local"
 ENTITLEMENTS_MOUNT = "/run/aibox-entitlements"
 RELAY_KEY_MOUNT = "/run/aibox-matrix/relay.key"
@@ -1912,7 +3090,11 @@ def auth_app_env(conf):
     """The apps of the sign-in service: the Matrix (main) and every further instance, each its own app
     with its own members, roles and rooms. Only the paired one links ViVeSecBox users (the link key)."""
     paired = paired_instance(conf)
-    return {"AUTH_APPS": ",".join(instance["id"] for instance in all_instances(conf)),
+    viveflow = conf["MATRIX_SUPERAGENT"] == "on"
+    return {"AUTH_VIVEFLOW_URL": superagent_url(conf) if viveflow else "",
+            "AUTH_VIVEFLOW_KEY_FILE": "/data/auth/" + VIVEFLOW_KEY if viveflow else "",
+            "AUTH_VIVEFLOW_PORT": str(conf["MATRIX_SUPERAGENT_TLS_PORT"] or 0),
+            "AUTH_APPS": ",".join(instance["id"] for instance in all_instances(conf)),
             # Empty overrides what an older container had (auth_deploy.py keeps unset AUTH_* lines).
             "AUTH_PAIRED_APPS": paired["id"] if paired else "",
             "AUTH_LINK_KEY_FILE": "/data/auth/" + LINK_KEY if paired else "",
@@ -1935,6 +3117,14 @@ def phase_auth(conf):
     if apps["AUTH_LINK_KEY_FILE"]:
         ensure_key(auth_dir / LINK_KEY, AUTH_UID)
     ensure_key(auth_dir / PRINCIPAL_KEY, AUTH_UID)
+    if conf["MATRIX_SUPERAGENT"] == "on":
+        # The sign-in service writes ViveFlow's accounts and opens its sessions (auth_service/viveflow.py).
+        (ROOT / "secrets").mkdir(mode=0o700, exist_ok=True)
+        source = ROOT / "secrets" / "superagent-integration.key"
+        ensure_key(source)
+        write_file(auth_dir / VIVEFLOW_KEY, source.read_text(encoding="ascii"), 0o600, AUTH_UID)
+    else:
+        (auth_dir / VIVEFLOW_KEY).unlink(missing_ok=True)
     env = dict(os.environ, AIBOX_AUTH_DIR=str(auth_dir), AIBOX_AUTH_PORT=str(conf["MATRIX_AUTH_PORT"]),
                AUTH_TUNNEL_KEY_FILE="/data/auth/tunnel.key", **apps,
                # A ViVeSecBox user's first visit creates its own analyst in the default rooms.
@@ -2107,6 +3297,15 @@ def adapter_args(conf, rag_key, instance=None):
     mounts = ["-v", "%s:/data" % data,
               "-v", "%s:%s" % (ROOT / COMPANY_DIR_NAME, COMPANY_MOUNT),
               "-v", "%s/identity-hs256.key:/run/aibox-auth/identity-hs256.key:ro" % auth]
+    if conf["MATRIX_VIDEO"] == instance["id"]:
+        key = video_key(instance)
+        if key.is_symlink() or not key.is_file():
+            raise InstallError("video key is missing: run the video phase first")
+        max_bytes, max_seconds = video_limits(conf)
+        env.update({"ADAPTER_VIDEO": "on", "ADAPTER_VIDEO_URL": "http://127.0.0.1:%d" % conf["MATRIX_VIDEO_PORT"],
+                    "ADAPTER_VIDEO_KEY_FILE": "/run/aibox-video/video.key", "ADAPTER_VIDEO_DIR": "/data/videos",
+                    "ADAPTER_VIDEO_MAX_BYTES": str(max_bytes), "ADAPTER_VIDEO_MAX_SECONDS": str(max_seconds)})
+        mounts += ["-v", "%s:/run/aibox-video/video.key:ro" % key]
     if instance["integration"] == PAIRED:
         # Two channels (P3). The ViVeSecBox pairs over plain HTTP (init/*), then calls, syncs and serves
         # files over mutual TLS and vouches for its users in VVS-* headers (IDENTITY_MODE off there).
@@ -2154,6 +3353,9 @@ def adapter_args(conf, rag_key, instance=None):
                 "ADAPTER_GPU_SLOTS": str(conf["MATRIX_GPU_GATE_SLOTS"]),
                 "ADAPTER_GPU_MAX_BACKGROUND": str(conf["MATRIX_GPU_GATE_MAX_BACKGROUND"])})
     env.update(instance["adapter_extra"])
+    if conf.get("MODEL_SERVER") == "vllm":
+        env["ADAPTER_LLM_API"] = "openai"
+        env.setdefault("ADAPTER_TASK_EXCLUSIVE", "off")
     if instance["graph"] == "on":
         if not (GRAPH_SECRETS / "graph_api_key").is_file():
             raise InstallError("MATRIX_GRAPH=on but the graph phase has not run yet (--only graph)")
@@ -2173,6 +3375,9 @@ def rag_args(conf, rag_key, instance=None):
            "RAG_INDEX_PATH": "/data/rag/index.db", "RAG_DEFAULT_TENANT": "default", "RAG_API_KEY": rag_key,
            "OLLAMA_URL": conf["MATRIX_OLLAMA_URL"], "VIVESEC_BACKEND": "ollama",
            "VIVESEC_EMBED_MODEL": conf["MATRIX_EMBED_MODEL"]}
+    if conf.get("MODEL_SERVER") == "vllm":
+        env["OLLAMA_URL"] = "http://127.0.0.1:%d" % conf["MATRIX_EMBED_PORT"]
+        env["VIVESEC_EMBED_API"] = "openai"
     args = ["-v", "%s:/data/rag" % (instance_root(instance) / "rag")]
     for key, value in sorted(env.items()):
         args += ["-e", "%s=%s" % (key, value)]
@@ -2199,7 +3404,8 @@ def ui_args(conf, instance=None):
     return args
 
 
-def replace_container(name, image, args, ready_url, wait=120, network="host"):
+def replace_container(name, image, args, ready_url, wait=120, network="host", restart="unless-stopped",
+                      command=(), fail_fast=False):
     """Start `name` anew; the running one is parked and comes back if the new one fails."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     parked = None
@@ -2208,9 +3414,16 @@ def replace_container(name, image, args, ready_url, wait=120, network="host"):
         run("docker", "rename", name, parked)
         run("docker", "stop", "-t", "30", parked, check=False)
     try:
-        run("docker", "run", "-d", "--name", name, "--network", network, "--restart", "unless-stopped",
-            *args, image)
-        wait_for(lambda: http_status(ready_url)[0] == 200, wait, name)
+        run("docker", "run", "-d", "--name", name, "--network", network, "--restart", restart,
+            *args, image, *command)
+        def ready():
+            if fail_fast:
+                state = run("docker", "inspect", "-f", "{{.State.Running}} {{.RestartCount}}", name, check=False)
+                fields = state.stdout.strip().split()
+                if state.returncode or fields != ["true", "0"]:
+                    raise InstallError("%s stopped or restarted while starting" % name)
+            return http_status(ready_url)[0] == 200
+        wait_for(ready, wait, name)
     except BaseException:
         logs = run("docker", "logs", "--tail", "30", name, check=False)
         run("docker", "rm", "-f", name, check=False)
@@ -2326,6 +3539,8 @@ def phase_graph(conf):
            "GRAPH_PROFILE_PATH": "/data/graph/profile.json", "GRAPH_REVIEW_PATH": "/data/graph/review.jsonl",
            "GRAPH_INGEST": "on", "GRAPH_LLM_URL": "http://127.0.0.1:%d" % conf["MATRIX_BROKER_PORT"],
            "GRAPH_LLM_MODEL": conf["MATRIX_GEN_MODEL"], "GRAPH_LLM_NUM_CTX": conf["MATRIX_NUM_CTX"]}
+    if conf.get("MODEL_SERVER") == "vllm":
+        env["GRAPH_LLM_API"] = "openai"
     level = gen_model_profile(conf["MATRIX_GEN_MODEL"])["think_level"]
     if level:
         env["GRAPH_LLM_THINK_LEVEL"] = level
@@ -2488,9 +3703,10 @@ def gate_url(conf):
 
 
 def gate_unit(conf):
-    """The machine's GPU gate: loopback only, talks to the Ollama only, restarted whenever it stops
-    (while it is down the adapters' model calls fail; nothing goes around it)."""
-    return """[Unit]
+    """The machine's GPU gate: loopback only; nothing goes around it."""
+    upstream = ("http://127.0.0.1:%d" % conf["MATRIX_LLM_PORT"]
+                if conf.get("MODEL_SERVER") == "vllm" else conf["MATRIX_OLLAMA_URL"])
+    unit = """[Unit]
 Description=Matrix AI GPU gate (model calls by class: chat, then task, then background)
 After=network-online.target
 
@@ -2513,10 +3729,13 @@ IPAddressAllow=localhost
 
 [Install]
 WantedBy=multi-user.target
-""".format(port=conf["MATRIX_GPU_GATE_PORT"], upstream=conf["MATRIX_OLLAMA_URL"], grace=conf["MATRIX_GPU_GATE_GRACE"],
+""".format(port=conf["MATRIX_GPU_GATE_PORT"], upstream=upstream, grace=conf["MATRIX_GPU_GATE_GRACE"],
            max_wait=conf["MATRIX_GPU_GATE_MAX_WAIT"], slots=conf["MATRIX_GPU_GATE_SLOTS"],
            max_task=conf["MATRIX_GPU_GATE_MAX_TASK"], max_background=conf["MATRIX_GPU_GATE_MAX_BACKGROUND"],
            opt=OPT.as_posix())
+    if conf.get("MODEL_SERVER") == "vllm":
+        unit = unit.replace("Environment=MATRIX_GPU_GATE_GRACE=", "Environment=MATRIX_GPU_GATE_EMBED_UPSTREAM=http://127.0.0.1:%d\nEnvironment=MATRIX_GPU_GATE_GRACE=" % conf["MATRIX_EMBED_PORT"])
+    return unit
 
 
 def phase_gate(conf):
@@ -2531,8 +3750,10 @@ def phase_gate(conf):
     # A restart drops the calls waiting in it; the adapters report those as model errors.
     run("systemctl", "restart", GATE_UNIT)
     wait_for(lambda: http_status(gate_url(conf) + "/health")[0] == 200, 30, GATE_UNIT)
+    upstream = ("http://127.0.0.1:%d" % conf["MATRIX_LLM_PORT"]
+                if conf.get("MODEL_SERVER") == "vllm" else conf["MATRIX_OLLAMA_URL"])
     log("GATE_OK %s -> %s (%d slots, grace %ss, max wait %ss)" % (
-        gate_url(conf), conf["MATRIX_OLLAMA_URL"], conf["MATRIX_GPU_GATE_SLOTS"],
+        gate_url(conf), upstream, conf["MATRIX_GPU_GATE_SLOTS"],
         conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"]))
 
 
@@ -2558,7 +3779,7 @@ Environment=MATRIX_TUNNEL_FORWARD_KEY_FILE=%d/forward.key AUTH_SERVICE_KEY_FILE=
 Environment=MATRIX_TUNNEL_APP_DIR={opt}/app
 Environment=MATRIX_TUNNEL_APPS={apps} MATRIX_TUNNEL_ROOM_CHOICE={rooms}
 Environment="MATRIX_APP_LABELS={labels}"
-ExecStart=/usr/bin/python3 -I -B {opt}/matrix_tunnel/gateway.py
+{viveflow}ExecStart=/usr/bin/python3 -I -B {opt}/matrix_tunnel/gateway.py
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
@@ -2572,7 +3793,9 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 WantedBy=multi-user.target
 """.format(secrets=ROOT / "secrets", auth=auth, relay=relay, gateway=conf["MATRIX_GATEWAY_PORT"],
            adapter=conf["MATRIX_ADAPTER_PORT"], auth_port=conf["MATRIX_AUTH_PORT"], opt=OPT,
-           apps=tunnel_apps(conf), rooms=conf["MATRIX_TUNNEL_ROOM_CHOICE"], labels=conf["MATRIX_APP_LABELS"])
+           apps=tunnel_apps(conf), rooms=conf["MATRIX_TUNNEL_ROOM_CHOICE"], labels=conf["MATRIX_APP_LABELS"],
+           viveflow="Environment=MATRIX_VIVEFLOW_URL=%s\n" % superagent_url(conf)
+           if conf["MATRIX_SUPERAGENT"] == "on" else "")
 
 
 def tunnel_apps(conf):
@@ -2726,6 +3949,8 @@ def firewall_rules(conf):
         rules.append((conf["MATRIX_TUNNEL_PORT"], FIREWALL_COMMENT))
     if conf.get("MATRIX_WEB_PORT"):
         rules.append((conf["MATRIX_WEB_PORT"], FIREWALL_WEB_COMMENT))
+    if conf.get("MATRIX_SUPERAGENT_TLS_PORT"):
+        rules.append((conf["MATRIX_SUPERAGENT_TLS_PORT"], "vivesec-matrix-viveflow"))
     return rules
 
 
@@ -2826,8 +4051,9 @@ def install_office_app(instance):
 def phase_tunnel(conf):
     remove_prototype()
     (OPT / "matrix_tunnel").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(SRC / "matrix_tunnel" / "gateway.py", OPT / "matrix_tunnel" / "gateway.py")
-    os.chmod(OPT / "matrix_tunnel" / "gateway.py", 0o644)
+    for name in ("viveflow.py", "gateway.py"):
+        shutil.copyfile(SRC / "matrix_tunnel" / name, OPT / "matrix_tunnel" / name)
+        os.chmod(OPT / "matrix_tunnel" / name, 0o644)
     install_app()
     if conf["MATRIX_TUNNEL_PKI"] == "paired":
         ensure_key(relay_key())
@@ -2975,7 +4201,7 @@ def firewall_ports(conf):
             box["udp"].append(SSDP_PORT)
     if conf["MATRIX_TUNNEL_PKI"] != "off":
         box["tcp"].append(conf["MATRIX_TUNNEL_PORT"])
-    users = [conf["MATRIX_WEB_PORT"]] if conf.get("MATRIX_WEB_PORT") else []
+    users = [conf[key] for key in ("MATRIX_WEB_PORT", "MATRIX_SUPERAGENT_TLS_PORT") if conf.get(key)]
     return {"admin": {"tcp": [SSH_PORT], "udp": []}, "box": box, "users": {"tcp": users, "udp": []}}
 
 
@@ -3130,7 +4356,453 @@ def verify_firewall(conf, check):
         check("firewall lan set = %s" % (",".join(map(str, lan)) or "-"), live_lan_set() == sorted(lan))
 
 
+# ---------------------------------------------------------------- ViveFlow (SuperAgent)
+
+def superagent_search_key(path=None):
+    """The customer's Brave key. The message never holds the value."""
+    path = Path(path or SUPERAGENT_KEY_FILE)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise InstallError("%s is not a regular file" % path)
+            if os.name == "posix" and (info.st_uid != 0 or info.st_mode & 0o077):
+                raise InstallError("%s must belong to root and be readable by root only (chmod 600)" % path)
+            value = os.read(fd, 4096).decode("ascii").strip()
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        raise InstallError("MATRIX_SUPERAGENT_WEB_SEARCH=on needs the customer's own Brave Search key in %s" % path)
+    except (OSError, UnicodeError) as exc:
+        raise InstallError("cannot read the Brave Search key in %s" % path) from exc
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value):
+        raise InstallError("%s does not hold a Brave Search key (one line of letters, digits, - and _)" % path)
+    return value
+
+
+def superagent_problems(conf, images):
+    problems = []
+    if images and SUPERAGENT_IMAGE not in images:
+        problems.append("MATRIX_SUPERAGENT=on but this release kit has no %s image" % SUPERAGENT_IMAGE)
+    elif not images and run("docker", "image", "inspect", SUPERAGENT_IMAGE + ":latest", check=False).returncode:
+        problems.append("MATRIX_SUPERAGENT=on needs the image %s:latest (docker load, docker tag)" % SUPERAGENT_IMAGE)
+    for name in ("license.json", "brand/brand.json"):
+        if not (SUPERAGENT_DIR / name).is_file():
+            problems.append("MATRIX_SUPERAGENT=on needs %s" % (SUPERAGENT_DIR / name).as_posix())
+    if conf["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on":
+        try:
+            superagent_search_key()
+        except InstallError as exc:
+            problems.append(str(exc))
+    return problems
+
+
+def superagent_config(conf, current, search_key):
+    """The program's config.json: what its administrators set stays, what the box decides is written again
+    at every installation. The container has no network, so none of this is a security boundary."""
+    model, url = conf["MATRIX_GEN_MODEL"], "http://127.0.0.1:8094/v1"
+    window = conf["MATRIX_LLM_MAX_LEN"]
+    answer = min(16384, window // 4)
+    # The delivered settings: without them the program falls back to defaults of its own that differ.
+    result = json.loads((HERE / "viveflow-defaults.json").read_text(encoding="utf-8"))
+    result.update(current)
+    result.update({
+        "model_provider": "vllm", "model_id": model, "vllm_base_url": url,
+        "vllm_context_window": window, "vllm_max_tokens": answer,
+        "fast_model_provider": "vllm", "fast_model_id": model, "fast_vllm_base_url": url,
+        "fast_vllm_context_window": window, "fast_vllm_max_tokens": answer,
+        "min_output_reserve_tokens": answer, "min_output_floor_tokens": answer // 2,
+        "vllm_reasoning_style": "effort", "vllm_reasoning_value": "high",
+        "fast_vllm_reasoning_style": "effort", "fast_vllm_reasoning_value": "low",
+        "embedding_url": url, "embedding_model": "bge-m3",
+        # No detector and no classifier run on the box, and its vLLM does not watermark text.
+        "ai_text_watermark": "none", "ai_watermark_detect_url": "", "injection_classifier_url": "", "injection_classifier_mode": "off",
+        "online_mode": bool(search_key), "brave_search_api_key": search_key or ""})
+    return result
+
+
+def superagent_args(conf):
+    """No network at all: the relay unit opens the few ways in and out. It also starts the container
+    (restart=no), so a rollback to a release without ViveFlow leaves nothing running."""
+    data = ROOT / "superagent"
+    args = ["--init", "--network", "none", "--restart", "no", "--read-only",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--memory", "8g", "--memory-swap", "8g", "--cpus", "6", "--pids-limit", "512",
+            "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g"]
+    for folder, size in (("/run", "16m"), ("/var/lib/nginx", "64m"), ("/home/ubuntu", "256m")):
+        args += ["--tmpfs", "%s:rw,nosuid,nodev,uid=%d,gid=%d,size=%s" % ((folder,) + SUPERAGENT_OWNER + (size,))]
+    if conf["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on":
+        # The one name the program can resolve; the relay answers there and forwards only to Brave.
+        args += ["--add-host", SUPERAGENT_SEARCH_HOST + ":127.0.0.1"]
+    args += ["--env-file", (ROOT / "secrets" / "superagent.env").as_posix()]
+    for source, target in (("data", SUPERAGENT_APP + "/data"), ("workspace", SUPERAGENT_APP + "/workspace"),
+                           ("logs", SUPERAGENT_APP + "/logs"), ("mnt", "/mnt")):
+        args += ["--mount", "type=bind,src=%s,dst=%s" % ((data / source).as_posix(), target)]
+    for source, target in (("brand", SUPERAGENT_APP + "/app/brands/" + SUPERAGENT_BRAND), ("license", "/license")):
+        args += ["--mount", "type=bind,src=%s,dst=%s,readonly" % ((data / source).as_posix(), target)]
+    return args
+
+
+def superagent_unit(conf):
+    search = conf["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on"
+    return """[Unit]
+Description=Matrix AI: ViveFlow and its relay (the container has no network of its own)
+Requires=docker.service
+After=docker.service {gate}
+PartOf=docker.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B {relay} --container {container} --port {port} --gate {gate_port} --kit {kit}{search}
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Namespace entry, then the change to an unprivileged user{bind_note}.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SETUID CAP_SETGID CAP_KILL{bind}
+
+[Install]
+WantedBy=multi-user.target docker.service
+""".format(gate=GATE_UNIT, relay=SUPERAGENT_RELAY.as_posix(), container=SUPERAGENT_CONTAINER,
+           port=conf["MATRIX_SUPERAGENT_PORT"], gate_port=conf["MATRIX_GPU_GATE_PORT"], kit=KIT.resolve().as_posix(),
+           search=" --web-search" if search else "", bind=" CAP_NET_BIND_SERVICE" if search else "",
+           bind_note="; port 443 inside the container" if search else "")
+
+
+def superagent_read(path):
+    """A file from the folder the container writes: never followed when it is a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise InstallError("cannot read %s" % path) from exc
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise InstallError("%s is not a regular file" % path)
+        return handle.read(4 << 20).decode("utf-8")
+
+
+def prepare_superagent_files():
+    """Folders, brand, licence and secrets; config.json is written once the old container stopped."""
+    base = ROOT / "superagent"
+    base.mkdir(mode=0o700, exist_ok=True)
+    for name in ("data", "workspace", "logs", "mnt"):
+        folder = base / name
+        folder.mkdir(mode=0o700, exist_ok=True)
+        os.chown(folder, *SUPERAGENT_OWNER, follow_symlinks=False)
+    # The licence names the brand: a brand the program cannot read makes the licence invalid.
+    for source, name in ((SUPERAGENT_DIR / "brand", "brand"), (SUPERAGENT_DIR, "license")):
+        target = base / name
+        shutil.rmtree(target, ignore_errors=True)
+        target.mkdir()
+        files = [source / "license.json"] if name == "license" else [item for item in source.iterdir() if item.is_file()]
+        for item in files:
+            shutil.copyfile(item, target / item.name)
+            os.chmod(target / item.name, 0o644)
+        os.chmod(target, 0o755)
+    for name in ("superagent-integration.key", "superagent-admin.key"):
+        ensure_key(ROOT / "secrets" / name)
+    integration, admin = ((ROOT / "secrets" / name).read_text().strip()
+                          for name in ("superagent-integration.key", "superagent-admin.key"))
+    write_file(ROOT / "secrets" / "superagent.env", "".join("%s=%s\n" % item for item in (
+        ("SUPERAGENT_LICENSE_FILE", "/license/license.json"), ("SUPERAGENT_BRAND", SUPERAGENT_BRAND),
+        ("ADMIN_USERNAME", SUPERAGENT_ADMIN), ("ADMIN_PASSWORD", admin),
+        ("SUPERAGENT_INTEGRATION_KEY", integration), ("SUPERAGENT_INTEGRATION_SESSION_HOURS", "12"))), 0o600)
+
+
+def superagent_url(conf):
+    return "http://127.0.0.1:%d" % conf["MATRIX_SUPERAGENT_PORT"]
+
+
+def remove_superagent():
+    unit = UNIT_DIR / SUPERAGENT_UNIT
+    if unit.exists():
+        run("systemctl", "disable", "--now", SUPERAGENT_UNIT, check=False)
+        unit.unlink(missing_ok=True)
+        run("systemctl", "daemon-reload", check=False)
+    dropin = UNIT_DIR / (SUPERAGENT_UNIT + ".d") / VAULT_DROPIN
+    dropin.unlink(missing_ok=True)
+    try:
+        dropin.parent.rmdir()
+    except OSError:
+        pass
+    SUPERAGENT_RELAY.unlink(missing_ok=True)
+    if inspect_container(SUPERAGENT_CONTAINER):
+        run("docker", "stop", "-t", "30", SUPERAGENT_CONTAINER, check=False)
+        run("docker", "rm", "-f", SUPERAGENT_CONTAINER)
+
+
+def phase_superagent(conf):
+    base = ROOT / "superagent"
+    config, about = base / "data" / "config.json", base / "data" / "about.toml"
+    if conf["MATRIX_SUPERAGENT"] == "off":
+        remove_superagent()
+        if config.is_file() and not config.is_symlink():
+            # The key leaves the box's data with the program it was given to.
+            current = json.loads(superagent_read(config))
+            if current.get("brave_search_api_key"):
+                write_file(config, json.dumps(dict(current, brave_search_api_key="", online_mode=False),
+                                              ensure_ascii=False, indent=2) + "\n", 0o600, SUPERAGENT_OWNER)
+        log("SUPERAGENT_SKIPPED (MATRIX_SUPERAGENT=off%s)" % ("; data kept in %s" % base if base.is_dir() else ""))
+        return
+    problems = superagent_problems(conf, kit_images(kit_info()))
+    if problems:
+        raise InstallError("; ".join(problems))
+    search_key = superagent_search_key() if conf["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on" else None
+    prepare_superagent_files()
+    unit, dropin = UNIT_DIR / SUPERAGENT_UNIT, UNIT_DIR / (SUPERAGENT_UNIT + ".d") / VAULT_DROPIN
+    old, parked, created = inspect_container(SUPERAGENT_CONTAINER), None, False
+    saved = {path: (path.read_text(encoding="utf-8"), stat.S_IMODE(path.stat().st_mode)) if path.is_file() else None
+             for path in (unit, SUPERAGENT_RELAY)}
+    before = superagent_read(config)
+    try:
+        if unit.exists():
+            run("systemctl", "stop", SUPERAGENT_UNIT)
+        if old:
+            name = SUPERAGENT_CONTAINER + "-prev-" + time.strftime("%Y%m%d-%H%M%S")
+            run("docker", "rename", SUPERAGENT_CONTAINER, name)
+            parked = name
+            run("docker", "stop", "-t", "30", parked)
+        before = superagent_read(config)
+        try:
+            current = json.loads(before) if before else {}
+            if not isinstance(current, dict):
+                raise ValueError("not an object")
+        except ValueError as exc:
+            raise InstallError("%s is not valid JSON; repair or remove it" % config) from exc
+        write_file(config, json.dumps(superagent_config(conf, current, search_key), ensure_ascii=False, indent=2) + "\n",
+                   0o600, SUPERAGENT_OWNER)
+        # The delivered page claims a CE marking; that needs a conformity assessment of the installation.
+        text = superagent_read(about) or SUPERAGENT_ABOUT
+        write_file(about, re.sub(r"(?m)^(\s*ce_marking\s*=\s*)true\b", r"\1false", text), 0o600, SUPERAGENT_OWNER)
+        write_file(SUPERAGENT_RELAY, (HERE / "viveflow_relay.py").read_text(encoding="utf-8"), 0o755)
+        write_file(unit, superagent_unit(conf))
+        if conf["MATRIX_VAULT"] == "on":
+            write_file(dropin, vault_dropin_text())
+        else:
+            dropin.unlink(missing_ok=True)
+        created = True
+        run("docker", "create", "--name", SUPERAGENT_CONTAINER, *superagent_args(conf), SUPERAGENT_IMAGE + ":latest")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", SUPERAGENT_UNIT)
+        run("systemctl", "restart", SUPERAGENT_UNIT)
+        wait_for(lambda: http_status(superagent_url(conf) + "/api/about")[0] == 200, 180, SUPERAGENT_CONTAINER)
+    except BaseException:
+        run("systemctl", "stop", SUPERAGENT_UNIT, check=False)
+        if created:
+            run("docker", "rm", "-f", SUPERAGENT_CONTAINER, check=False)
+        if parked:
+            run("docker", "rename", parked, SUPERAGENT_CONTAINER, check=False)
+        if before is not None:
+            write_file(config, before, 0o600, SUPERAGENT_OWNER)
+        elif search_key:
+            config.unlink(missing_ok=True)
+        for path, content in saved.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                write_file(path, *content)
+        if not saved[unit]:
+            run("systemctl", "disable", SUPERAGENT_UNIT, check=False)
+        run("systemctl", "daemon-reload", check=False)
+        if saved[unit]:
+            run("systemctl", "restart", SUPERAGENT_UNIT, check=False)
+        raise
+    if parked:
+        run("docker", "rm", parked)
+    log("SUPERAGENT_OK 127.0.0.1:%d web search %s" % (
+        conf["MATRIX_SUPERAGENT_PORT"], "on (%s only)" % SUPERAGENT_SEARCH_HOST if search_key else "off (no internet)"))
+
+
+SUPERAGENT_PROBE = r"""
+import json, os, socket, sys, urllib.error, urllib.request
+def reach(host, port):
+    try:
+        socket.create_connection((host, port), timeout=4).close()
+        return True
+    except OSError:
+        return False
+out = {"interfaces": sorted(os.listdir("/sys/class/net")), "internet": reach("1.1.1.1", 443),
+       "other": [port for port in json.loads(sys.argv[1]) if reach("127.0.0.1", port)],
+       "search": reach("api.search.brave.com", 443), "answer": None}
+key = sys.stdin.read().strip()
+if key:
+    request = urllib.request.Request("https://api.search.brave.com/res/v1/web/search?q=test&count=1",
+                                     headers={"X-Subscription-Token": key, "Accept": "application/json"})
+    try:
+        out["answer"] = urllib.request.urlopen(request, timeout=20).status
+    except urllib.error.HTTPError as exc:
+        out["answer"] = exc.code
+    except OSError as exc:
+        out["answer"] = type(exc).__name__
+print(json.dumps(out))
+"""
+
+
+def verify_superagent(conf, check):
+    info = inspect_container(SUPERAGENT_CONTAINER)
+    if conf["MATRIX_SUPERAGENT"] == "off":
+        check("ViveFlow absent when off", not info and not (UNIT_DIR / SUPERAGENT_UNIT).exists())
+        return
+    search = conf["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on"
+    unit = UNIT_DIR / SUPERAGENT_UNIT
+    check("ViveFlow relay active, enabled and as in the kit",
+          unit_active(SUPERAGENT_UNIT) and unit_enabled(SUPERAGENT_UNIT) and unit.is_file()
+          and unit.read_text(encoding="utf-8") == superagent_unit(conf)
+          and SUPERAGENT_RELAY.is_file() and SUPERAGENT_RELAY.read_bytes() == (HERE / "viveflow_relay.py").read_bytes())
+    check("ViveFlow answers on loopback", http_status(superagent_url(conf) + "/api/about")[0] == 200)
+    listeners = run("ss", "-Hltn", "sport = :%d" % conf["MATRIX_SUPERAGENT_PORT"], check=False)
+    addresses = [line.split()[3] for line in listeners.stdout.splitlines() if len(line.split()) >= 4]
+    check("ViveFlow loopback only", addresses == ["127.0.0.1:%d" % conf["MATRIX_SUPERAGENT_PORT"]], ", ".join(addresses))
+    host = (info or {}).get("HostConfig", {})
+    hosts = [SUPERAGENT_SEARCH_HOST + ":127.0.0.1"] if search else []
+    check("ViveFlow container isolated", host.get("NetworkMode") == "none" and host.get("ReadonlyRootfs") is True
+          and host.get("CapDrop") == ["ALL"] and not host.get("CapAdd") and not host.get("Privileged")
+          and (host.get("ExtraHosts") or []) == hosts)
+    settings_text = superagent_read(ROOT / "superagent" / "data" / "config.json")
+    try:
+        current = json.loads(settings_text or "{}")
+        settings_ok = current.get("online_mode") is search and bool(current.get("brave_search_api_key")) is search
+    except (ValueError, AttributeError):
+        settings_ok = False
+    check("ViveFlow web search setting = %s" % conf["MATRIX_SUPERAGENT_WEB_SEARCH"], settings_ok, "--only superagent")
+    closed = sorted({conf[key] for key in PORT_KEYS + ("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT")
+                     if key != "MATRIX_GPU_GATE_PORT"} - {8000, 8094})
+    probe = run("docker", "exec", "-i", SUPERAGENT_CONTAINER, SUPERAGENT_APP + "/venv/bin/python", "-c",
+                SUPERAGENT_PROBE, json.dumps(closed), input_text=superagent_search_key() if search else "", check=False)
+    try:
+        seen = json.loads(probe.stdout)
+    except ValueError:
+        seen = {}
+    check("ViveFlow reaches no network and no other service", seen.get("interfaces") == ["lo"]
+          and seen.get("internet") is False and seen.get("other") == [], str(seen.get("other")))
+    check("ViveFlow web search exit %s" % ("open" if search else "closed"), seen.get("search") is search)
+    if search and seen.get("answer") != 200:
+        # The customer's line or key, not the installation: no reason to roll a release back.
+        log("WARNING ViveFlow web search does not work yet: Brave answered %s (the internet connection, or the key in %s)"
+            % (seen.get("answer"), SUPERAGENT_KEY_FILE.as_posix()))
+
+
 # ---------------------------------------------------------------- web front
+
+def web_video_locations(conf, served):
+    if conf["MATRIX_VIDEO"] == "off":
+        return ""
+    proxy = """            proxy_pass http://$matrix_ui;
+            proxy_http_version 1.1;
+            proxy_buffering off;
+            proxy_request_buffering off;
+            proxy_read_timeout 7200s;
+            proxy_send_timeout 7200s;
+            proxy_set_header Host "$host:{port}";
+            proxy_set_header X-Forwarded-Host "$host:{port}";
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header Forwarded "";
+            proxy_set_header Connection "";
+            proxy_set_header VVS-User "";
+            proxy_set_header VVS-Drive "";
+            proxy_set_header VVS-Other-Drives "";
+            proxy_set_header VVS-Session "";
+            proxy_set_header VVS-Identity "";
+            proxy_set_header X-Matrix-Web-Apps "{served}";
+            proxy_hide_header X-Powered-By;
+""".format(port=conf["MATRIX_WEB_PORT"], served=served)
+    body_limit = video_limits(conf)[0] + 1024 * 1024
+    upload = ("        location = /api/v1/ui/store/upload {\n"
+              "            client_max_body_size %d;\n"
+              "            client_body_timeout 7200s;\n%s        }\n" % (body_limit, proxy))
+    playback = ('        location ~ "^/api/v1/ui/video/[0-9a-f]{32}/stream$" {\n%s        }\n' % proxy)
+    return upload + playback
+
+
+def web_conf_installed():
+    path = WEB_DIR / "nginx.conf"
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def web_superagent(conf, names):
+    """ViveFlow on a TLS port of its own (its pages use absolute /api addresses): the same certificate and
+    names as the web front. Only its own cookie passes, because the browser sends the cookies of every port
+    of the host. The program takes a WebSocket from any page, so a foreign Origin is refused here."""
+    port = conf.get("MATRIX_SUPERAGENT_TLS_PORT")
+    if not port:
+        return ""
+    return """    map $http_upgrade $viveflow_connection {{
+        default "";
+        ~*^websocket$ upgrade;
+    }}
+    map $cookie_superagent_token $viveflow_cookie {{
+        "" "";
+        default "superagent_token=$cookie_superagent_token";
+    }}
+    map "$request_method$http_upgrade" $viveflow_acts {{
+        GET 0;
+        HEAD 0;
+        default 1;
+    }}
+    map "$http_origin|https://$host:{port}" $viveflow_foreign {{
+        "~^\\|" 0;
+        "~^([^|]+)\\|\\1$" 0;
+        default 1;
+    }}
+    map $viveflow_acts$viveflow_foreign $viveflow_refused {{
+        11 1;
+        default 0;
+    }}
+    server {{
+        listen {port} ssl default_server;
+        server_name _;
+        return 444;
+    }}
+    server {{
+        listen {port} ssl;
+        server_name {names};
+        absolute_redirect off;
+        client_max_body_size 256m;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options SAMEORIGIN always;
+        add_header Content-Security-Policy "frame-ancestors 'self'" always;
+        add_header Referrer-Policy no-referrer always;
+        if ($viveflow_refused) {{
+            return 403;
+        }}
+        location ~* "{closed}" {{
+            return 404;
+        }}
+        # Without a session the program shows its password page; the box's own sign-in stands there instead.
+        location = /login {{
+            return 302 https://$host:{web};
+        }}
+        location / {{
+            proxy_pass http://127.0.0.1:{program};
+            proxy_http_version 1.1;
+            proxy_buffering off;
+            proxy_request_buffering off;
+            proxy_read_timeout 3600s;
+            proxy_send_timeout 3600s;
+            proxy_set_header Host "$host:{port}";
+            proxy_set_header X-Forwarded-Host "$host:{port}";
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header Forwarded "";
+            proxy_set_header Authorization "";
+            proxy_set_header Cookie $viveflow_cookie;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $viveflow_connection;
+            proxy_hide_header X-Powered-By;
+        }}
+    }}
+""".format(port=port, names=names, web=conf["MATRIX_WEB_PORT"], program=conf["MATRIX_SUPERAGENT_PORT"],
+           closed=SUPERAGENT_CLOSED)
+
 
 def web_conf(conf):
     """nginx of the box's own web UI: one TLS port for every instance, the app chosen by a cookie
@@ -3154,7 +4826,9 @@ def web_conf(conf):
             add_header Set-Cookie "matrix_app={id}; Path=/; Max-Age=31536000; Secure; SameSite=Lax" always;
             return 302 /;
         }}""".format(id=instance["id"], headers=headers) for instance in instances)
-    served = ",".join(instance["id"] for instance in instances)
+    served = ",".join([instance["id"] for instance in instances]
+                      + (["viveflow"] if conf.get("MATRIX_SUPERAGENT_TLS_PORT") else []))
+    video_locations = web_video_locations(conf, served)
     ca = ""
     if conf["MATRIX_WEB_PKI"] == "own":
         ca = """        location = /{name} {{
@@ -3198,7 +4872,7 @@ http {{
         client_max_body_size 64m;
         {headers}
 {apps}
-{ca}        location / {{
+{ca}{video_locations}        location / {{
             proxy_pass http://$matrix_ui;
             proxy_http_version 1.1;
             proxy_buffering off;
@@ -3224,9 +4898,9 @@ http {{
             proxy_hide_header X-Powered-By;
         }}
     }}
-}}
-""".format(pki=WEB_PKI, main=main_instance(conf)["MATRIX_UI_PORT"], upstreams=upstreams, port=port, names=names,
-           headers=headers, apps=apps, ca=ca, served=served)
+{superagent}}}
+""".format(pki=WEB_PKI, superagent=web_superagent(conf, names), main=main_instance(conf)["MATRIX_UI_PORT"], upstreams=upstreams, port=port, names=names,
+           headers=headers, apps=apps, ca=ca, served=served, video_locations=video_locations)
 
 
 WEB_UNIT_TEXT = """[Unit]
@@ -3379,6 +5053,8 @@ def phase_web(conf):
         % (conf["MATRIX_WEB_PORT"], conf["MATRIX_WEB_PKI"], " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"]),
            " and any address (MATRIX_WEB_IPS unset)" if conf["WEB_IPS_AUTO"] else "",
            pem_fingerprint(WEB_PKI / "server.crt")))
+    if conf["MATRIX_SUPERAGENT_TLS_PORT"]:
+        log("WEB_VIVEFLOW https :%d" % conf["MATRIX_SUPERAGENT_TLS_PORT"])
     if conf["MATRIX_WEB_PKI"] == "own":
         log("WEB_CA users trust the box's CA once: https://<box>:%d/%s (sha256 %s)"
             % (conf["MATRIX_WEB_PORT"], WEB_CA_NAME, pem_fingerprint(WEB_TLS / "ca" / "ca.crt")
@@ -3416,7 +5092,7 @@ def tls_status(port, path, headers=None):
         return 0
 
 
-def web_request(port, path, host):
+def web_request(port, path, host, headers=None):
     """(status, headers, body) of a loopback HTTPS call to the web front with this Host; (0, {}, b"") when
     it is dropped."""
     context = ssl.create_default_context()
@@ -3424,7 +5100,7 @@ def web_request(port, path, host):
     context.verify_mode = ssl.CERT_NONE
     connection = http.client.HTTPSConnection("127.0.0.1", port, timeout=10, context=context)
     try:
-        connection.request("GET", path, headers={"Host": "%s:%d" % (host, port)})
+        connection.request("GET", path, headers=dict(headers or {}, Host="%s:%d" % (host, port)))
         response = connection.getresponse()
         body = response.read()
         return response.status, {name.lower(): value for name, value in response.getheaders()}, body
@@ -3459,6 +5135,39 @@ def verify_web(conf, check):
               status == 200 and hashlib.sha256(body).hexdigest() == expected, status)
     status = web_request(port, "/login", "unknown.invalid")[0]
     check("web front drops an unknown host name", status == 0, status)
+    if conf["MATRIX_SUPERAGENT_TLS_PORT"]:
+        verify_web_superagent(conf, host, check)
+
+
+def verify_web_superagent(conf, host, check):
+    port = conf["MATRIX_SUPERAGENT_TLS_PORT"]
+    try:
+        presented = front_certificate(port)
+    except OSError as exc:
+        check("ViveFlow TLS port :%d answers" % port, False, "%s, --only web" % type(exc).__name__)
+        return
+    check("ViveFlow TLS port presents the web front's certificate",
+          presented == pem_fingerprint(WEB_PKI / "server.crt"), presented[:16])
+    status = web_request(port, "/api/about", host)[0]
+    check("ViveFlow answers on :%d" % port, status == 200, status)
+    status, headers, _ = web_request(port, "/login", host)
+    check("ViveFlow sends a visitor to the box's own sign-in", status == 302
+          and headers.get("location", "").rstrip("/") == "https://%s:%d" % (host, conf["MATRIX_WEB_PORT"]), status)
+    seen = [web_request(port, path, host)[0] for path in ("/api/integration/users", "/api//integration/users",
+                                                          "/api/auth/login", "/v1/models", "/openapi.json")]
+    check("ViveFlow keeps its integration API, password sign-in and program access off the network",
+          set(seen) == {404}, seen)
+    # The program itself answers 403 to a WebSocket without a session, 404 when the upgrade got lost.
+    upgrade = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+               "Sec-WebSocket-Key": "dml2ZXNlYy1wcm9iZS0wMQ==", "Origin": "https://%s:%d" % (host, port)}
+    status, headers, _ = web_request(port, "/api/notifications/ws", host, upgrade)
+    check("ViveFlow WebSocket reaches the program and needs a session",
+          status == 403 and "text/plain" in headers.get("content-type", ""), status)
+    status, headers, _ = web_request(port, "/api/notifications/ws", host, dict(upgrade, Origin="https://other.invalid"))
+    check("ViveFlow WebSocket from another site is refused",
+          status == 403 and "text/html" in headers.get("content-type", ""), status)
+    status = web_request(port, "/api/about", "unknown.invalid")[0]
+    check("ViveFlow drops an unknown host name", status == 0, status)
 
 
 UPDATER_DIR = OPT / "updater"
@@ -3839,7 +5548,262 @@ def phase_power(conf):
                                                         conf["MATRIX_POWER_BUTTON"]))
 
 
+def video_inspect(field):
+    # Never inspect Config.Env: it contains the video key.
+    templates = {"host": "{{json .HostConfig}}", "networks": "{{json .NetworkSettings.Networks}}",
+                 "mounts": "{{json .Mounts}}", "pid": "{{.State.Pid}}", "user": "{{.Config.User}}"}
+    result = run("docker", "inspect", "-f", templates[field], VIDEO_CONTAINER, check=False)
+    if result.returncode:
+        raise ValueError("video container inspect failed")
+    return result.stdout.strip()
+
+
+def video_uses_host_netns(pid):
+    actual = os.stat("/proc/%d/ns/net" % pid)
+    host = os.stat("/proc/1/ns/net")
+    return (actual.st_dev, actual.st_ino) == (host.st_dev, host.st_ino)
+
+
+def video_isolation_problems(conf):
+    """Check the live namespace and the persistent Docker recipe; do not infer isolation from a bridge."""
+    problems = []
+    try:
+        host = json.loads(video_inspect("host"))
+        networks = json.loads(video_inspect("networks")) or {}
+        mounts = json.loads(video_inspect("mounts")) or []
+        pid = int(video_inspect("pid"))
+        user = video_inspect("user")
+        if host.get("NetworkMode") != "none" or set(networks) != {"none"}:
+            problems.append("network mode is not exclusively none")
+        if any((network.get("IPAddress") or network.get("GlobalIPv6Address"))
+               for network in networks.values()):
+            problems.append("container has an external IP address")
+        if host.get("PortBindings") or host.get("Privileged") or host.get("PidMode") == "host":
+            problems.append("unexpected host access or Docker published port")
+        if (host.get("CapAdd") or []) or "ALL" not in (host.get("CapDrop") or []):
+            problems.append("capabilities are not all dropped")
+        if not any(item.startswith("no-new-privileges") for item in host.get("SecurityOpt") or []):
+            problems.append("no-new-privileges is missing")
+        if not host.get("ReadonlyRootfs") or user not in ("65534:65534",):
+            problems.append("container root is writable or its user is wrong")
+        tmp = (host.get("Tmpfs") or {}).get("/tmp", "")
+        if not all(flag in tmp.split(",") for flag in ("rw", "nosuid", "nodev")):
+            problems.append("private tmpfs is missing or unsafe")
+        if (host.get("Memory") != VIDEO_MEMORY or host.get("PidsLimit") != 512 or
+                host.get("NanoCpus") != conf["MATRIX_VIDEO_THREADS"] * 1000000000):
+            problems.append("container resource limits differ")
+        if (host.get("RestartPolicy") or {}).get("Name") != "unless-stopped":
+            problems.append("container restart policy differs")
+        if len(mounts) != 1 or mounts[0].get("Destination") != "/data" or \
+                os.path.realpath(mounts[0].get("Source") or "/") != \
+                os.path.realpath(video_data(video_instance(conf))) or not mounts[0].get("RW"):
+            problems.append("container mounts differ")
+        if pid <= 1:
+            problems.append("container is not running")
+        elif video_uses_host_netns(pid):
+            problems.append("container shares the host network namespace")
+    except (ValueError, KeyError, TypeError, OSError, json.JSONDecodeError):
+        problems.append("could not inspect the video isolation")
+    # The interface check covers IPv4 and IPv6, including routes that a selection of failed
+    # connection probes alone could miss. Probes additionally exercise live host/LAN/internet access.
+    ports = {conf["MATRIX_GPU_GATE_PORT"], conf["MATRIX_AUTH_PORT"], conf["MATRIX_RAG_PORT"],
+             conf["MATRIX_ADAPTER_PORT"]}
+    for instance in all_instances(conf):
+        ports.update((instance["MATRIX_RAG_PORT"], instance["MATRIX_ADAPTER_PORT"]))
+        if instance["integration"] == PAIRED:
+            ports.add(instance["MATRIX_TLS_PORT"])
+    if conf.get("MODEL_SERVER") == "vllm":
+        ports.update((conf["MATRIX_EMBED_PORT"], conf["MATRIX_LLM_PORT"]))
+    if conf.get("MATRIX_OLLAMA_PORT"):
+        ports.add(conf["MATRIX_OLLAMA_PORT"])
+    else:
+        match = re.search(r":(\d+)$", conf["MATRIX_OLLAMA_URL"])
+        if match:
+            ports.add(int(match.group(1)))
+    targets = [("127.0.0.1", port) for port in sorted(ports)]
+    targets += [("::1", port) for port in sorted(ports)]
+    targets += [(address, port) for address in lan_addresses() for port in sorted(ports)]
+    targets += [("1.1.1.1", 443), ("192.0.2.1", 443), ("2606:4700:4700::1111", 443)]
+    script = """import json, os, socket, sys
+if sorted(os.listdir('/sys/class/net')) != ['lo']: sys.exit(1)
+for host, port in json.loads(sys.argv[1]):
+    try:
+        s = socket.socket(socket.AF_INET6 if ':' in host else socket.AF_INET)
+    except OSError:
+        continue
+    try:
+        s.settimeout(0.25)
+        try:
+            if s.connect_ex((host, port)) == 0: sys.exit(2)
+        except OSError:
+            pass
+    finally: s.close()
+"""
+    probe = run("docker", "exec", VIDEO_CONTAINER, "python", "-c", script, json.dumps(targets), check=False)
+    if probe.returncode:
+        problems.append("live interface and outbound connection probe failed")
+    return problems
+
+
+def verify_video(conf, check):
+    instance = video_instance(conf)
+    if instance is None:
+        check("video container absent when off",
+              run("docker", "container", "inspect", VIDEO_CONTAINER, check=False).returncode != 0)
+        for item in all_instances(conf):
+            value = container_env(container_name(item, "adapter"), "ADAPTER_VIDEO")
+            check("%s adapter has video off" % item["id"], value in (None, "", "off"))
+        return
+    status = http_status("http://127.0.0.1:%d/health" % conf["MATRIX_VIDEO_PORT"], timeout=10)[0]
+    check("video loopback /health", status == 200, status)
+    listeners = run("ss", "-Hltn", "sport = :%d" % conf["MATRIX_VIDEO_PORT"], check=False)
+    addresses = [line.split()[3] for line in listeners.stdout.splitlines() if len(line.split()) >= 4]
+    check("video ingress listens only on host loopback",
+          listeners.returncode == 0 and addresses == ["127.0.0.1:%d" % conf["MATRIX_VIDEO_PORT"]],
+          ", ".join(addresses))
+    check("video image", runs_image(VIDEO_CONTAINER, VIDEO_IMAGE + ":latest"))
+    problems = video_isolation_problems(conf)
+    check("video network-none isolation and live outbound probes", not problems, "; ".join(problems))
+    unit_path = UNIT_DIR / VIDEO_UNIT
+    unit_ok = (unit_path.is_file() and not unit_path.is_symlink() and
+               unit_path.read_text(encoding="utf-8") == video_proxy_unit(conf) and
+               unit_enabled(VIDEO_UNIT) and unit_active(VIDEO_UNIT))
+    check("video loopback ingress enabled for boot and Docker restart", unit_ok)
+    proxy_source = SRC / "scripts" / "spark" / "video_proxy.py"
+    try:
+        proxy_stat = os.lstat(VIDEO_PROXY)
+        proxy_ok = (stat.S_ISREG(proxy_stat.st_mode) and proxy_stat.st_uid == 0 and
+                    stat.S_IMODE(proxy_stat.st_mode) == 0o755 and
+                    VIDEO_PROXY.read_bytes() == proxy_source.read_bytes())
+    except OSError:
+        proxy_ok = False
+    check("video ingress program matches the kit", proxy_ok)
+    secret = None
+    try:
+        data = os.lstat(video_data(instance))
+        key = os.lstat(video_key(instance))
+        env = os.lstat(video_env_file(instance))
+        private = (stat.S_ISDIR(data.st_mode) and data.st_uid == 65534 and
+                   stat.S_IMODE(data.st_mode) == 0o700 and
+                   all(stat.S_ISREG(item.st_mode) and item.st_uid == 0 and
+                       stat.S_IMODE(item.st_mode) == 0o600 for item in (key, env)))
+        if private:
+            secret = video_key(instance).read_text(encoding="ascii").strip()
+            private = (bool(re.fullmatch(r"[0-9a-f]{64}", secret)) and
+                       video_env_file(instance).read_text(encoding="ascii") == "VIDEO_KEY=" + secret + "\n")
+    except (OSError, UnicodeError):
+        private = False
+    check("video data and key permissions", private)
+    if private:
+        script = """import hmac, os, sys
+names = ('VIDEO_HOST', 'VIDEO_PORT', 'VIDEO_THREADS', 'VIDEO_MAX_BYTES', 'VIDEO_MAX_SECONDS')
+valid = all(os.environ.get(name) == value for name, value in zip(names, sys.argv[1:]))
+valid = valid and hmac.compare_digest(os.environ.get('VIDEO_KEY', ''), sys.stdin.read().strip())
+sys.exit(0 if valid else 1)
+"""
+        live = run("docker", "exec", "-i", VIDEO_CONTAINER, "python", "-c", script,
+                   "127.0.0.1", "8087", str(conf["MATRIX_VIDEO_THREADS"]),
+                   str(video_limits(conf)[0]), str(video_limits(conf)[1]), input_text=secret, check=False)
+        settings_ok = live.returncode == 0
+    else:
+        settings_ok = False
+    check("video runtime settings and private key match", settings_ok)
+    adapter = container_name(instance, "adapter")
+    expected = {"ADAPTER_VIDEO": "on",
+                "ADAPTER_VIDEO_URL": "http://127.0.0.1:%d" % conf["MATRIX_VIDEO_PORT"],
+                "ADAPTER_VIDEO_KEY_FILE": "/run/aibox-video/video.key", "ADAPTER_VIDEO_DIR": "/data/videos",
+                "ADAPTER_VIDEO_MAX_BYTES": str(video_limits(conf)[0]),
+                "ADAPTER_VIDEO_MAX_SECONDS": str(video_limits(conf)[1])}
+    check("selected adapter has video wiring and matching limits",
+          all(container_env(adapter, name) == value for name, value in expected.items()))
+    for other in all_instances(conf):
+        if other["id"] != instance["id"]:
+            value = container_env(container_name(other, "adapter"), "ADAPTER_VIDEO")
+            check("%s adapter has video off" % other["id"], value in (None, "", "off"))
+    mounts = run("docker", "container", "inspect", "-f", "{{json .Mounts}}", adapter, check=False)
+    try:
+        entries = json.loads(mounts.stdout) if mounts.returncode == 0 else []
+        key_mount = any(item.get("Destination") == "/run/aibox-video/video.key" and not item.get("RW", True) and
+                        os.path.realpath(item.get("Source") or "/") == os.path.realpath(video_key(instance))
+                        for item in entries)
+    except (TypeError, ValueError):
+        key_mount = False
+    check("selected adapter has the read-only video key mount", key_mount)
+    problem = video_clamav_problem(conf)
+    check("configured ClamAV limit covers video", not problem, problem or "")
+    def clam_bytes(raw):
+        match = re.fullmatch(r"([0-9]+)([KMG]?)", str(raw or "").upper())
+        return int(match.group(1)) * {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3}[match.group(2)] \
+            if match else 0
+    actual_limits = [clam_bytes(container_env("vivesec-clamav", key))
+                     for key in ("CLAMD_CONF_StreamMaxLength", "CLAMD_CONF_MaxFileSize", "CLAMD_CONF_MaxScanSize")]
+    check("running ClamAV limits cover video", min(actual_limits) >= video_limits(conf)[0],
+          ", ".join(str(item) for item in actual_limits))
+
+
+def verify_vllm(conf, check):
+    check("vLLM supervisor active and enabled", unit_active(VLLM_UNIT) and unit_enabled(VLLM_UNIT))
+    path = UNIT_DIR / VLLM_UNIT
+    check("vLLM supervisor matches the kit", path.is_file() and path.read_text(encoding="utf-8") == vllm_start_unit(conf))
+    program = OPT / "vllm" / "start.py"
+    check("vLLM supervisor program matches the kit", program.is_file() and program.read_bytes() == (HERE / "vllm_start.py").read_bytes())
+    check("Ollama stopped", not container_running(OLLAMA_CONTAINER))
+    ollama = inspect_container(OLLAMA_CONTAINER)
+    check("Ollama cannot restart at boot", not ollama or ollama.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") == "no")
+    info = kit_info()
+    image_id = kit_images(info).get("vivesec-vllm")
+    image = release_image("vivesec-vllm", image_id) if image_id else None
+    pins = kit_models(info)
+    for name, port in zip(VLLM_CONTAINERS, (conf["MATRIX_EMBED_PORT"], conf["MATRIX_LLM_PORT"])):
+        running = inspect_container(name)
+        check(name + " running, restart=no", bool(running and running.get("State", {}).get("Running") is True
+              and running.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") == "no"))
+        served = "bge-m3" if name == VLLM_CONTAINERS[0] else "qwen4:35b-a3b"
+        pin = next((pin for pin in pins if pin["name"] == vllm_models.pin_name(vllm_models.MODELS[served])), None)
+        matches = False
+        if image and pin:
+            _, args, command = vllm_container_spec(conf, served, pin)
+            matches = vllm_matches(running, image, args, command, vllm_signature(image, args, command, pin))
+        check(name + " release image, arguments and model pin", matches)
+        listeners = run("ss", "-Hltn", "sport = :%d" % port, check=False)
+        addresses = [line.split()[3] for line in listeners.stdout.splitlines() if len(line.split()) >= 4]
+        check(name + " loopback only", listeners.returncode == 0 and addresses == ["127.0.0.1:%d" % port], ", ".join(addresses))
+    for label, kwargs in (("vLLM model names, chat, JSON schema, tool call and 1024-d embedding", {}),
+                          ("GPU gate model names, JSON schema, tool call and embedding routes",
+                           {"llm_url": gate_url(conf), "embedding_url": gate_url(conf)})):
+        try:
+            vllm_probes(conf, **kwargs)
+            check(label, True)
+        except InstallError as exc:
+            check(label, False, str(exc))
+    check("GPU gate active and enabled", unit_active(GATE_UNIT) and unit_enabled(GATE_UNIT))
+    check("GPU gate slots", gate_slots_running(conf) == conf["MATRIX_GPU_GATE_SLOTS"])
+    result = run("systemctl", "show", GATE_UNIT, "--property=Environment", "--value", check=False)
+    environment = shlex.split(result.stdout)
+    check("GPU gate upstreams", result.returncode == 0 and
+          "MATRIX_GPU_GATE_UPSTREAM=http://127.0.0.1:%d" % conf["MATRIX_LLM_PORT"] in environment and
+          "MATRIX_GPU_GATE_EMBED_UPSTREAM=http://127.0.0.1:%d" % conf["MATRIX_EMBED_PORT"] in environment)
+    for instance in selected_instances(conf):
+        adapter = container_name(instance, "adapter")
+        rag = container_name(instance, "rag")
+        check(instance["id"] + " OpenAI adapter through gate", container_env(adapter, "ADAPTER_LLM_API") == "openai"
+              and container_env(adapter, "OLLAMA_URL") == gate_url(conf))
+        check(instance["id"] + " OpenAI embedding wiring", container_env(rag, "VIVESEC_EMBED_API") == "openai"
+              and container_env(rag, "OLLAMA_URL") == "http://127.0.0.1:%d" % conf["MATRIX_EMBED_PORT"]
+              and container_env(rag, "VIVESEC_BACKEND") == "ollama")
+        status, body = http_status("http://127.0.0.1:%d/health" % instance["MATRIX_RAG_PORT"])
+        try:
+            reembedding = json.loads(body).get("reembedding") if status == 200 else None
+        except (ValueError, AttributeError):
+            reembedding = None
+        log("INFO %s RAG re-embedding: %s" % (instance["id"], json.dumps(reembedding)))
+    if conf["MATRIX_GRAPH"] == "on":
+        check("graph OpenAI through adapter broker", container_env("vivesec-graph", "GRAPH_LLM_API") == "openai"
+              and container_env("vivesec-graph", "GRAPH_LLM_URL") == "http://127.0.0.1:%d" % conf["MATRIX_BROKER_PORT"])
+
+
 def phase_verify(conf):
+    license_warning(conf)
     checks = []
 
     def check(name, ok, detail=""):
@@ -3898,6 +5862,8 @@ def phase_verify(conf):
         check(prefix + "ui /login (loopback)", status == 200, status)
         own = checks[first:]
         log("INSTANCE_CHECKS %s %d/%d" % (instance["id"], own.count(True), len(own)))
+    if not conf.get("ONLY_INSTANCE") or conf["MATRIX_VIDEO"] == conf.get("ONLY_INSTANCE"):
+        verify_video(conf, check)
     if not any(instance["id"] == MAIN for instance in selected):
         # The rest is the machine's, installed with the first instance; its sign-in serves this one too.
         status = http_status("http://127.0.0.1:%d/auth/health" % conf["MATRIX_AUTH_PORT"])[0]
@@ -3926,30 +5892,34 @@ def phase_verify(conf):
     if conf["MATRIX_DECK_RENDER"] == "on":
         status = http_status(deck_render_url(conf) + "/health", timeout=10)[0]
         check("deck renderer /health", status == 200, status)
-    models = ollama_models(conf["MATRIX_OLLAMA_URL"])
-    if conf["MATRIX_OLLAMA"] == "own":
-        check("own Ollama %s running" % OLLAMA_CONTAINER, container_running(OLLAMA_CONTAINER))
-        parallel = container_env(OLLAMA_CONTAINER, "OLLAMA_NUM_PARALLEL")
-        check("own Ollama serves %d requests at once (--only ollama)" % conf["MATRIX_GPU_GATE_SLOTS"],
-              parallel == str(conf["MATRIX_GPU_GATE_SLOTS"]), parallel)
-    check("GPU gate %s active and enabled" % GATE_UNIT, unit_active(GATE_UNIT) and unit_enabled(GATE_UNIT))
-    status = http_status(gate_url(conf) + "/health")[0]
-    check("GPU gate /health", status == 200, status)
-    slots = gate_slots_running(conf)
-    check("GPU gate runs %d slots (--only gate)" % conf["MATRIX_GPU_GATE_SLOTS"],
-          slots == conf["MATRIX_GPU_GATE_SLOTS"], slots)
-    check("GPU gate passes the model list", bool(ollama_models(gate_url(conf))))
-    status = http_status(gate_url(conf) + "/api/pull", method="POST", body=b'{"model": "x"}')[0]
-    check("GPU gate refuses model management (/api/pull)", status == 404, status)
-    check("%s Ollama lists %s and %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"]),
-          all(model_digest(models, conf[key])[0] for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL")))
-    levels = think_levels(conf)
-    if levels:
-        # An unknown level name gets the model's default level (qwen4: high), not an error.
-        offered = model_think_values(conf["MATRIX_OLLAMA_URL"], conf["MATRIX_GEN_MODEL"]) or []
-        for level in sorted(levels):
-            check("%s offers the thinking level %s" % (conf["MATRIX_GEN_MODEL"], level), level in offered,
-                  offered)
+    verify_superagent(conf, check)
+    if conf.get("MODEL_SERVER") == "vllm":
+        verify_vllm(conf, check)
+    else:
+        models = ollama_models(conf["MATRIX_OLLAMA_URL"])
+        if conf["MATRIX_OLLAMA"] == "own":
+            check("own Ollama %s running" % OLLAMA_CONTAINER, container_running(OLLAMA_CONTAINER))
+            parallel = container_env(OLLAMA_CONTAINER, "OLLAMA_NUM_PARALLEL")
+            check("own Ollama serves %d requests at once (--only ollama)" % conf["MATRIX_GPU_GATE_SLOTS"],
+                  parallel == str(conf["MATRIX_GPU_GATE_SLOTS"]), parallel)
+        check("GPU gate %s active and enabled" % GATE_UNIT, unit_active(GATE_UNIT) and unit_enabled(GATE_UNIT))
+        status = http_status(gate_url(conf) + "/health")[0]
+        check("GPU gate /health", status == 200, status)
+        slots = gate_slots_running(conf)
+        check("GPU gate runs %d slots (--only gate)" % conf["MATRIX_GPU_GATE_SLOTS"],
+              slots == conf["MATRIX_GPU_GATE_SLOTS"], slots)
+        check("GPU gate passes the model list", bool(ollama_models(gate_url(conf))))
+        status = http_status(gate_url(conf) + "/api/pull", method="POST", body=b'{"model": "x"}')[0]
+        check("GPU gate refuses model management (/api/pull)", status == 404, status)
+        check("%s Ollama lists %s and %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_GEN_MODEL"], conf["MATRIX_EMBED_MODEL"]),
+              all(model_digest(models, conf[key])[0] for key in ("MATRIX_GEN_MODEL", "MATRIX_EMBED_MODEL")))
+        levels = think_levels(conf)
+        if levels:
+            # An unknown level name gets the model's default level (qwen4: high), not an error.
+            offered = model_think_values(conf["MATRIX_OLLAMA_URL"], conf["MATRIX_GEN_MODEL"]) or []
+            for level in sorted(levels):
+                check("%s offers the thinking level %s" % (conf["MATRIX_GEN_MODEL"], level), level in offered,
+                      offered)
     if conf["MATRIX_TUNNEL_PKI"] == "partner-dev" and not unit_active(PARTNER_ADAPTER_UNIT):
         # The front follows the Dokumentum AI pairing and stays closed without it (pki-sync):
         # the Matrix itself is installed, only the ViVeSecBox cannot reach it now.
@@ -4007,8 +5977,9 @@ PHASE_FUNCTIONS = {"preflight": phase_preflight, "firewall": phase_firewall, "va
                    "ollama": phase_ollama, "gate": phase_gate,
                    "dirs": phase_dirs,
                    "images": phase_images,
-                   "clamav": phase_clamav, "render": phase_render, "auth": phase_auth, "graph": phase_graph,
-                   "core": phase_core,
+                   "clamav": phase_clamav, "render": phase_render, "video": phase_video,
+                   "auth": phase_auth, "graph": phase_graph,
+                   "core": phase_core, "superagent": phase_superagent,
                    "tunnel": phase_tunnel, "web": phase_web, "updater": phase_updater, "power": phase_power,
                    "verify": phase_verify}
 
@@ -4025,10 +5996,11 @@ def mark_done(phase):
 def status(conf):
     names = [container_name(instance, service) for instance in conf["INSTANCES"] for service in INSTANCE_SERVICES]
     for name in ("vivesec-rag", "vivesec-adapter", "vivesec-ui", "vivesec-auth", "vivesec-clamav",
-                 "vivesec-neo4j", "vivesec-graph", DECK_RENDER_CONTAINER, OLLAMA_CONTAINER, *names):
+                 "vivesec-neo4j", "vivesec-graph", DECK_RENDER_CONTAINER, VIDEO_CONTAINER, SUPERAGENT_CONTAINER, OLLAMA_CONTAINER, *VLLM_CONTAINERS,
+                 *names):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
-    for unit in (GATE_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
+    for unit in (GATE_UNIT, VLLM_UNIT, VIDEO_UNIT, SUPERAGENT_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
                  "vivesec-matrix-pki-sync.timer", WEB_UNIT, WEB_REFRESH_TIMER, HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER,
                  *UPDATER_UNITS, *POWER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
@@ -4042,7 +6014,13 @@ def status(conf):
                                                      " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"])))
     else:
         print("web: off (MATRIX_WEB_PORT unset)")
+    print("model server: %s" % conf.get("MODEL_SERVER", "ollama"))
     print("ollama: %s %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_OLLAMA_URL"]))
+    print("video: %s port=%d threads=%d" % (conf["MATRIX_VIDEO"], conf["MATRIX_VIDEO_PORT"],
+                                            conf["MATRIX_VIDEO_THREADS"]))
+    print("viveflow: %s port=%d tls=%s web search %s" % (
+        conf["MATRIX_SUPERAGENT"], conf["MATRIX_SUPERAGENT_PORT"], conf["MATRIX_SUPERAGENT_TLS_PORT"] or "off",
+        conf["MATRIX_SUPERAGENT_WEB_SEARCH"]))
     print("gpu gate: %s slots=%d max_task=%d max_background=%d grace=%ss max_wait=%ss heavy_workers=%d" % (
         gate_url(conf), conf["MATRIX_GPU_GATE_SLOTS"], conf["MATRIX_GPU_GATE_MAX_TASK"],
         conf["MATRIX_GPU_GATE_MAX_BACKGROUND"], conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"],
@@ -4082,6 +6060,7 @@ def main(argv=None):
                                                          "downloaded one) instead of the installed kit's")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--check", action="store_true", help="preflight only")
+    parser.add_argument("--status", action="store_true", help="show status")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--only", choices=PHASES)
     parser.add_argument("--instance", metavar="NAME",
@@ -4092,7 +6071,7 @@ def main(argv=None):
         return 0
     try:
         conf = load_settings()
-        if args.command == "status":
+        if args.command == "status" or args.status:
             status(conf)
             return 0
         if args.command == "web-refresh":

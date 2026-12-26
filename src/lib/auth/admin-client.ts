@@ -329,7 +329,16 @@ export type StoreEvent = {
 
 /* ------------------------------------------------------------------ users */
 
-export const listUsers = () => authAdmin<{ users: AdminUser[] }>("users").then((r) => r.users);
+let extraRoles: string[] = [];
+
+/** Roles this box knows beyond the built-in ones (ViveFlow's), from the last listUsers. */
+export const boxRoles = () => extraRoles;
+
+export const listUsers = () =>
+  authAdmin<{ users: AdminUser[]; extra_roles?: string[] }>("users").then((r) => {
+    extraRoles = r.extra_roles ?? [];
+    return r.users;
+  });
 
 export type UserFields = {
   display_name?: string;
@@ -424,6 +433,18 @@ export type ReindexRun = {
   skipped: number;
   removed: number;
   failed: number;
+  metrics: {
+    total_seconds: number;
+    fetch_seconds: number;
+    fetch_max_seconds: number;
+    rag_seconds: number;
+    rag_max_seconds: number;
+    extraction_seconds: number;
+    embedding_seconds: number;
+    chunks: number;
+    embed_calls: number;
+    slow_fetches: { path: string; seconds: number }[];
+  };
   errors: { path: string; error: string }[];
   error: string | null;
 };
@@ -916,6 +937,20 @@ export type UpdateStatus =
 /** The host updater's state as the adapter passes it on (adapter/updates.py clean_state). */
 export type UpdateState = {
   status: UpdateStatus;
+  blocked_reason: "license" | null;
+  license: {
+    required: boolean;
+    state: string;
+    reason: string;
+    license_id: string;
+    licensee: string;
+    expires: string | null;
+    grace_until: string | null;
+    days_left: number | null;
+    bound: boolean;
+    machine_ids: string[];
+  } | null;
+  license_upload: { accepted: boolean; reason: string; id: string | null } | null;
   installed: string | null;
   channel: string | null;
   checked_at: string | null;
@@ -962,6 +997,9 @@ export const installUpdate = (version: string) =>
 
 export const rollbackUpdate = (restoreData: boolean) =>
   adapterAdmin<{ update: UpdateState }>("update/rollback", { restore_data: restoreData });
+
+export const uploadLicense = (content_b64: string) =>
+  adapterAdmin<{ update: UpdateState }>("update/license", { content_b64 });
 
 /** Asks the host updater to check the update server now instead of at its next timer run. */
 export const checkUpdate = () => adapterAdmin<{ update: UpdateState }>("update/check", {});

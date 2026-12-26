@@ -41,12 +41,15 @@ MAX_ID_ROWS = 2         # a document writing more items' identifiers is a list, 
 
 # The headers of columns that hold a text by design (a clause, a quote, a note, a reason).
 _TEXT_HEADER = re.compile(
-    r"szoveg|idezet|mondat|rendelkez|kikotes|\bpont\b|klauzul|megjegyz|leiras|indok|"
+    r"szoveg|idezet|mondat|rendelkez|kikotes|\bpont\b|klauzul|megjegyz|leiras|megnevez|"
+    r"allaspont|tartalek|naplobejegyz|indok|"
     r"magyaraz|forras|bizonyit|reszlet|eszrevetel|"
     r"\btext|quote|sentence|clause|provision|wording|\bnote|comment|remark|descri|reason|"
-    r"explan|evidence|source|basis|detail|finding|"
-    r"wortlaut|zitat|\bsatz|klausel|bestimmung|bemerk|beschreib|begrund|quelle|"
-    r"tekst|citat|saetning|bestemmelse|bemaerk|beskriv|kilde")
+    r"explan|evidence|source|basis|detail|finding|designation|log entry|approved position|"
+    r"fallback|standpunkt|reserve|"
+    r"wortlaut|zitat|\bsatz|klausel|bestimmung|bemerk|beschreib|bezeichn|begrund|quelle|"
+    r"ruckfall|logeintrag|"
+    r"tekst|citat|saetning|bestemmelse|bemaerk|beskriv|kilde|holdning|reserveposition")
 # The headers of an identifier column (a tax number, a registration number).
 _ID_HEADER = re.compile(
     r"adoszam|adoazonosit|cegjegyzek|nyilvantartasi szam|"
@@ -69,7 +72,8 @@ _NAMED = (r"(?:szerzodes\w*|megallapodas\w*|dokumentum\w*|okirat\w*|agreement|co
 _ABSENT_COUNTERPART = re.compile(
     r"\b(?:nincs|hianyzo|hianyzik|missing|no|without|nem talalhato|kein\w*|fehlt|ohne|"
     r"ingen|mangler|uden)\s+(?:\w+\s+){0,2}?" + _NAMED + r"\b|"
-    r"\b" + _NAMED + r"\s+(?:\w+\s+)?(?:hianyzik|nincs|missing|not found|fehlt|mangler)\b"
+    r"\b" + _NAMED + r"(?:\s*[:\-–]\s*|\s+)(?:\w+\s+)?"
+    r"(?:hianyzik|nincs|missing|not found|fehlt|mangler)\b"
     r"(?!\s*:)")
 SHORT_VERDICT_WORDS = 3
 
@@ -88,9 +92,10 @@ def counterpart_absent(value, header):
     ("nincs szerződés"; "Nem" under "Van-e aláírt szerződés?"; "missing" under
     "Agreement"). "No – missing in register: bank account number" under "Data categories
     match" is about a category, not the agreement."""
-    if not uniform_checks.absent(value, header):
+    folded_value = re.sub(r"[_/]+", " ", value_compare.fold(value))
+    if not uniform_checks.absent(folded_value, header):
         return False
-    if _ABSENT_COUNTERPART.search(value_compare.fold(value)):
+    if _ABSENT_COUNTERPART.search(folded_value):
         return True
     folded = value_compare.fold(header)
     return len(str(value).split()) <= SHORT_VERDICT_WORDS and \

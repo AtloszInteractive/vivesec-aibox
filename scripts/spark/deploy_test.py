@@ -93,13 +93,18 @@ class DeployTest(unittest.TestCase):
         base = Path(self.tmp.name)
         self.out = base / "deployments"
         self.out.mkdir()
-        folder = base / "matrix-usb-26.12.1.1"
+        folder = base / "aibox-usb-26.12.1.1"
         folder.mkdir()
-        for name in ("matrix-usb.sh", "usb_report.py", "matrix.conf"):
+        for name in ("aibox-usb.sh", "usb_report.py", "aibox.conf"):
             (folder / name).write_text("# %s\n" % name)
-        (folder / "matrix-kit-26.12.1.1.tgz").write_bytes(b"kit" * 100)
+        (folder / "aibox-kit-26.12.1.1.tgz").write_bytes(b"kit" * 100)
         (folder / "logs").mkdir()
         (folder / "logs" / "old.log").write_text("not sent")
+        # A stick that installed boxes already: its passwords and box folders stay off other boxes.
+        (folder / "5BD3").mkdir()
+        (folder / "5BD3" / "RESULT.txt").write_text("not sent")
+        for name in ("passwords.txt", "ai_passwords.txt"):
+            (folder / name).write_text("not sent")
         self.folder = folder
         self.kit = deploy.Kit(folder, base / ".kits")
         self.sleep = mock.patch.object(deploy.time, "sleep")
@@ -212,29 +217,29 @@ class DeployTest(unittest.TestCase):
         box = FakeBox(self)
         sent = deploy.upload(box, self.kit, "/var/tmp/matrix-usb-26.12.1.1", "h")
         self.assertEqual(sent, self.kit.size())
-        big = (self.folder / "matrix-kit-26.12.1.1.tgz").stat().st_size
+        big = (self.folder / "aibox-kit-26.12.1.1.tgz").stat().st_size
         self.assertEqual(deploy.upload(box, self.kit, "/var/tmp/matrix-usb-26.12.1.1", "h"), self.kit.size())
         with mock.patch.object(deploy, "KEEP_SENT_FROM", big):
             self.assertEqual(deploy.upload(box, self.kit, "/var/tmp/matrix-usb-26.12.1.1", "h"),
                              self.kit.size() - big)
 
     def test_a_zip_is_unpacked_once(self):
-        archive = Path(self.tmp.name) / "matrix-usb-26.12.1.1.zip"
+        archive = Path(self.tmp.name) / "aibox-usb-26.12.1.1.zip"
 
         def pack(script):
-            (self.folder / "matrix-usb.sh").write_text(script)
+            (self.folder / "aibox-usb.sh").write_text(script)
             with zipfile.ZipFile(archive, "w") as handle:
                 for path in self.folder.rglob("*"):
-                    handle.write(path, "matrix-usb-26.12.1.1/" + path.relative_to(self.folder).as_posix())
+                    handle.write(path, "aibox-usb-26.12.1.1/" + path.relative_to(self.folder).as_posix())
             return deploy.Kit(archive, Path(self.tmp.name) / "cache")
         kit = pack("# one\n")
         self.assertEqual((kit.label, kit.offline), ("26.12.1.1", False))
         self.assertEqual(sorted(p.name for p in kit.files),
-                         ["matrix-kit-26.12.1.1.tgz", "matrix-usb.sh", "matrix.conf", "usb_report.py"])
+                         ["aibox-kit-26.12.1.1.tgz", "aibox-usb.sh", "aibox.conf", "usb_report.py"])
         with mock.patch.object(deploy.zipfile, "ZipFile", side_effect=AssertionError("unpacked again")):
             deploy.Kit(archive, Path(self.tmp.name) / "cache")
         kit = pack("# two\n")  # packed again under the same name, the same size: unpacked again
-        self.assertEqual((kit.folder / "matrix-usb.sh").read_text(), "# two\n")
+        self.assertEqual((kit.folder / "aibox-usb.sh").read_text(), "# two\n")
 
     def test_discovery_reads_mdns_answers_and_names_sparks(self):
         name = b"\x0e" + b"aitopatom-5b14" + b"\x05local\x00"

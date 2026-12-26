@@ -238,7 +238,7 @@ def call_exclusive(raw):
     return (raw or "").strip().lower() in ("1", "true", "on", "yes")
 
 
-def make_handler(gate, upstream, timeout=UPSTREAM_TIMEOUT):
+def make_handler(gate, upstream, timeout=UPSTREAM_TIMEOUT, embed_upstream=None):
     class GateHandler(BaseHTTPRequestHandler):
         server_version = "ViVeSecGpuGate/1.0"
         timeout = 120
@@ -264,10 +264,11 @@ def make_handler(gate, upstream, timeout=UPSTREAM_TIMEOUT):
             except (OSError, ValueError):
                 return True
 
-        def _forward(self, method, path, body=None, watch=False):
+        def _forward(self, method, path, body=None, watch=False, name=None):
             """Relay the upstream answer as it comes (a stream stays a stream); returns the status.
             `watch`: a caller that hangs up before the answer is through ends the upstream call (499)."""
-            target = urllib.parse.urlsplit(upstream)
+            target = urllib.parse.urlsplit(embed_upstream if path == "/v1/embeddings" and embed_upstream
+                                           else upstream)
             conn = http.client.HTTPConnection(target.hostname, target.port or 80, timeout=timeout)
             done, hung = threading.Event(), threading.Event()
 
@@ -291,7 +292,10 @@ def make_handler(gate, upstream, timeout=UPSTREAM_TIMEOUT):
 
             try:
                 try:
-                    conn.request(method, path, body=body, headers={"Content-Type": "application/json"})
+                    headers = {"Content-Type": "application/json"}
+                    if name is not None and path.startswith("/v1/"):
+                        headers["X-Vllm-Priority"] = str(CLASSES.index(name))
+                    conn.request(method, path, body=body, headers=headers)
                     if watch:
                         threading.Thread(target=watcher, daemon=True, name="gpu-gate-hangup").start()
                     resp = conn.getresponse()
@@ -358,7 +362,7 @@ def make_handler(gate, upstream, timeout=UPSTREAM_TIMEOUT):
             try:
                 with gate.slot(name, self._gone, exclusive, ticket_id) as (waited, forced):
                     started = time.monotonic()
-                    status = self._forward("POST", path, body, watch=True)
+                    status = self._forward("POST", path, body, watch=True, name=name)
                     ran = time.monotonic() - started
             except Abandoned:
                 sys.stderr.write("[gpu-gate] class=%s abandoned while waiting\n" % name)
@@ -371,9 +375,9 @@ def make_handler(gate, upstream, timeout=UPSTREAM_TIMEOUT):
     return GateHandler
 
 
-def make_server(gate, upstream, port, host="127.0.0.1"):
+def make_server(gate, upstream, port, host="127.0.0.1", embed_upstream=None):
     """Loopback only: the gate is never reachable from another machine."""
-    server = ThreadingHTTPServer((host, port), make_handler(gate, upstream))
+    server = ThreadingHTTPServer((host, port), make_handler(gate, upstream, embed_upstream=embed_upstream))
     server.daemon_threads = True
     return server
 
@@ -396,7 +400,10 @@ def settings(env):
     upstream = (env.get("MATRIX_GPU_GATE_UPSTREAM") or "").rstrip("/")
     if not re.match(r"^http://(127\.\d+\.\d+\.\d+|localhost):\d+$", upstream):
         raise ValueError("MATRIX_GPU_GATE_UPSTREAM must be a loopback http:// URL")
-    values = {"port": port, "upstream": upstream}
+    embed_upstream = (env.get("MATRIX_GPU_GATE_EMBED_UPSTREAM") or "").rstrip("/")
+    if embed_upstream and not re.match(r"^http://(127\.\d+\.\d+\.\d+|localhost):\d+$", embed_upstream):
+        raise ValueError("MATRIX_GPU_GATE_EMBED_UPSTREAM must be a loopback http:// URL")
+    values = {"port": port, "upstream": upstream, "embed_upstream": embed_upstream}
     for key, name, default, low in (("MATRIX_GPU_GATE_GRACE", "grace", "2", 0.0),
                                     ("MATRIX_GPU_GATE_MAX_WAIT", "max_wait", "240", 1.0)):
         try:
@@ -421,7 +428,7 @@ def main():
         return 2
     gate = ClassGate(conf["grace"], conf["max_wait"], slots=conf["slots"], max_task=conf["max_task"],
                      max_background=conf["max_background"])
-    server = make_server(gate, conf["upstream"], conf["port"])
+    server = make_server(gate, conf["upstream"], conf["port"], embed_upstream=conf["embed_upstream"])
     sys.stderr.write("[gpu-gate] 127.0.0.1:%d -> %s (%d slot(s), limits %s, grace %gs, max wait %gs)\n"
                      % (conf["port"], conf["upstream"], gate.slots, gate.limits, conf["grace"], conf["max_wait"]))
     server.serve_forever()

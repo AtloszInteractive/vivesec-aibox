@@ -78,6 +78,21 @@ class LLMClientUsageTest(unittest.TestCase):
             llm.json_call("s", "u", {})
         self.assertEqual((llm.prompt_tokens, llm.output_tokens, llm.truncated), (10, 4, 0))
 
+    def test_openai_level_schema_and_priority(self):
+        requests = []
+        reply = {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+        def capture(req, timeout=None):
+            requests.append(req)
+            return _Resp(json.dumps(reply).encode())
+        with mock.patch("urllib.request.urlopen", side_effect=capture), \
+             mock.patch.dict(os.environ, {"GRAPH_LLM_THINK_LEVEL": "low"}):
+            LLMClient(api="openai", model="m").json_call("s", "u", {"type": "object"})
+        body = json.loads(requests[0].data)
+        self.assertEqual(body["reasoning_effort"], "low")
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": True})
+        self.assertEqual(body["response_format"]["json_schema"]["schema"], {"type": "object"})
+        self.assertEqual(requests[0].get_header("X-vllm-priority"), "2")
+
     def test_think_is_off_unless_asked_for(self):
         sent = []
 

@@ -1,0 +1,9 @@
+transformers==5.27.1
+rfdetr==1.13.2
+faster-whisper==1.2.1
+ctranslate2==4.9.4
+onnxruntime==1.32.0
+numpy==2.4.6
+pillow==13.0.0
+sentencepiece==0.2.3
+protobuf==7.37.1

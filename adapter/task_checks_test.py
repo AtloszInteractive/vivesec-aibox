@@ -249,6 +249,26 @@ class VerdictTest(unittest.TestCase):
                                 [["OK"]]))
         self.assertFalse(passed(self.VERDICT_SQL, [["P1", "ok"]], ("pont", "check_result")))
 
+    def test_zero_numeric_differences_are_a_pass_but_nonzero_differences_fail(self):
+        sql = "SELECT claimed, stated, claimed - stated AS difference FROM totals"
+        passed = task_checks.verdict_passed(
+            sql, {"columns": ["claimed", "stated", "difference"],
+                  "rows": [[10, 10, 0], [20.0, 20.0, 0.0]], "row_count": 2})
+        self.assertTrue(passed)
+        failed = task_checks.verdict_passed(
+            sql, {"columns": ["claimed", "stated", "difference"],
+                  "rows": [[10, 9, 1], [20.0, 20.0, 0.0]], "row_count": 2})
+        self.assertFalse(failed)
+        self.assertFalse(task_checks.verdict_passed(
+            sql, {"columns": ["claimed", "stated", "difference"],
+                  "rows": [[10, 10, ""]], "row_count": 1}))
+        self.assertFalse(task_checks.verdict_passed(
+            "SELECT difference FROM totals",
+            {"columns": ["difference"], "rows": [[0]], "row_count": 1}))
+        self.assertTrue(task_checks.verdict_passed(
+            "SELECT abs(claimed - stated) AS delta FROM totals",
+            {"columns": ["delta"], "rows": [[0]], "row_count": 1}))
+
     def test_an_ok_verdict_passes_the_control(self):
         store = TableStore()
         self.addCleanup(store.close)
@@ -340,6 +360,16 @@ class PeriodTest(unittest.TestCase):
 
 
 class OutputTest(Case):
+    def test_suspicious_quantity_and_unit_price_roles_are_reported(self):
+        tables = [{"name": "Pótmunkák", "keys": ["mennyiseg", "egysegar_netto_ft"],
+                   "columns": ["Mennyiség", "Egységár nettó Ft"],
+                   "rows": [[7200, 7200], [0, 248000], [1, 1], [2, 500]]}]
+        self.assertEqual(task_checks.quantity_price_gaps(tables),
+                         [("Pótmunkák", "Mennyiség", "Egységár nettó Ft", 2)])
+        other = [{"name": "Articles", "keys": ["qty", "unit_price"],
+                  "columns": ["Quantity", "Unit price"], "rows": [[1, 1], [2, 3]]}]
+        self.assertEqual(task_checks.quantity_price_gaps(other), [])
+
     def test_rank_column_gaps(self):
         """AK17: the total row is no rank holder; ranks follow the value, a tie shares one."""
         def table(rows, name="COM rangsor"):

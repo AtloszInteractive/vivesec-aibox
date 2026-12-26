@@ -4,9 +4,11 @@ Opt-in, because it WIPES the graph in the target database:
     GRAPH_TEST_NEO4J_URI=bolt://127.0.0.1:7687
     GRAPH_TEST_NEO4J_PASSWORD_FILE=<file with the password>   (user: neo4j)
 """
+import copy
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import queries  # noqa: E402
@@ -15,6 +17,57 @@ import review_undo_test  # noqa: E402
 import visibility_test  # noqa: E402
 from model import Document, Entity, Evidence, Mention, Relation  # noqa: E402
 from visibility import Scope  # noqa: E402
+
+
+class CachedAclTest(unittest.TestCase):
+    """The read cache over a stand-in for Neo4j (no database needed)."""
+
+    def setUp(self):
+        import neo4j_store
+        from graph_store import MemoryGraphStore
+
+        class Db(MemoryGraphStore):
+            def __init__(self):
+                super().__init__()
+                self.writes = []
+
+            def export(self):
+                return [], [], [], []
+
+            def set_acls(self, doc_ids, acl):
+                self.writes.append(list(doc_ids))
+                return super().set_acls(doc_ids, acl)
+
+        patcher = mock.patch.object(neo4j_store, "ACL_BATCH", 2)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.db = Db()
+        self.s = neo4j_store.CachedNeo4jStore(self.db)
+        for i in range(5):
+            # Two objects: the database and the mirror never share one.
+            doc = Document("d%d" % i, "c1", "/x/d%d.pdf" % i)
+            self.db.put_document(copy.deepcopy(doc), [], [], [])
+            self.s.mirror.put_document(doc, [], [], [])
+        self.ids = ["d%d" % i for i in range(5)]
+        self.rule = {"restricted": True, "allow": ["user:u1"], "deny": [], "classification": 0}
+
+    def test_only_changed_documents_reach_the_database_in_batches(self):
+        self.s.set_acl("d1", self.rule)
+        self.db.writes.clear()
+        self.assertEqual(5, self.s.set_acls(self.ids + ["missing"], self.rule))
+        self.assertEqual([["d0"], ["d2", "d3"], ["d4"]], self.db.writes)
+        self.assertEqual([self.rule] * 5, [self.db.documents[d].acl for d in self.ids])
+        self.db.writes.clear()
+        self.assertEqual(5, self.s.set_acls(self.ids, self.rule))
+        self.assertEqual([], self.db.writes)
+
+    def test_a_failed_write_is_tried_again(self):
+        with mock.patch.object(self.db, "set_acls", side_effect=OSError("database away")):
+            with self.assertRaises(OSError):
+                self.s.set_acls(self.ids, self.rule)
+        self.assertEqual(5, self.s.set_acls(self.ids, self.rule))
+        self.assertEqual([self.rule] * 5, [self.db.documents[d].acl for d in self.ids])
+
 
 URI = os.environ.get("GRAPH_TEST_NEO4J_URI", "")
 PASSWORD_FILE = os.environ.get("GRAPH_TEST_NEO4J_PASSWORD_FILE", "")

@@ -68,6 +68,10 @@ POOL_TOKENS = 16000
 # X42: the passages a kind of document the question sets beside another one
 # (office_suggest.DOC_KINDS) gets at least, when the focus holds files of it.
 KIND_PASSAGES = 2
+# The adapter cuts a wide 20-passage pool to the final chat size again. Match the
+# RAG's default closeness so three passages of one file do not crowd out the
+# question's second document in a final top 8.
+DOCUMENT_SPREAD_MARGIN = 0.08
 # AK13: how much of a passage its language is told from.
 PASSAGE_SAMPLE = 2000
 # R-K11: what the chat's searches ask the RAG for besides the question: the
@@ -195,11 +199,35 @@ def folders_of(paths, roots):
     return sorted({relative_folder(p, roots) for p in paths})
 
 
-def _cut(contexts, top_k, max_tokens):
+def _cut(contexts, top_k, max_tokens, spread=True):
     """The RAG's own cut: best first, a passage over the budget skipped, at most top_k;
     a presentation's or summary's passage after the primary ones (source_kind, 40/7)."""
+    contexts = secondary_source.primary_first(contexts, top_k)
+    if spread and top_k >= 6 and len(contexts) > top_k:
+        cap = 1
+        chosen = list(range(top_k))
+        counts = {}
+        for i in chosen:
+            path = contexts[i].get("source_path")
+            counts[path] = counts.get(path, 0) + 1
+        best = max(float(contexts[i].get("score") or 0.0) for i in chosen)
+        for i in range(top_k, len(contexts)):
+            crowded = [path for path, count in counts.items() if count > cap]
+            path = contexts[i].get("source_path")
+            if (not crowded or path in counts
+                    or float(contexts[i].get("score") or 0.0) < best - DOCUMENT_SPREAD_MARGIN):
+                continue
+            source = max(crowded, key=lambda value: counts[value])
+            drop = max(j for j in chosen if contexts[j].get("source_path") == source)
+            chosen.remove(drop)
+            counts[source] -= 1
+            chosen.append(i)
+            counts[path] = 1
+        picked = set(chosen)
+        contexts = [contexts[i] for i in sorted(picked)] + [
+            context for i, context in enumerate(contexts) if i not in picked]
     out, used = [], 0
-    for context in secondary_source.primary_first(contexts, top_k):
+    for context in contexts:
         est = estimate_tokens(context.get("text"))
         if out and used + est > max_tokens:
             continue
@@ -210,7 +238,7 @@ def _cut(contexts, top_k, max_tokens):
     return out
 
 
-def _searched_in(search, question, top_k, max_tokens, paths):
+def _searched_in(search, question, top_k, max_tokens, paths, spread=True):
     """The best passages of `paths`, searched in batches of BATCH files and merged
     by score; None when there are too many files to search in batches."""
     paths = sorted(paths)
@@ -223,7 +251,7 @@ def _searched_in(search, question, top_k, max_tokens, paths):
         found += search(question, top_k, max_tokens, paths[start:start + BATCH])
     found.sort(key=lambda c: (-(c.get("score") or 0.0), c.get("source_path") or "",
                               str(c.get("chunk_id") or "")))
-    return _cut(found, top_k, max_tokens)
+    return _cut(found, top_k, max_tokens, spread)
 
 
 def proposed(question, pool, files, roots, headers=None, lang_of=None, subject=None):
@@ -241,7 +269,8 @@ def proposed(question, pool, files, roots, headers=None, lang_of=None, subject=N
                                   content_texts=[c.get("text") or "" for c in pool],
                                   subject_passages=[(c.get("source_path"), c.get("text") or "")
                                                     for c in subject or ()
-                                                    if c.get("source_path")]
+                                                    if c.get("source_path")],
+                                  asked_language=lang_of(question or "") if lang_of else None
                                   ).get("files") or []
 
 
@@ -351,13 +380,13 @@ def counterparts(contexts, key_of, language, lang):
 def _within(search, question, top_k, max_tokens, paths, wide=None):
     """The best passages of `paths`: searched in batches, or, for too many files,
     taken from the wide search (`wide`, else one made here)."""
-    found = _searched_in(search, question, top_k, max_tokens, paths)
+    found = _searched_in(search, question, top_k, max_tokens, paths, spread=False)
     if found is not None:
         return found
     if wide is None:
         wide = search(question, max(POOL_K, top_k), POOL_TOKENS, None)
     inside = set(paths)
-    return _cut([c for c in wide if c.get("source_path") in inside], top_k, max_tokens)
+    return _cut([c for c in wide if c.get("source_path") in inside], top_k, max_tokens, False)
 
 
 def _each_kind(naming, search, question, top_k, max_tokens, paths, found, keep, roots):
@@ -460,7 +489,7 @@ def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=N
         if found and translations(found, lang, lang_of):
             more = _within(search, question, min(POOL_K, 2 * top_k), max_tokens, chosen)
             found = _one_language([c for c in more if keep(c.get("source_path"))],
-                                  top_k, max_tokens, lang, lang_of, info)
+                                  top_k, max_tokens, lang, lang_of, info, spread=False)
         return _each_kind(naming, search, question, top_k, max_tokens, chosen, found,
                           keep, roots), info
     wide = first(lambda s: s(question, max(POOL_K, top_k), POOL_TOKENS, None))
@@ -503,7 +532,7 @@ def retrieve(question, search, top_k, max_tokens, files, roots, named=(), keep=N
                 found = _one_language(
                     found + [c for c in pool if c.get("source_path") in inside
                              and _passage_key(c) not in seen],
-                    top_k, max_tokens, lang, lang_of, info, group_of, weighing)
+                    top_k, max_tokens, lang, lang_of, info, group_of, weighing, False)
             return _each_kind(naming, search, question, top_k, max_tokens, picked, found,
                               keep, roots), info
     info["basis"] = BASIS_SEARCH
@@ -606,7 +635,7 @@ def translations(contexts, lang, lang_of):
 
 
 def _one_language(contexts, top_k, max_tokens, lang, lang_of, info, group_of=None,
-                  question=None):
+                  question=None, spread=True):
     """_cut of `contexts` with the passages of a translation (translations) left out;
     info["translations"] says how many when any. With `group_of`, the cut is
     coherent()'s."""
@@ -615,8 +644,8 @@ def _one_language(contexts, top_k, max_tokens, lang, lang_of, info, group_of=Non
         info["translations"] = len(gone)
     kept = [c for c in contexts if id(c) not in gone]
     if group_of is not None:
-        return coherent(kept, top_k, max_tokens, group_of, question, info, lang, lang_of)
-    return _cut(kept, top_k, max_tokens)
+        return coherent(kept, top_k, max_tokens, group_of, question, info, lang, lang_of, spread)
+    return _cut(kept, top_k, max_tokens, spread)
 
 
 # AJ16 (test 20, a reseller pack of 144 files on a drive of 470): a proxy question got
@@ -689,13 +718,13 @@ def strays(contexts, group_of, question=None):
 
 
 def coherent(contexts, top_k, max_tokens, group_of, question=None, info=None, lang=None,
-             lang_of=None):
+             lang_of=None, spread=True):
     """_cut of `contexts` (best first) with its strays left out, their places going to
     the next passages of the main folders; info["strays"] says how many when any. With
     the answer's language `lang` and `lang_of`, a main folder written in another
     language gives way to one written in `lang` (other_language); info["other_language"]
     says how many passages."""
-    first = _cut(contexts, top_k, max_tokens)
+    first = _cut(contexts, top_k, max_tokens, spread)
     gone, main = strays(first, group_of, question)
     other = other_language(first, group_of, lang, lang_of)
     if other:
@@ -710,7 +739,8 @@ def coherent(contexts, top_k, max_tokens, group_of, question=None, info=None, la
         info["strays"] = len(gone - (dropped if other else set()))
     chosen = {id(c) for c in first}
     return _cut([c for c in contexts if id(c) not in gone and (
-        id(c) in chosen or group_of(c.get("source_path") or "") in main)], top_k, max_tokens)
+        id(c) in chosen or group_of(c.get("source_path") or "") in main)], top_k, max_tokens,
+                spread)
 
 
 def other_language(contexts, group_of, lang, lang_of):

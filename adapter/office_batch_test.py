@@ -190,6 +190,20 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(len(plain["tables"]), 2)
         self.assertEqual(plain["batching"]["left_out"], [])
 
+    def test_a_context_failure_on_an_amount_step_is_recovered_by_the_code_table(self):
+        import doc_amounts
+        quote = "Nett\u00f3 \u00f6sszesen: 1 000 Ft\n\u00c1FA (27%): 270 Ft\nBrutt\u00f3 \u00f6sszesen: 1 270 Ft"
+        amounts = doc_amounts.collect([("a/1.pdf", quote, None),
+                                      ("b/2.pdf", quote.replace("1 270", "2 540"), None)])
+        done = result([table("Lista", "l", ["fajl"], [["a/1.pdf"]])],
+                      [step("l", "SELECT fajl FROM a")])
+        stopped = result([table("\u00d6sszeg", "a", ["brutto"], [[0]])],
+                         [step("a", "SELECT sum(brutto) AS brutto FROM a")],
+                         status="partial", error={"code": "model_context", "message": "too big"})
+        merged = b.merge(self.runs(done, stopped), 2, 100, amounts)
+        self.assertEqual(merged["status"], "done")
+        self.assertIsNone(merged["error"])
+
     def test_ag1_the_duplicates_table_whenever_the_request_asks_about_them(self):
         import doc_amounts
         amounts = doc_amounts.collect([

@@ -4,11 +4,16 @@ Talks to the Ollama HTTP API via urllib so it works on the embeddable Python
 on Windows and on arm64 Python on the Jetson without installing anything.
 """
 import json
+import os
 import urllib.request
 
 import config
 
 _AVAIL = None
+
+
+def embed_api():
+    return "openai" if (os.environ.get("VIVESEC_EMBED_API", "ollama") or "ollama").strip().lower() == "openai" else "ollama"
 
 
 def _post(path, payload, timeout=600):
@@ -28,7 +33,7 @@ def available(timeout=1.5, force=False):
     if _AVAIL is not None and not force:
         return _AVAIL
     try:
-        req = urllib.request.Request(config.OLLAMA_URL + "/api/tags")
+        req = urllib.request.Request(config.OLLAMA_URL + ("/v1/models" if embed_api() == "openai" else "/api/tags"))
         with urllib.request.urlopen(req, timeout=timeout) as r:
             json.loads(r.read().decode("utf-8"))
         _AVAIL = True
@@ -39,15 +44,19 @@ def available(timeout=1.5, force=False):
 
 def list_models(timeout=3):
     try:
-        req = urllib.request.Request(config.OLLAMA_URL + "/api/tags")
+        req = urllib.request.Request(config.OLLAMA_URL + ("/v1/models" if embed_api() == "openai" else "/api/tags"))
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read().decode("utf-8"))
-        return [m.get("name", "") for m in data.get("models", [])]
+        return [m.get("id" if embed_api() == "openai" else "name", "")
+                for m in data.get("data" if embed_api() == "openai" else "models", [])]
     except Exception:
         return []
 
 
 def model_pulled(name):
+    if embed_api() == "openai":
+        # The gate lists the generation server, not its separate embedding upstream.
+        return available()
     base = name.split(":")[0]
     for m in list_models():
         if m == name or m.split(":")[0] == base:
@@ -56,6 +65,8 @@ def model_pulled(name):
 
 
 def embed(text, model=None, timeout=120):
+    if embed_api() == "openai":
+        return embed_batch([text], model, timeout)[0]
     out = _post("/api/embeddings", {"model": model or config.EMBED_MODEL, "prompt": text}, timeout)
     return out["embedding"]
 
@@ -70,6 +81,19 @@ def embed_batch(texts, model=None, timeout=600):
     texts = list(texts)
     if not texts:
         return []
+    if embed_api() == "openai":
+        out = _post("/v1/embeddings", {"model": model or config.EMBED_MODEL,
+                                      "input": texts, "truncate_prompt_tokens": -1}, timeout)
+        data = out.get("data")
+        if not isinstance(data, list) or len(data) != len(texts):
+            raise ValueError("embedding server returned the wrong number of vectors")
+        try:
+            ordered = sorted(data, key=lambda item: item["index"])
+            if [item["index"] for item in ordered] != list(range(len(texts))):
+                raise ValueError("embedding server returned invalid vector indices")
+            return [item["embedding"] for item in ordered]
+        except (KeyError, TypeError) as exc:
+            raise ValueError("embedding server returned invalid vectors") from exc
     try:
         out = _post("/api/embed", {"model": model or config.EMBED_MODEL, "input": texts}, timeout)
         embs = out.get("embeddings")

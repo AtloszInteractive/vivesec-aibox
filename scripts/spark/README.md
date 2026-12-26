@@ -22,6 +22,157 @@ adapter ──▶ clamav :3310          ui :8080 (loopback; the web front on :84
 adapter ──▶ deck renderer :8086 (vivesec-deck-render, LibreOffice; MATRIX_DECK_RENDER=on)
 ```
 
+## Preparing a vLLM release (model store and packer)
+
+The signed `KIT.json` selects the model server: `"model_server":"vllm"` uses
+vLLM; an absent field (including preparatory **R1**) uses Ollama. `matrix.conf`
+cannot select it. vLLM requires `MATRIX_PARTNER=absent`, `MATRIX_OLLAMA=own` and
+the own loopback `MATRIX_OLLAMA_URL` (e.g. `http://127.0.0.1:11435`) for going back.
+
+On the build Spark, download each pinned revision into its own local folder
+(`hf download <repo> --revision <revision> --local-dir <folder>`), then:
+
+```bash
+sudo python3 pack_vllm_models.py add qwen4:35b-a3b <qwen-folder>
+sudo python3 pack_vllm_models.py add bge-m3 <bge-folder>
+python3 pack_vllm_models.py list
+```
+
+The revisions are `00b1f612ea8c24739c2fc38d010d92ce54349e22` for
+`nvidia/Qwen4-35B-A3B-NVFP4` and `5617a9f61b028005a4858fdac845db406aefb181`
+for `BAAI/bge-m3`. Import checks the whole snapshot against the Hugging Face
+revision, ignoring `.cache/` and bge's `onnx/` and `imgs/`. `--offline` is an
+explicit trust of the local folder, without that check. The content-addressed
+store is `/var/lib/vivesec-matrix-models`, outside the vault; each model mount
+is an exact, pinned tree of read-only blob hard links. No model is deleted on a
+server switch.
+
+Set `MATRIX_GEN_MODEL=qwen4:35b-a3b`, `MATRIX_EMBED_MODEL=bge-m3` and the
+build-only `MATRIX_VLLM_IMAGE=<name>@sha256:<digest>` in the build Spark's
+`matrix.conf`, then run `pack_release.py --version <version> --min-from
+<preparatory-version> --out <directory> --notes-en <notes>`. The release carries
+`vivesec-vllm`, not `vivesec-ollama`, pins both manifests, and declares
+`compat.reindex=true`. The preparatory version must be installed everywhere first:
+it knows how to prefetch the models before an update.
+
+For a vLLM release, the installer validates `MATRIX_EMBED_PORT` (8091),
+`MATRIX_LLM_PORT` (8093), `MATRIX_EMBED_MEMORY` (0.1), `MATRIX_LLM_MEMORY` (0.5),
+`MATRIX_LLM_MAX_SEQS` (12), `MATRIX_LLM_MAX_LEN` (131072) and
+`MATRIX_VLLM_START_WAIT` (600). They do not select a model server. The sum of the
+memory fractions must be at most 0.8. Unset gate limits become 12 slots, 6 task
+slots and 2 background slots for vLLM (Ollama keeps its previous defaults).
+`ADAPTER_TASK_EXCLUSIVE` defaults to off for vLLM; an explicit setting in the
+app configuration still wins.
+
+`pack_models.py --kit <kit> --out <stick>/models` copies the pinned model blobs.
+The same stick can hold Ollama and vLLM models. Use exFAT or ext4, not FAT32:
+the largest file is over 20 GB. `MATRIX_MODEL_SOURCE=registry` fetches the
+pinned Hugging Face revision over HTTPS; an HTTP(S) mirror serves the usual
+`blobs/sha256-<hash>` layout; `off` requires the stick. Downloads resume and
+are checked before use.
+
+### Install, switch and roll back
+
+Install R1 (a build of this same code, packed without `MATRIX_VLLM_IMAGE`) first,
+then offer the vLLM release with `--min-from <R1 version>` and approve it on the
+Updates tab. R1 prefetches Hugging Face pins into
+`/var/lib/vivesec-matrix-models.incoming`; Ollama pins still go into
+`/var/lib/vivesec-matrix-ollama.incoming`. USB staging uses the same two stores.
+Preflight checks CDI, the image, model disk space and the unused 8091/8093 ports.
+For the measured ~28 GiB image and ~50 GiB models, budget **109 GiB free** on a
+single filesystem for image download/staging or image load plus missing models,
+in addition to old models, existing images and any data backup. Cached files
+reduce that budget. The updater checks combined filesystem budgets and gives each
+image load, installer run and rollback installer run **4 hours**; its request
+unit allows 24 hours for the whole operation.
+
+The phase stays named `ollama` for `--only` and `--resume`. For vLLM it checks the
+pins, materializes their exact trees, resolves the release's `vivesec-vllm` image,
+stops the supervisor before touching containers, parks the old pair if any, and
+sets `vivesec-ollama` to `restart=no` and stops it (never removes it). After
+freeing old model memory, available unified memory must cover both configured
+fractions of total memory plus 2 GiB. It starts embeddings, waits for `/health`,
+then starts generation and waits. Readiness aborts immediately on an exit or
+restart, with the last 30 log lines. Both `/v1/models` names, a one-token chat,
+a strict JSON-schema chat, a tool call (`--tool-call-parser qwen4`) and one finite
+**1024-dimensional** embedding must pass. Only then is the supervisor enabled. Already running containers with the
+same image, arguments and manifest pins are kept, not restarted.
+
+Any startup/probe/unit failure, `KeyboardInterrupt` or `SystemExit` removes the
+replacement containers, restores the previous unit/program and the preserved
+containers, restart policies and running states. A former vLLM pair comes back
+embedding-first; a former Ollama comes back with its original restart policy.
+Old containers are only discarded after all checks passed. An interruption during
+final deletion recreates any already deleted container from its saved Docker
+configuration and immutable image ID before restoring the previous server.
+If Docker/systemd itself prevents recovery, the error includes the failed recovery actions.
+
+Rollback on the Updates tab restores the **previous kit** and runs **that kit's
+installer**: an R1/Ollama kit stops and disables the vLLM supervisor first, stops
+the pair, starts/checks Ollama, and removes the vLLM containers only after those
+checks passed. If Ollama fails, the exact previous pair and supervisor return.
+A later phase failure similarly invokes the updater's previous-kit rollback.
+Neither direction deletes model files. Use the Updates tab for rollback; simply
+changing `MATRIX_VLLM_IMAGE` on an installed box has no effect. For a deliberately
+unpacked, approved kit, run the full installer; `--only ollama` alone does not
+rewire the gate, graph or apps.
+
+The embedding record (`state/embed-model.json`) keeps `model` for R1 readers and
+adds `server`, `name`, the pin's manifest `sha256` as `digest`, and known Ollama
+digests. Only a **server-only bge-m3** change is allowed without
+`MATRIX_ACCEPT_EMBED_CHANGE`: the Ollama digest must come from the old record or
+the kit, never a guessed constant. Another model or an unknown digest on the
+same server still stops. RAG uses `RAG_REEMBED=auto`: it rebuilds incompatible
+corpora from stored chunk text after either switch; their queries report
+re-indexing meanwhile. `/health` reports progress/errors. Installer verification
+logs this state as information, not a failed installation check. Do not delete
+indexes to switch servers.
+
+### Boot, crashes and logs
+
+`vivesec-matrix-vllm.service` runs the standalone
+`/opt/vivesec-matrix/vllm/start.py`: embedding-first readiness, generation
+readiness, then continuous container supervision. Both containers use
+`--restart no`. On a crash the supervisor stops the pair and exits; systemd
+retries after 60 s, at most 3 starts per 30 minutes (no competing Docker restart
+loop or timer). After fixing a repeated failure, use
+`systemctl reset-failed vivesec-matrix-vllm` then `systemctl start`.
+
+Stopping or restarting the unit leaves the two models running: Ubuntu's unattended
+upgrades restart services whose libraries changed (needrestart), and that must not
+cost a model reload. To stop vLLM by hand, **stop the unit first**, then
+`docker stop vivesec-vllm-llm vivesec-vllm-embed`; the other way round the
+supervisor takes it for a crash. The installer does both during switches and
+updates. At a shutdown Docker stops the containers itself.
+An Ollama kit disables/removes the unit, so a reboot cannot start vLLM again.
+
+```bash
+sudo journalctl -u vivesec-matrix-vllm.service -b --no-pager
+sudo docker logs --tail 100 vivesec-vllm-embed
+sudo docker logs --tail 100 vivesec-vllm-llm
+sudo python3 spark_install.py --only verify
+```
+
+Verification checks the enabled/active unit, running restart=no containers,
+127.0.0.1-only listeners, model/chat/schema/embedding probes both directly and
+through the gate, the gate's live upstreams and app wiring, and stopped Ollama.
+Adapters use OpenAI through the GPU gate; RAG uses the embed port with
+`VIVESEC_BACKEND=ollama`, `VIVESEC_EMBED_API=openai`; graph uses OpenAI through
+the adapter's GPU broker. All GPU scheduling boundaries remain in place.
+
+### Reclaim old model space (only after accepting the new server)
+
+Keep the old store and previous images while rollback must work offline. Once
+that requirement ends, with vLLM accepted and Ollama stopped, an administrator
+may delete `/var/lib/vivesec-matrix-ollama` (and its `.incoming` folder). With
+Ollama accepted and the vLLM unit disabled and containers removed, the whole
+`/var/lib/vivesec-matrix-models` store can be removed (including its hard-linked
+trees/cache; removing only `blobs/` does not free all weights). A later switch or
+rollback then needs the previous kit's models again, from its stick or approved
+model source. Never remove the shared/partner Ollama's files or use a blanket
+Docker prune: previous release images are part of rollback.
+
+
 ## Next to the Dokumentum AI
 
 On a box where the Dokumentum AI still runs (`MATRIX_PARTNER=present`):
@@ -439,7 +590,7 @@ sudo python3 spark_install.py            # --resume after a failure, --only PHAS
 sudo python3 spark_install.py status
 ```
 
-Phases: `preflight firewall vault ollama gate dirs images clamav render auth graph core tunnel web updater verify` (`--list`). The
+Phases: `preflight firewall vault ollama gate dirs images clamav render video auth graph core tunnel web updater power verify` (`--list`). The
 image phase builds on the Spark and needs Docker Hub and the package mirrors;
 offline images come with the signed kit (M2). A failed container start brings
 the previous container back.
@@ -459,6 +610,149 @@ kit brings the image (built and tested by `pack_release.py`); a source kit build
 it on the Spark (Debian packages) and runs its tests and a real render inside the
 image first. `off` removes the container; the decks are then written as before,
 without pictures.
+
+### Video analysis (`MATRIX_VIDEO`)
+
+`MATRIX_VIDEO=off` is the default. Set it to one configured instance ID, such as
+`main` or `office`, to give that instance the video service; an unknown ID stops
+the installation. `MATRIX_VIDEO_PORT` defaults to 8087 and must be a unique
+loopback port. `MATRIX_VIDEO_THREADS` defaults to 10 and accepts 1–256; it limits
+both the analysis threads and the container's CPUs. The instance may set
+`ADAPTER_VIDEO_TRANSCRIPT`, `ADAPTER_VIDEO_LANGUAGE`, `ADAPTER_VIDEO_MAX_BYTES`
+and `ADAPTER_VIDEO_MAX_SECONDS` as behaviour settings. The installer owns the
+other video adapter settings and passes the same byte and duration limits to the
+service. Transcript is off by default. `AIBOX_CLAMAV_MAX_MB` must cover the video
+byte limit, or preflight stops.
+
+The service runs as UID 65534 with a read-only root, a private `/tmp`, no
+capabilities, no-new-privileges, a 10 GiB memory limit and a 512-process limit.
+Docker's `network none` provides no host, LAN or internet route. A separate
+root-owned host proxy listens only on `127.0.0.1:MATRIX_VIDEO_PORT`; for each
+connection it enters the container's network namespace, drops its
+rights and connects to the container's loopback. There is no Docker-published port or added firewall rule. The proxy
+unit starts with Docker and, with the vault enabled, after the vault. `verify`
+checks the live namespace, container restrictions, loopback listener and
+outbound connection probes.
+
+The index is at `/var/lib/vivesec-matrix/video` for `main`, or
+`/var/lib/vivesec-matrix/instances/<id>/video` for another instance, inside
+the vault when enabled. The directory is private to the container user and
+root. The key is generated once in the instance's `secrets/`, root-only; it is
+shared with the adapter as a read-only file and with Docker through a root-only
+environment file. Turning video off removes the service and wiring but keeps
+the data and key; the installer logs the retained path and its removal command.
+The updater's data copy excludes the rebuildable video index. On rollback to an
+older kit without video, the proxy detects the older installed kit and schedules
+cleanup of the video service while retaining its data and key.
+
+A source kit contains the video sources; building the image requires internet
+and at least 16 GiB free in Docker's storage. A release kit contains no video
+image unless explicitly packed with `--video-image`; enabling video with a
+release kit without that image fails preflight. The updater's video image disk
+check currently supports a local classic Docker `overlay2` store and fails
+closed for other stores. Only `/api/v1/ui/store/upload` gets the video byte
+limit plus 1 MiB; other routes retain 64 MiB. Uploads are streamed, and video
+playback has a longer proxy timeout.
+
+### ViveFlow (`MATRIX_SUPERAGENT`)
+
+`MATRIX_SUPERAGENT=on` runs ViveFlow, AI1Q's SuperAgent, unchanged, in the container
+`vivesec-superagent`. `off` (the default) removes it and keeps its data in
+`/var/lib/vivesec-matrix/superagent`. It needs a vLLM release (its tool calls are only
+tested there), the image `vivesec-superagent`, and in `/etc/vivesec-matrix/superagent/`:
+
+| File | What |
+| --- | --- |
+| `license.json` | AI1Q's licence; it names the brand, so without the brand folder it is invalid |
+| `brand/` | the `vivesec` brand: `brand.json` and its pictures |
+| `brave-search.key` | only for the web search: the customer's own Brave Search key |
+
+The container has `network none`, a read-only root, no capabilities, 8 GB of memory and
+512 processes at most. `vivesec-matrix-superagent.service` (`viveflow_relay.py`) starts it
+and is its only way in and out: `127.0.0.1:MATRIX_SUPERAGENT_PORT` (8089) reaches the
+program, and the program reaches the chat, embedding and model-list routes of the GPU
+gate, always as class `task`. It does not reach the adapters, the RAG or the network.
+After a rollback to a release without ViveFlow the relay stops the container.
+
+The installer writes its own part of the program's `config.json` at every run (model,
+context size, web search) and leaves the rest; the first run starts from AI1Q's delivered
+settings (`viveflow-defaults.json`, without its secrets and addresses). The delivered password, integration key
+and Brave key are never used: the box makes its own (`secrets/superagent-*.key`), and the
+emergency administrator is `viveflow-breakglass`, so an `admin` of the box does not
+collide with it.
+
+#### TLS port (`MATRIX_SUPERAGENT_TLS_PORT`)
+
+ViveFlow's pages use absolute `/api` addresses, so it cannot share the web front's port. The
+web front's nginx serves it on a port of its own, 8444 by default, with the same certificate
+and names, WebSockets included, and the host firewall opens that port to
+`MATRIX_FIREWALL_USERS`. Without a web front (`MATRIX_WEB_PORT` empty), or with this
+setting empty, ViveFlow stays on loopback. What the port does not serve (404):
+
+- `/api/integration/*`: only the box calls it, on loopback, with its key;
+- the password sign-in: `/login` leads to the box's own sign-in. The emergency
+  administrator signs in through an SSH tunnel to `127.0.0.1:MATRIX_SUPERAGENT_PORT`;
+- the access for other programs (`/v1`, `/mcp`, `/a2a`, `/api/actions`, webhooks, the
+  desktop and Word clients): their keys would keep working after a user signed out.
+
+The browser sends the cookies of every port of a host, so only ViveFlow's own cookie is
+passed on to it. ViveFlow accepts a WebSocket from any page; the front refuses a WebSocket or
+a change (anything but GET and HEAD) whose `Origin` is another site.
+
+After changing the setting on an installed box: `--only firewall`, then `--only web`.
+
+#### Who may open it, and how
+
+An administrator gives an account the role `viveflow`, or `viveflow-admin` for ViveFlow's own
+administration, in any app (the user page, `manage.py`, or an AD group map). Nobody has either
+by default. ViveFlow then shows in the app switcher:
+
+- on the web page of the box it opens in a tab of its own, on its TLS port, signed in;
+- on a ViVeSecBox tile (Office AI or Matrix AI) it opens inside the tile, for the account the
+  ViVeSecBox user is mapped to. Nothing has to change on the ViVeSecBox, and the user's browser
+  need not reach the box: the page's requests go through the tile's channel to the tunnel
+  gateway (`matrix_tunnel/viveflow.py`, `src/lib/viveflow-frame.ts`). The Office AI tile needs
+  `MATRIX_TUNNEL_PKI=paired` for it, as for the Matrix AI. ViveFlow's document editors and its
+  "apps" do not work inside a tile (they load modules and pages of their own); they say so.
+  ViveFlow's page runs there in a sandbox without an origin, so it reaches neither the app
+  around it nor the ViVeSecBox.
+
+The sign-in service keeps ViveFlow's accounts in step (`auth_service/viveflow.py`): an account
+that lost the role, was suspended or deleted is disabled there within 30 seconds, and its
+sessions end. Signing out of the last session on the box, a new password from an administrator
+and a 2FA reset end them too. A ViveFlow session otherwise lasts 12 hours, also when the box's
+own session ran out from inactivity.
+
+ViveFlow keeps a deleted account's files and would show them to the next account of the same
+name, so a name is never used twice there: a second `anna` is `anna-2` in ViveFlow.
+
+Turning ViveFlow on or off on an installed box concerns `auth`, `superagent`, `tunnel`,
+`firewall` and `web`; run them in this order with `--only`, or the whole installer.
+
+#### Web search (`MATRIX_SUPERAGENT_WEB_SEARCH`)
+
+Off by default: ViveFlow then has no internet at all. To turn it on for a customer, with
+the customer's own key (never the one in AI1Q's package):
+
+```bash
+sudo install -m 600 /dev/null /etc/vivesec-matrix/superagent/brave-search.key
+sudoedit /etc/vivesec-matrix/superagent/brave-search.key     # one line: the key
+# matrix.conf: MATRIX_SUPERAGENT_WEB_SEARCH=on
+sudo python3 spark_install.py --only superagent
+```
+
+A missing or malformed key stops the installation; an unknown value of the setting is off.
+On opens one address, `api.search.brave.com:443`: the relay checks the name the TLS
+connection asks for and refuses an address of the box or its network. The program's own
+settings pages cannot open more, because the network decides. So ViveFlow sees Brave's
+result list with its excerpts but **cannot open the pages found**. The search terms, which
+the model writes from the user's request and may take from an attached document, leave the
+box: tell the customer before turning it on. `verify` makes one real search; when Brave
+does not answer or refuses the key it warns and the installation stands. Turning it off
+takes the key out of the program's settings; delete the key file as well.
+
+ViveFlow's own settings page shows the key in clear to a ViveFlow administrator: give that
+role only to people who may know the customer's key.
 
 ### Time zone (`MATRIX_TIMEZONE`)
 
@@ -731,6 +1025,7 @@ Office AI, `/_app/main` the Matrix; without the cookie it is the Matrix.
 - The front never passes `VVS-*` headers on and sets the forwarding headers itself.
   No HSTS: the host name is shared with the Dokumentum AI.
 - `MATRIX_TUNNEL_FIREWALL=dropin-dev` opens this port on the LAN too (dev Spark only).
+- With ViveFlow on, the same nginx serves its TLS port ("ViveFlow").
 - Verify: the unit runs, presents its certificate, `/_app/<id>` sets the cookie for
   every instance, `/login` answers and an unknown host name is dropped.
 
@@ -824,35 +1119,36 @@ Either kit is installed three ways, all ending with the same log and report:
 1. **From a laptop, many boxes at once** (`deploy.py`, below): no login, no screen.
 2. **Stick + screen**: plugged into the Spark's desktop, GNOME offers to start
    `autorun.sh`; a terminal asks for the user's password and installs.
-3. **Stick + terminal**: `sudo bash /media/<user>/<stick>/matrix-usb.sh install`.
+3. **Stick + terminal**: `sudo bash /media/<user>/<stick>/aibox-usb.sh install`.
 
 ### Making the kit (`pack_usb.py`)
 
-The stick is exFAT or ext4 (FAT32 holds no 22 GB file; 64 GB or more with the models).
-`pack_usb.py` checks what goes on it: a release kit, a `matrix.conf` that passes the
+The stick is exFAT or ext4 (FAT32 holds no file over 4 GB, and the generation model is one
+file of over 30 GB): 64 GB or more, as the models end up on it (below).
+`pack_usb.py` checks what goes on it: a release kit, a `matrix.conf` (`aibox.conf` on the stick) that passes the
 installer's checks (from `usb/matrix.conf.bv-pilot` or `matrix.conf.example`; online:
 `MATRIX_UPDATE=on` and the channel URL), every model file against the kit's pins.
-An `--out` ending in `.zip` writes one zip (unpacked to `matrix-usb-<version>/`, with a
+An `--out` ending in `.zip` writes one zip (unpacked to `aibox-usb-<version>/`, with a
 Hungarian and English `README.txt`); anything else is a folder, e.g. the stick itself.
 
 ```bash
 # online, the downloadable kit: the box downloads images and models
 python3 pack_usb.py --kit /var/tmp/matrix-26.11.1.1/matrix-kit.tgz --conf my-box.conf \
-  --out matrix-usb-26.11.1.1.zip
+  --out aibox-usb-26.11.1.1.zip
 # online, models on the stick (build Spark, after pack_release.py)
 sudo python3 pack_usb.py --kit /var/tmp/matrix-26.11.1.1/matrix-kit.tgz --conf my-box.conf \
   --models /var/lib/vivesec-matrix-ollama --out /media/<user>/<stick>
 # offline: the release from a copy of the update repository (newest of the conf's channel,
 # or --release), the models and the packages a bare DGX OS may lack
 python3 pack_usb.py --offline --repo <repo> --conf my-box.conf \
-  --models <ollama models folder> --debs <arm64 debs> --out matrix-usb-26.11.1.1-offline.zip
+  --models <ollama models folder> --debs <arm64 debs> --out aibox-usb-26.11.1.1-offline.zip
 ```
 
 `--debs`: `nginx-core`, `nftables` and their dependencies for arm64 (on a Spark:
 `apt-get download nginx-core nginx-common libnginx-mod-* nftables libnftables1 ...`);
 only needed when a box lacks them. An offline kit's models must be on it, unless
 `MATRIX_MODEL_SOURCE` names a mirror the boxes reach. `pack_models.py` still writes
-only `matrix-models/` onto a stick.
+only `models/` onto a stick.
 
 A `matrix.conf` that names further instances (`MATRIX_INSTANCES`) takes their files
 along: `--instance <name>.conf` (repeatable), checked with it and installed under
@@ -865,7 +1161,7 @@ already installed the administrator switches it in the company profile). Packed 
 
 ```bash
 python3 pack_usb.py --kit <release kit> --conf my-box.conf \
-  --instance usb/standalone/instances/office.conf --out matrix-usb-26.11.1.1.zip
+  --instance usb/standalone/instances/office.conf --out aibox-usb-26.11.1.1.zip
 ```
 
 ### From a laptop (`deploy.py`)
@@ -877,7 +1173,7 @@ Every fresh box has the same factory user and password (set at first boot). Once
 ```powershell
 python scripts/spark/deploy.py discover                    # what answers on this laptop's /24; changes nothing
 python scripts/spark/deploy.py discover --user vvs         # signs in: DGX OS, installed version
-python scripts/spark/deploy.py install --kit matrix-usb-26.11.1.1.zip --user vvs 192.168.0.223 192.168.0.224
+python scripts/spark/deploy.py install --kit aibox-usb-26.11.1.1.zip --user vvs 192.168.0.223 192.168.0.224
 python scripts/spark/deploy.py install --kit ... --user vvs --overwrite 192.168.0.161   # replace a version
 ```
 
@@ -885,7 +1181,7 @@ For each box, `--parallel 4` at a time: sign in (a box's host key is remembered 
 `deployments/known_hosts` the first time; another key later is refused), check that it
 is a Spark (`aarch64`, `/etc/dgx-release`) and what is installed (an installed version
 only with `--overwrite`), upload the kit to `/var/tmp/matrix-usb-<version>/` (a second
-run sends only what is missing), and start `matrix-usb.sh install` as the systemd unit
+run sends only what is missing), and start `aibox-usb.sh install` as the systemd unit
 `vivesec-matrix-usb-install`: a broken connection does not stop the installation, the
 laptop reconnects and goes on reading the log where it stood. Its steps, the model
 download progress and errors show on the console; the whole log goes to
@@ -899,14 +1195,39 @@ lists every box. **The `deployments` folder holds passwords: keep it safe.**
 ### From the stick
 
 ```bash
-sudo bash /media/<user>/<stick>/matrix-usb.sh install   # tools, settings, models, installation, admin, report
-sudo bash /media/<user>/<stick>/matrix-usb.sh admin     # first administrator, if install did not make it
-sudo bash /media/<user>/<stick>/matrix-usb.sh ids       # ViVeSecBox users the tunnel refused
-sudo bash /media/<user>/<stick>/matrix-usb.sh map <VVS-User> <user>
+sudo bash /media/<user>/<stick>/aibox-usb.sh install    # tools, settings, models, installation, admin,
+                                                        # hardening, OS password, data sheet, power-off
+sudo bash /media/<user>/<stick>/aibox-usb.sh admin      # first administrator, if install did not make it
+sudo bash /media/<user>/<stick>/aibox-usb.sh ids        # ViVeSecBox users the tunnel refused
+sudo bash /media/<user>/<stick>/aibox-usb.sh map <VVS-User> <user>
 ```
 
 `autorun.sh` runs the first line in a terminal when GNOME offers it (the desktop's
 "run software on media" setting decides whether it does).
+
+What the stick holds after it installed boxes, so the sticks of several installers can be
+merged into one folder:
+
+```text
+<MAC4>/             the last 4 hex digits of the box's MAC address (5BD3; no MAC: nomac-<host>):
+                    RESULT.txt, result.json, install.log, installer.log, hardening.log,
+                    hardening-state.diff, hardening-verify.txt, hardening-STATE.txt,
+                    Installation_data_sheet_<host>_<date>.docx; a rerun on the box overwrites them
+passwords.txt       one tab-separated line per box (CRLF): MAC, host, serial, user, new OS password, time
+ai_passwords.txt    MAC, host, serial, admin, its temporary password, "Office AI + Matrix AI", temporary, time
+models/             the kit's models (usb_models.py)
+```
+
+The MAC is the box's physical, wired interface (the default route's first, then not the
+ConnectX-7, `usb_report.py mac`). Lines of a rerun that are already there are not written again.
+
+The models come from the stick: with `MATRIX_OLLAMA=own`, `install` first downloads what
+`models/` lacks onto the stick (`usb_models.py`: from `MATRIX_MODEL_SOURCE`, each blob
+checked by its sha256, the manifest last, an interrupted download continues), then copies them
+to the box; the next box with that stick copies only. A stick that cannot take them
+(read-only, full, FAT32) leaves the box downloading the rest itself. The folder can be filled
+beforehand on any PC with Python 3 and internet, at the root of the stick:
+`python usb_models.py` (`--check` only tells whether it is complete).
 
 ### What `install` does
 
@@ -918,19 +1239,20 @@ Each step is logged with its time (`== [10:00:05] models`):
    (it may not read the data the newer one wrote). There is no data copy or way back
    here: the Updates tab has both.
 2. **tools**: nginx (binary only) and nftables when missing: from the Ubuntu mirror,
-   offline from `matrix-offline/debs/`.
-3. **settings**: `/etc/vivesec-matrix/matrix.conf` from the stick unless the box has one. A
+   offline from `offline/debs/`.
+3. **settings**: `/etc/vivesec-matrix/matrix.conf` from the stick's `aibox.conf` unless the box has one. A
    new `matrix.conf` without `MATRIX_TIMEZONE` makes `install` ask for the box's time zone on
    a terminal (Enter keeps the host's); `install --timezone Europe/Berlin` names it without
    asking (`deploy.py` runs without a terminal: name it there or in the conf).
-4. **models**: `matrix-models/` to `/var/lib/vivesec-matrix-ollama.incoming` (blobs the
-   box holds are skipped), or, without it, the kit's pinned models downloaded there
-   (`spark_install.py models`, `MATRIX_MODEL_SOURCE`), before anything on the box
+4. **models**: own model server (Ollama or vLLM): what the stick's `models/` lacks downloaded onto the stick
+   (above), then copied to the appropriate `.incoming` store (blobs the box holds are
+   skipped); what still lacks (the stick took nothing) downloaded there (`spark_install.py
+   models`, `MATRIX_MODEL_SOURCE`), before anything on the box
    changes: a broken download stops here, and the next `install` continues it.
 5. **installation**: `updater.py bootstrap` from a scratch copy of the kit trusts the
    root in the kit and checks that the stick's kit is byte for byte the signed release
    kit. Online it downloads the release's images from the channel (TUF); offline it
-   checks `matrix-offline/targets.json` against the kit's root (its signatures; an
+   checks `offline/targets.json` against the kit's root (its signatures; an
    expired one is only reported: an older stick), `release.json` against that metadata
    and every image file against `release.json` before `docker load`. A loaded image is tagged
    `<name>:id-<config digest>`: Docker's containerd image store (a fresh Docker 29 install) gives
@@ -939,20 +1261,36 @@ Each step is logged with its time (`== [10:00:05] models`):
    kit unpacked and every installer phase run; the `ollama` phase moves the models into
    place after checking each file against the kit's pins (neither the stick nor a
    download is trusted). The installer's output is in `installer.log` and in `install.log`.
-6. **administrator**: the local `admin` with a temporary password, unless one exists.
-7. **report**: `RESULT.txt` (Hungarian: success or the failed step with the log's last
-   lines, box, version and the one before, online/offline, where the models came from,
-   duration, web addresses, the admin's temporary password, the user's new password)
-   and `result.json`, both 0600, in `/var/log/vivesec-matrix-usb/install-<time>/` (or
-   `--report-dir`) with `install.log` and `installer.log`, copied to
-   `logs/<host>-<time>/` on the stick. The screen and the log show it without passwords.
-8. **new OS password** (from the stick, after success only): the user who ran `sudo`
-   gets a new random password, set only once the report holding it is on the stick
+6. **administrator**: the local `admin` with a temporary password, unless one exists; it
+   joins every further instance of `MATRIX_INSTANCES` as an administrator too (`manage.py
+   grant admin --app office --role admin`: the Office AI; the password is the account's).
+7. **hardening** (after a successful installation; `--no-hardening` skips it):
+   `vivesec-hardening.sh --yes --apply` (the partner's OS hardening; it leaves the product's
+   firewall alone and only checks it; its backup in `/var/backups/vivesec-hardening/<time>/`),
+   then `--verify`. Exit 1 (warnings) still counts as OK; a stop or a missing script does not.
+8. **new OS password** (only when the installation and the hardening went well): the user
+   who ran `sudo` gets a new random password that passes the hardened box's rule
+   (pam_pwquality), set only once the report holding it is on the stick
    (copied without owner and mode, which FAT/exFAT does not keep, and compared); a
    read-only stick leaves the password as it was (`--keep-os-password` too). Later, from
-   a writable stick: `sudo bash matrix-usb.sh os-password` (the same rule; its
-   `RESULT.txt` goes to `logs/<host>-<time>/`). Kits up to 26.10.1.23 copied with
+   a writable stick: `sudo bash aibox-usb.sh os-password` (the same rule; its
+   `RESULT.txt` goes to `<MAC4>/`, the line to `passwords.txt`). Kits up to 26.10.1.23 copied with
    `cp -p`, which fails on exFAT, so they always kept the password.
+9. **report**: `RESULT.txt` (Hungarian: success or the failed step with the log's last
+   lines, box and MAC, version and the one before, online/offline, where the models came from,
+   hardening, duration, the Office AI and Matrix AI addresses, the admin's temporary password,
+   the user's new password) and `result.json`, both 0600, in `/var/log/vivesec-matrix-usb/install-<time>/`
+   (or `--report-dir`) with `install.log` and `installer.log`; after a success also the English
+   installation data sheet (`vivesec-adatlap.py` fills `adatlap-sablon.docx`, fixed texts in
+   `adatlap.conf`; what it cannot read is listed to fill in by hand). All of it goes flat to
+   `<MAC4>/` on the stick, the passwords to `passwords.txt` / `ai_passwords.txt`. The screen
+   and the log show it without passwords.
+10. **power-off**: when everything went well (installation, hardening, OS password) and all of
+   it is on the stick, a box run from a USB stick powers off after 30 s (Ctrl+C keeps it on;
+   `--no-poweroff`); the installer only collects the stick. The audit and module settings of the
+   hardening take effect at the next power-on, at the customer's. Otherwise it stays on with the
+   result on the screen: `MATRIX_INSTALLED`, `MATRIX_INSTALLED, NOT EVERYTHING OK: ...` or
+   `MATRIX_INSTALL_FAILED at: <step>`. `deploy.py` (a copy in `/var/tmp`) never powers off.
 
 Run again after a failure: what is done is not done again. Later versions come
 through the Updates tab: the box downloads a release's models with its images, before
@@ -961,7 +1299,7 @@ the release is offered (below).
 `MATRIX_MODEL_SOURCE` (own Ollama only) says where missing release models come from:
 `registry` (default) fetches the blobs the pinned manifest names, by hash, from the
 registry the model is named after (`registry.ollama.ai`); an `http(s)://` URL fetches
-from a copy of a stick's `matrix-models/` folder on a web server (a company mirror,
+from a copy of a stick's `models/` folder on a web server (a company mirror,
 `<url>/manifests/...`, `<url>/blobs/sha256-<hex>`); `off` takes them only from a stick.
 Every blob is checked by its sha256 and the manifest by the kit's pin, so plain HTTP
 is acceptable for a mirror. Release kits from 26.12 carry the manifest text in their
@@ -969,7 +1307,7 @@ pins; for an older kit the manifest comes from the source and is accepted only w
 is the pinned one (a registry tag that moved on since the release is refused: use the stick).
 
 An installed box on the Dokumentum AI's Ollama switches to its own with the
-release that brings the models: `matrix-usb.sh own-ollama` (keeps a copy of
+release that brings the models: `aibox-usb.sh own-ollama` (keeps a copy of
 `matrix.conf`, sets `MATRIX_OLLAMA=own` and `MATRIX_OLLAMA_URL=http://127.0.0.1:11435`;
 refused while neither the stick nor the box has models and `MATRIX_MODEL_SOURCE=off`), then `install`.
 
@@ -1050,8 +1388,22 @@ images, retags `:latest` of adapter, rag and ui there):
 
 ```bash
 sudo python3 pack_release.py --version 26.11.1.1 --out /var/tmp/matrix-26.11.1.1 \
-  --notes-hu "..." --notes-en "..." [--min-from 26.10.1] [--security] [--data-copy] [--reindex]
+  --notes-hu "..." --notes-en "..." [--min-from 26.10.1] [--security] [--data-copy] [--reindex] [--video-image] [--viveflow-image REF]
 ```
+
+For a video-enabled release, build and test `vivesec-video:latest` first, then
+pass `--video-image`. The large optional image is downloaded only by releases
+that include it; a release without the switch does not include the image or its
+build sources. Check the image download size and available disk before rollout.
+The updater's existing check and installer time limits still apply.
+
+`--viveflow-image` takes AI1Q's image as it was delivered (checksum compared, `docker load`)
+under the name given, and ships it as `vivesec-superagent`; a vLLM release only. Before a
+new version of it goes out, look through its files for keys: the update channel's address is
+the only thing that protects them. AI1Q's licence, the brand folder and the customer's Brave
+key never go into a release; they are put on the box ("ViveFlow"). A box with
+`MATRIX_SUPERAGENT=on` needs every later release to carry the image: the preflight of one
+without it stops, and the box stays on the release it has.
 
 `YY.MM.N` is a release (stable channel) and needs a kit built at the release
 tag; `YY.MM.N.B` is a pilot or labor build. The build Spark runs its own Ollama
@@ -1079,9 +1431,10 @@ runs its installer from the prebuilt images. When that fails, the previous kit
 and image tags come back and the previous installer runs. Rolling back to a kit
 that builds on the box (a development kit) builds again and needs internet.
 
-A release's models (own Ollama) come with its download, not with its installation:
+A release's models (own Ollama or vLLM) come with its download, not with its installation:
 after the kit, `check` reads the kit's pins and has the installed installer fetch the
-models the box lacks into `/var/lib/vivesec-matrix-ollama.incoming`
+models the box lacks into `/var/lib/vivesec-matrix-ollama.incoming` or, for
+Hugging Face pins, `/var/lib/vivesec-matrix-models.incoming`
 (`spark_install.py models --kit <new kit>`, `MATRIX_MODEL_SOURCE`, resumable; the
 Updates tab counts them in the download size). The release is offered (`ready`) only
 once they are there; a long download stops after 2.5 hours (the check's unit has 3)
@@ -1097,7 +1450,8 @@ One release updates the whole machine, all or nothing:
 - its `verify` phase checks each instance (`INSTANCE_CHECKS <id> n/m` in the log),
   including that its rag, adapter and ui run the release's images; one failed check
   fails the installation, and the previous kit and images come back for all of them;
-- the data copy (`--data-copy`) holds `adapter`, `rag`, `auth`, `graph`, `neo4j` and
+- the data copy (`--data-copy`) holds `adapter`, `rag`, `auth`, `graph`, `neo4j`, `company`,
+  `superagent` (ViveFlow's accounts, chats and files, its program stopped meanwhile) and
   each instance's `instances/<id>/adapter` and `instances/<id>/rag`, taken with every
   instance stopped. A rollback with the data copy replaces only these folders (what
   they held is kept beside the copy, `backups/replaced-*`): an instance's `secrets/`
@@ -1278,7 +1632,7 @@ build Spark; its `MATRIX_UPDATE_URL` points at the `-dev` prefix):
    `sudo docker exec vivesec-ollama ollama rm qwen3.6:35b` on own-Ollama boxes (22 GB).
    Never on the shared Ollama.
 
-The USB stick needs nothing extra: `pack_usb.py --models` and `matrix-usb.sh` take the
+The USB stick needs nothing extra: `pack_usb.py --models` and `aibox-usb.sh` take the
 models the release kit pins.
 
 Check on the dev Spark before a release that brings Ollama 0.40.21+:
@@ -1306,3 +1660,13 @@ Push-Location model_gate; python -m unittest discover -p "*_test.py"; Pop-Locati
 Push-Location matrix_updater; python -m unittest discover -p "*_test.py"; Pop-Location   # needs python-tuf
 Push-Location auth_service; python -m unittest discover -p "*_test.py"; Pop-Location
 ```
+
+### Product licence for standalone sales
+
+`MATRIX_LICENSE=off` is the default. Do not enable `required` until the company
+has created its signing key and the kit includes its trusted public key. When
+required, a missing, invalid or expired licence prevents only new updates
+(including security fixes); initial installation, rollback and the product
+remain usable. Preflight and verification warn rather than fail. Administrators
+upload a signed licence on the Updates page. See `matrix_updater/README.md` for
+offline key generation, issuing, machine binding and renewal.

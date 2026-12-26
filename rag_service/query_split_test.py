@@ -48,6 +48,22 @@ class SplitQuestionTest(unittest.TestCase):
         q = "Was ist A, und was ist B, und was ist C?"
         self.assertEqual(2, len(query_split.split_question(q, mode="clause")))
 
+    def test_translated_compound_question_splits_into_each_topic(self):
+        original = ("How is the AI Box updated, and how do I test that a backup "
+                    "can be restored?")
+        alternate = ("Hogyan frissül az AI Box, és hogyan ellenőrzöm, hogy a mentés "
+                     "valóban visszaállítható?")
+        questions = query_split.retrieval_questions(original, [alternate])
+        self.assertEqual([original] + query_split.split_question(original) + [alternate]
+                         + query_split.split_question(alternate), questions)
+
+    def test_translation_cannot_add_a_new_topic_to_a_single_question(self):
+        original = "How should I respond to a delayed shipment?"
+        alternate = "Wie soll ich auf eine versp\u00e4tete Lieferung reagieren, und was folgt danach?"
+        self.assertEqual(2, len(query_split.split_question(alternate)))
+        self.assertEqual([original, alternate],
+                         query_split.retrieval_questions(original, [alternate]))
+
     def test_empty_question(self):
         self.assertEqual([""], query_split.split_question(""))
 

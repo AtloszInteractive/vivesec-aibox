@@ -28,6 +28,7 @@ NUMBERS = {
     "AUTH_LDAP_REFRESH_SECONDS": (300, 60, 3600),
     "AUTH_LDAP_MAX_STALE_SECONDS": (900, 60, 86400),
     "AUTH_TUNNEL_AUTOCREATE_MAX": (500, 0, 10000),
+    "AUTH_VIVEFLOW_PORT": (0, 0, 65535),
 }
 # A ViVeSecBox user without a mapping gets a local user with these roles and no rooms.
 TUNNEL_AUTOCREATE_MODES = {"off": None, "analyst": ("analyst",)}
@@ -108,6 +109,9 @@ class Settings:
         # The link codes (/auth/link/start, preview, confirm); off: the ViVeSecBox
         # user gets its account through /auth/link/account instead.
         self.link_codes = values.get("link_codes", False) is True
+        # ViveFlow (viveflow.py): off without a URL. AUTH_VIVEFLOW_PORT: its HTTPS port for browsers.
+        self.viveflow_url = values.get("viveflow_url") or ""
+        self.viveflow_key_file = values.get("viveflow_key_file") or ""
 
     def app_audience(self, app):
         """The `aud` of an app's tokens: AUTH_JWT_AUDIENCE for main, with
@@ -160,7 +164,15 @@ class Settings:
             tunnel_users_file=text("AUTH_TUNNEL_USERS_FILE", ""),
             link_key_file=text("AUTH_LINK_KEY_FILE", ""),
             principal_key_file=text("AUTH_PRINCIPAL_KEY_FILE", ""),
+            viveflow_key_file=text("AUTH_VIVEFLOW_KEY_FILE", ""),
         )
+        url = text("AUTH_VIVEFLOW_URL", "")
+        if url:
+            match = re.match(r"^http://(127\.\d+\.\d+\.\d+|localhost):\d{1,5}$", url)
+            if match and values["viveflow_key_file"]:
+                values["viveflow_url"] = url
+            else:
+                warn("AUTH_VIVEFLOW_URL needs a loopback http://host:port and AUTH_VIVEFLOW_KEY_FILE; ViveFlow off")
         apps = []
         for raw in _list(env.get("AUTH_APPS")):
             app = raw.strip().lower()
@@ -168,6 +180,9 @@ class Settings:
                 apps.append(app)
             else:
                 warn("invalid app in AUTH_APPS ignored: %r" % raw)
+        if "viveflow" in apps and values.get("viveflow_url"):
+            warn("AUTH_APPS already has an app viveflow; ViveFlow off")
+            values["viveflow_url"] = ""
         values["apps"] = apps
         paired = []
         for raw in _list(env.get("AUTH_PAIRED_APPS")):

@@ -73,6 +73,7 @@ from store import (  # noqa: E402
     TABLE_HEADER_MAX,
     RagStore,
     EmbeddingConflict,
+    Reindexing,
     norm_path,
     normalize_corpus_ids,
 )
@@ -111,10 +112,12 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ViVeSecRAG/1.0"
 
     # ----- low-level helpers -------------------------------------------------
-    def _send(self, status, payload):
+    def _send(self, status, payload, retry_after=None):
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
+        if retry_after is not None:
+            self.send_header("Retry-After", str(retry_after))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -187,6 +190,8 @@ class Handler(BaseHTTPRequestHandler):
                     status="ok",
                     version=build_info.BUILD,
                     embedding=STORE.embedding_info(),
+                    reembedding=(STORE.reembedding_status() if hasattr(STORE, "reembedding_status")
+                                 else {"mode": "unsupported", "corpora": []}),
                     vector_backend=VECTOR_BACKEND,
                     min_score=MIN_SCORE,
                     query_reaccent=REACCENT_ACTIVE,
@@ -215,6 +220,9 @@ class Handler(BaseHTTPRequestHandler):
             return handler()
         except HttpError as e:
             self._fail(e.status, e.error)
+        except Reindexing as e:
+            self._send(503, {"ok": False, "error": "reindexing", "code": "reindexing",
+                             "done": e.done, "total": e.total, "detail": e.detail}, retry_after=30)
         except EmbeddingConflict as e:
             self._fail(409, str(e))
         except Exception as e:  # noqa: BLE001

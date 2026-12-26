@@ -90,7 +90,8 @@ class OfficePromptTest(unittest.TestCase):
         system = _capture(office=OFFICE, lang="English")
         self.assertIn("Use ONLY facts that appear in CONTEXT", system)
         self.assertIn("Every figure you write MUST appear verbatim in CONTEXT", system)
-        self.assertIn(llm.office_not_found("English", OFFICE["drives"]), system)
+        self.assertIn(llm._OFFICE_NO_EVIDENCE, system)
+        self.assertNotIn(llm.no_detail("English"), system)
         self.assertNotIn(llm.refusal("English"), system)
 
 
@@ -104,6 +105,69 @@ class OfficeEmptySearchTest(unittest.TestCase):
             self.assertIn("AI Use Case Teszt", answer)
             self.assertNotEqual(answer, llm.refusal(lang))
             self.assertNotIn("%s", answer)
+
+    def test_office_no_evidence_variants_bypass_all_wording_guards(self):
+        variants = ("[NO_RELEVANT_EVIDENCE]", " \n[no_relevant_evidence] \t",
+                    "([No_Relevant_Evidence]).!", "**`[no_relevant_evidence]`**",
+                    "\u201e[no_relevant_evidence]\u201c", "'NO_RELEVANT_EVIDENCE'",
+                    "> **[no_relevant_evidence]**", "> 1. **[no_relevant_evidence]**",
+                    "```text\n\n[no_relevant_evidence]\n\n```",
+                    "<think>Draft</think> ~~[no_relevant_evidence]~~")
+        paths = ({}, {"profile": "hybrid"}, {"task": "report"},
+                 {"chat_only": True, "contexts": [],
+                  "history": [{"role": "user", "content": "Previous turn."}]})
+        for lang in ("Hungarian", "German"):
+            for reply in variants:
+                for path in paths:
+                    with self.subTest(lang=lang, reply=reply, path=path), \
+                            mock.patch.object(llm, "_chat", return_value=(reply, 9, 10)) as chat, \
+                            mock.patch.object(llm, "GENERATE", "on"), \
+                            mock.patch.object(spelling, "mode", return_value="fix"), \
+                            mock.patch.object(llm.answer_guard, "smooth_on", return_value=True), \
+                            mock.patch.object(llm, "_checked_answer") as checked:
+                        kwargs = {"contexts": CTX, **path}
+                        answer, backend = llm.generate("q", lang=lang, office=OFFICE, **kwargs)
+                        self.assertEqual(answer, llm.office_not_found(lang, OFFICE["drives"]))
+                        self.assertTrue(backend.startswith("ollama:"))
+                        self.assertEqual(chat.call_count, 1)
+                        checked.assert_not_called()
+
+    def test_mixed_signal_is_removed_before_spelling_smoothing_and_language_checks(self):
+        variants = ("\n\n**`[No_Relevant_Evidence]`**.",
+                    "\n\n```text\n[no_relevant_evidence]\n```",
+                    "\n\n\u00ab[no_relevant_evidence]\u00bb!")
+        paths = ({}, {"profile": "hybrid"}, {"task": "report"},
+                 {"chat_only": True, "contexts": [],
+                  "history": [{"role": "user", "content": "Previous turn."}]})
+        for lang, first, rest in (("Hungarian", "A jegyz\u0151k\u00f6nyv", "r\u00f6gz\u00edti ezt."),
+                                  ("German", "Das Protokoll", "enth\u00e4lt diese Angabe.")):
+            prose = first + " " + rest
+            for reply in [prose + variant for variant in variants] + [
+                    first + " **`[no_relevant_evidence]`** " + rest]:
+                for path in paths:
+                    with self.subTest(lang=lang, reply=reply, path=path), \
+                            mock.patch.object(llm, "_chat", return_value=(reply, 9, 10)) as chat, \
+                            mock.patch.object(llm, "GENERATE", "on"), \
+                            mock.patch.object(spelling, "mode", return_value="fix"), \
+                            mock.patch.object(llm.answer_guard, "smooth_on", return_value=True), \
+                            mock.patch.object(spelling, "foreign_words", return_value=[]), \
+                            mock.patch.object(spelling, "check", return_value=(prose, {})) as spell, \
+                            mock.patch.object(llm.answer_guard, "smooth", return_value=(prose, 0)) as smooth:
+                        kwargs = {"contexts": CTX, **path}
+                        answer, _ = llm.generate("q", lang=lang, office=OFFICE, **kwargs)
+                        self.assertEqual(answer, prose)
+                        self.assertEqual(chat.call_count, 1)
+                        self.assertEqual(spell.call_args.args[0], prose)
+                        self.assertEqual(smooth.call_args.args[0], prose)
+
+    def test_task_trailing_refusal_strips_wrapped_signal(self):
+        for lang in ("Hungarian", "German"):
+            for signal in ("**`[no_relevant_evidence]`**.", "```text\n[no_relevant_evidence]\n```"):
+                with self.subTest(lang=lang, signal=signal):
+                    missing = llm.office_not_found(lang, OFFICE["drives"])
+                    self.assertEqual(llm._strip_trailing_refusal(signal, lang, OFFICE), missing)
+                    self.assertEqual(llm._strip_trailing_refusal(
+                        "Body [#1]\n\n" + missing + "\n\n" + signal, lang, OFFICE), "Body [#1]")
 
     def test_the_hungarian_message_names_the_next_steps(self):
         text = llm.office_not_found("Hungarian", ["A", "B"])
@@ -154,6 +218,38 @@ class AnswerGuardTest(unittest.TestCase):
                                            kwargs.pop("contexts", CTX), **kwargs)
         return answer, backend, calls
 
+    def test_grounded_office_reports_an_omission_in_relevant_evidence(self):
+        contexts = [{**CTX[0], "text": "Delivery record: dispatched; received on Monday."}]
+        missing = llm.office_not_found("English", OFFICE["drives"])
+        supported = "The delivery record gives the receipt day but does not specify a carrier [#1]."
+        related = "The invoice records receipt [#1], but the delivery record is not shown."
+        calls = []
+
+        def fake(system, user, **kw):
+            calls.append((system, user))
+            # Replay the fallback when the prompt does not distinguish omission from irrelevance.
+            if ("relevant passages describe the requested record" in system and
+                    "Limit that statement to the passages" in system and
+                    "no relevant evidence for any part" in system):
+                if "Delivery record: dispatched" in user:
+                    return supported, None, None
+                if "Invoice: received" in user and "keep related records distinct" in system:
+                    return related, None, None
+            return llm._OFFICE_NO_EVIDENCE, None, None
+
+        with mock.patch.object(llm, "_chat", fake), mock.patch.object(llm, "GENERATE", "on"):
+            for text, expected in ((contexts[0]["text"], supported),
+                                   ("Invoice: received on Monday.", related),
+                                   ("Office directory: open on Monday.", missing)):
+                with self.subTest(text=text):
+                    answer, backend = llm.generate(
+                        "Which carrier does the delivery record list?",
+                        [{**contexts[0], "text": text}],
+                        lang="English", office=OFFICE)
+                    self.assertEqual(answer, expected)
+                    self.assertNotIn(llm.RETRIED_LABEL, backend)
+        self.assertEqual(len(calls), 3)
+
     def test_a_chinese_word_is_asked_again_with_the_language_rule(self):
         answer, backend, calls = self.generate(
             ["A határidő \u4e3a\u4f55 2026-12-31 [#1].", "A határidő 2026-12-31 [#1]."],
@@ -165,6 +261,21 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertIn("in Hungarian only", calls[1])
         self.assertIn(llm.RETRIED_LABEL, backend)
         self.assertNotIn(llm.FOREIGN_LABEL, backend)
+
+    def test_correction_removes_signal_without_replacing_usable_prose(self):
+        first = "Das Protokoll enth\u00e4lt \u4e3a diese Angabe."
+        prose = "Das Protokoll enth\u00e4lt diese Angabe."
+        with mock.patch.object(spelling, "foreign_words", return_value=[]):
+            answer, _, calls = self.generate(
+                [first, "Das Protokoll \u00ab[no_relevant_evidence]\u00bb enth\u00e4lt diese Angabe."],
+                lang="German", office=OFFICE)
+            self.assertEqual(answer, prose)
+            self.assertEqual(len(calls), 2)
+            answer, _, calls = self.generate([first, "``[no_relevant_evidence]``"],
+                                             lang="German", office=OFFICE)
+            self.assertIn("Protokoll", answer)
+            self.assertNotIn("evidence", answer.casefold())
+            self.assertEqual(len(calls), 2)
 
     def test_what_is_still_foreign_is_marked_and_said(self):
         for kwargs in ({"lang": "Hungarian"}, {"lang": "Hungarian", "profile": "hybrid"},
@@ -196,6 +307,18 @@ class AnswerGuardTest(unittest.TestCase):
             self.assertIn("Write the whole answer in Hungarian", calls[1])
             self.assertTrue(answer.startswith("Igen, három"), answer)
             self.assertIn(llm.LANGUAGE_LABEL, backend)
+
+    def test_language_retry_rejects_a_replacement_that_stays_in_the_wrong_language(self):
+        hungarian = ("A visszaállítás öt lépésből áll, és minden lépés a forrásban szerepel "
+                     "[#1].")
+        english = "The restoration has five steps, and each step is documented [#1]."
+        answer, backend, calls = self.generate(
+            [hungarian, hungarian, english], lang="English", office=OFFICE,
+            question="How can I verify that a backup can be restored?")
+        self.assertEqual(3, len(calls))
+        self.assertIn("replacement was still written in Hungarian", calls[2])
+        self.assertEqual(answer, english)
+        self.assertIn(llm.LANGUAGE_LABEL, backend)
 
     def test_english_words_in_a_hungarian_answer_are_asked_again_once(self):
         # test 6 (V3): "how minősül", "a váltás nem occurred"
@@ -652,6 +775,18 @@ class AnswerGuardTest(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(answer, "A szabály azonban egyértelmű [#1].")
         self.assertIn(llm.ENGLISH_FIXED_LABEL, backend)
+
+    def test_a_mixed_language_table_cell_is_written_again(self):
+        bad = ("| Status | Hinweis |\n|---|---|\n| Partner | Another partner already has an "
+               "active lead protection for that customer |")
+        good = ("| Status | Hinweis |\n|---|---|\n| Partner | Ein anderer Partner hat bereits "
+                "einen aktiven Leadschutz f\u00fcr diesen Kunden. |")
+        answer, backend, calls = self.generate([bad, good], lang="German", office=OFFICE,
+                                               question="Welche Partner sind gesch\u00fctzt?")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("table cell", calls[1])
+        self.assertEqual(answer, good)
+        self.assertIn(llm.ENGLISH_LABEL, backend)
 
     def test_an_answer_without_accents_is_asked_again_then_noted(self):
         # test 9 (X38, UC37 Q2): the whole answer came without its accents
@@ -1137,12 +1272,10 @@ class NotFoundWordingTest(unittest.TestCase):
         # test 6 (V10): "The searched documents contain the following releváns details"
         # echoed the prompt's "the retrieved passages contain no relevant detail, say where
         # you searched"
-        for kwargs in ({"lang": "Hungarian"}, {"lang": "Hungarian", "profile": "hybrid"}):
-            system = _capture(office=OFFICE, **kwargs)
-            self.assertNotIn("contain no relevant detail", system)
-            self.assertNotIn("where you searched", system)
-            self.assertIn('"A keresés nem hozott a kérdéshez releváns részletet, ezért nem '
-                          'állítok róla semmit."', system)
+        system = _capture(office=OFFICE, lang="Hungarian", profile="hybrid")
+        self.assertNotIn("contain no relevant detail", system)
+        self.assertNotIn("where you searched", system)
+        self.assertIn('"' + llm.no_detail("Hungarian") + '"', system)
         self.assertIn('"Die Suche hat zu dieser Frage keine relevante Stelle gefunden, daher '
                       'stelle ich keine Behauptung auf."', llm.office_block(["D"], lang="German"))
         self.assertIn('"The search found no relevant passage for this question, so I make no '

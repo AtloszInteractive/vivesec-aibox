@@ -2,20 +2,20 @@
 """Put a Matrix AI release's models on its USB stick (E07).
 
     sudo python3 pack_models.py --kit /var/tmp/matrix-rel-26.11.1.2/matrix-kit.tgz \\
-        --out /media/<user>/<stick>/matrix-models
+        --out /media/<user>/<stick>/models
 
-Runs on the build Spark the release was packed on (pack_release.py): its own
-Ollama (/var/lib/vivesec-matrix-ollama) holds the models the release kit pins.
+Runs on the build Spark the release was packed on (pack_release.py): its Ollama
+or vLLM model store holds the models the release kit pins.
 Every file is checked against the kit's pins before it is copied; a second run
 checks what is on the stick and copies only what is missing or damaged.
 
-The stick then holds, next to matrix-usb.sh, matrix.conf and the kit:
+The stick then holds, next to aibox-usb.sh, aibox.conf and the kit:
 
-    matrix-models/manifests/...   Ollama's layout
-    matrix-models/blobs/sha256-<hex>
+    models/manifests/...   content-addressed model manifests
+    models/blobs/sha256-<hex>
 
 The generation model is one file of about 22 GB: FAT32 cannot hold it, format the
-stick exFAT or ext4. On the box, matrix-usb.sh copies the folder to the disk and the
+stick exFAT or ext4. On the box, aibox-usb.sh copies the folder to the disk and the
 installer checks it against the signed kit again: the stick is not trusted.
 """
 import argparse
@@ -57,7 +57,7 @@ def filesystem(path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--kit", required=True, help="the release kit (matrix-kit.tgz of pack_release.py)")
-    parser.add_argument("--out", required=True, help="the matrix-models folder on the stick")
+    parser.add_argument("--out", required=True, help="the models folder on the stick")
     args = parser.parse_args(argv)
     label, pins = kit_pins(args.kit)
     out = Path(args.out)
@@ -72,11 +72,11 @@ def main(argv=None):
     try:
         for pin in pins:
             si.log("MODEL %s (%d GB) -> %s" % (pin["name"], pin["bytes"] >> 30, out))
-            copied = si.place_model(pin, si.OLLAMA_DIR, out)
+            copied = si.place_model(pin, si.model_dirs(pin)[0], out)
             si.log("MODEL_OK %s (%d MB copied)" % (pin["name"], copied >> 20))
     except si.InstallError as e:
         raise SystemExit("%s (the build Spark must hold the models the release pinned)" % e)
-    si.log("MODELS_PACKED %s for %s: put matrix-usb.sh, matrix.conf and the kit next to it" % (out, label))
+    si.log("MODELS_PACKED %s for %s: put aibox-usb.sh, aibox.conf and the kit next to it" % (out, label))
     return 0
 
 

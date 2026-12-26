@@ -32,6 +32,11 @@ class WindowTest(unittest.TestCase):
                          D(2027, 3, 31))
         self.assertEqual(w.window("Which cards expire until 2027-03-31?", TODAY)[1],
                          D(2027, 3, 31))
+        self.assertEqual(w.window("Which licences expire by 31 March 2027?", TODAY)[1],
+                         D(2027, 3, 31))
+        self.assertEqual(w.window(
+            "Which instruments are due by 28 February 2027?", TODAY)[1],
+            D(2027, 2, 28))
 
     def test_no_window(self):
         for request in ("Show the next 3 articles", "Összesítsd a 2026-os számlákat",
@@ -71,6 +76,8 @@ class RowsTest(unittest.TestCase):
         headers = ["Név", "Kiállítva", "Érvényes", "Megjegyzés"]
         rows = [["A", "2020-01-01", "2027-01-01", ""], ["B", "2021-01-01", "2027-02-01", ""]]
         self.assertEqual(w.date_column(headers, rows), 2)
+        self.assertEqual(w.date_column(
+            ["Eszköz", "Következő kalibrálás dátuma"], [rows[0][:2]]), 1)
         # two date columns, none named for an expiry: nothing is claimed
         self.assertIsNone(w.date_column(["Név", "Kezdet", "Vég"], [r[:3] for r in rows]))
 
@@ -104,16 +111,16 @@ class AgentTest(unittest.TestCase):
         self.assertIn("item_window_lejaro_okmanyok", model.calls[-1]["user"])
         self.assertEqual(result["status"], office_agent.PARTIAL)
         [control] = [c for c in result["controls"]
-                     if (c["wording"] or {}).get("key") == "control_window_beyond"]
+                     if (c["wording"] or {}).get("key") == "control_window_beyond_mended"]
         self.assertEqual(control["wording"]["items"], "Nagy István / Orvosi alkalmassági: "
                                                       "2027-07-15")
-        rule = task_report.phrase("control_window_beyond", "hu", **{
+        rule = task_report.phrase("control_window_beyond_mended", "hu", **{
             k: v for k, v in control["wording"].items() if k != "key"})
-        self.assertIn("2027-03-15-ig", rule)
+        self.assertIn("időszak utáni", rule)
         # the engine ordered the rows by the expiry, earliest first
         table = self.store.table(result["steps"][0]["table"])
         self.assertEqual([row[0] for row in table["rows"]],
-                         ["Illés Tamás", "Csonka Gábor", "Nagy István"])
+                         ["Illés Tamás", "Csonka Gábor"])
         [ordered] = [c for c in result["controls"]
                      if (c["wording"] or {}).get("key") == "control_window_sorted"]
         self.assertEqual(ordered["status"], office_agent.CHECK_PASSED)

@@ -81,6 +81,28 @@ class StreamTest(unittest.TestCase):
         self.assertEqual(progress[-1], (15, 7))
         self.assertTrue(response.closed)
 
+    def test_streamed_signal_is_localized_and_progress_only_exposes_counts(self):
+        first, last = "**`[No_Relevant_", "Evidence]`**."
+        response = Response([
+            self.line({"message": {"content": first}}),
+            self.line({"message": {"content": last}, "done": True,
+                       "eval_count": 7, "done_reason": "length"}),
+        ])
+        progress = mock.Mock()
+        office = {"drives": ["test"]}
+        with mock.patch.object(llm.urllib.request, "urlopen", return_value=response) as ask, \
+                mock.patch.object(llm, "GENERATE", "on"), \
+                mock.patch.dict(os.environ, {"ADAPTER_STREAM": "on"}):
+            answer, backend = llm.generate("Was steht dort?", [{"text": "Test."}],
+                                           lang="German", office=office,
+                                           progress_callback=progress)
+        self.assertEqual(answer, llm.office_not_found("German", office["drives"]))
+        self.assertNotIn(llm.CUT_LABEL, backend)
+        self.assertEqual(progress.call_args_list,
+                         [mock.call(len(first), None), mock.call(len(first + last), 7)])
+        ask.assert_called_once()
+        self.assertTrue(response.closed)
+
     def test_cancel_stops_before_next_chunk(self):
         cancel = threading.Event()
         cancel.set()
@@ -169,6 +191,57 @@ class StreamTest(unittest.TestCase):
             with self.subTest(raw=raw), mock.patch.dict(os.environ,
                                                        {"ADAPTER_ANSWER_TIMEOUT": raw}):
                 self.assertEqual(llm.answer_timeout(), llm.ANSWER_TIMEOUT)
+
+    def test_record_table_answer_has_a_short_first_and_check_budget(self):
+        first, checks = [], []
+
+        def call(extra):
+            first.append(llm.gpu_gate.time_left(600))
+            return "Rendben.", 1, 1
+
+        def checked(*args):
+            checks.append(llm.gpu_gate.remaining())
+            return "Rendben.", 1, 1, []
+
+        contexts = [{"origin": "record-table", "text": "Result (1 row)"}]
+        with mock.patch.dict(os.environ, {"ADAPTER_ANSWER_TIMEOUT": "500",
+                                          "ADAPTER_ANSWER_CHECK_BUDGET": "500",
+                                          "ADAPTER_SPELLCHECK": "off",
+                                          "ADAPTER_SMOOTH": "off"}), \
+                mock.patch.object(llm, "_checked_answer", side_effect=checked):
+            llm._guarded_answer(call, "Hungarian", "Kérdés?", contexts)
+        self.assertLessEqual(first[0], llm.RECORD_ANSWER_TIMEOUT)
+        self.assertLessEqual(checks[0], llm.RECORD_CHECK_BUDGET)
+
+    def test_record_table_total_is_fixed_without_another_model_call(self):
+        def call(extra):
+            self.fail("a record-table total was asked again")
+
+        text = "- Lot A: 4 minutes\n- Lot B: 6 minutes\nTotal: 11 minutes"
+        with mock.patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "off",
+                                          "ADAPTER_SMOOTH": "off"}):
+            fixed, _, _, labels = llm._checked_answer(
+                call, "English", "What is the total?", [{"origin": "record-table"}],
+                None, False, text, 1, 1, False)
+        self.assertIn("Total: 10 minutes", fixed)
+        self.assertIn(llm.TOTAL_FIXED_LABEL, labels)
+
+    def test_record_table_answer_prompt_keeps_the_computed_result_compact(self):
+        seen = []
+
+        def chat(system, user, **kwargs):
+            seen.append(user)
+            return "The computed result.", 1, 1
+
+        with mock.patch.object(llm, "GENERATE", "on"), \
+                mock.patch.object(llm, "_chat", side_effect=chat), \
+                mock.patch.dict(os.environ, {"ADAPTER_SPELLCHECK": "off",
+                                             "ADAPTER_SMOOTH": "off"}):
+            llm.generate("What failed?", [
+                {"origin": "record-table", "text": "Result (2 rows)"}
+            ], lang="English")
+        self.assertIn("Do not expand the source records", seen[0])
+        self.assertIn("state their combined total", seen[0])
 
 
 if __name__ == "__main__":

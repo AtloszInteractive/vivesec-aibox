@@ -86,6 +86,7 @@ from xml.sax.saxutils import escape
 import answer_guard
 import arith_check
 import count_claims
+import returns_checks
 import docgen
 import gpu_gate
 import letter_findings
@@ -97,6 +98,7 @@ import report_layout
 import source_instruction
 import spelling
 import task_figures
+import total_check
 import templates
 import xlsx
 import xlsx_look
@@ -127,7 +129,7 @@ FULL, EXTRACT, WORKBOOK, EMPTY = "full", "extract", "workbook", "empty"
 ROLE_DETAIL = "detail"
 
 DONE, PARTIAL, FAILED, QUESTION = "done", "partial", "failed", "question"
-STOP_CODES = ("model_error", "model_timeout", "model_context", "cancelled", "model_call_limit",
+STOP_CODES = ("report_summary", "prose_total", "model_error", "model_timeout", "model_context", "cancelled", "model_call_limit",
               "time_limit",
               "data_missing", "plan_invalid", "check_failed", "incomplete", "unverified",
               "refine_unverified", "refine_dropped", "no_text", "assumed", "letter_template")
@@ -146,6 +148,14 @@ class ReportError(Exception):
 # -- the fixed texts ---------------------------------------------------------------
 
 TEXT = {
+    "summary_from_tables": ("The calculated figures show: {figures}.",
+                            "A számítás eredménye: {figures}.",
+                            "De beregnede tal viser: {figures}.",
+                            "Die Berechnung ergibt: {figures}."),
+    "stop_report_summary": ("The requested management summary was not written by the editor.",
+                            "A szerkesztő nem írta meg a kért vezetői összefoglalót.",
+                            "Redaktøren skrev ikke det ønskede ledelsesresumé.",
+                            "Die gewünschte Zusammenfassung für die Leitung wurde nicht verfasst."),
     "task_result": ("Task result", "A feladat eredménye", "Opgavens resultat",
                     "Ergebnis der Aufgabe"),
     "status_done": ("Every step of the task was computed.",
@@ -312,6 +322,11 @@ TEXT = {
         "bad om at ændre eller udelade (se kontrollerne).",
         "Dem verfeinerten Ergebnis fehlt ein Teil des vorherigen Ergebnisses, dessen Änderung "
         "oder Weglassen die Verfeinerung nicht verlangt hat (siehe die Kontrollen)."),
+    "stop_prose_total": (
+        "The calculation finished, but a sentence of the report disagreed with a result table's total and was left out. The tables show the final values.",
+        "A számítás elkészült, de a jelentés egy mondata nem egyezett az eredménytábla végösszegével, ezért kihagytuk. A táblák a végleges értékeket mutatják.",
+        "Beregningen er færdig, men en sætning i rapporten stemte ikke overens med resultattabellens total og blev udeladt. Tabellerne viser de endelige værdier.",
+        "Die Berechnung ist abgeschlossen; ein Satz des Berichts stimmte jedoch nicht mit der Summe der Ergebnistabelle überein und wurde ausgelassen. Die Tabellen zeigen die endgültigen Werte."),
     "stop_other": ("The task stopped before it finished.",
                    "A feladat leállt, mielőtt elkészült.",
                    "Opgaven stoppede, før den blev færdig.",
@@ -673,6 +688,20 @@ TEXT = {
         "tælles som en post",
         "{where}: keine Zeile, die wie eine Zwischen- oder Gesamtsumme aussieht "
         "(Quellzeilen {rows}), wird als Datensatz gezählt"),
+    "control_prose_period": (
+        "The prose percentage for {name} agrees with the result table ({said}; table: {values})",
+        "A(z) {name} sz\u00f6veges sz\u00e1zal\u00e9ka megegyezik az eredm\u00e9nyt\u00e1bl\u00e1val "
+        "({said}; t\u00e1bl\u00e1zat: {values})",
+        "Procenten i teksten for {name} stemmer med resultattabellen "
+        "({said}; tabel: {values})",
+        "Der Prozentwert im Text f\u00fcr {name} stimmt mit der Ergebnistabelle \u00fcberein "
+        "({said}; Tabelle: {values})"),
+    "control_period_mended": (
+        "Sheet-period figures were replaced from the file's own total row ({items})",
+        "A lapid\u0151szak sz\u00e1mai a f\u00e1jl saj\u00e1t v\u00e9g\u00f6sszegsora alapj\u00e1n jav\u00edtva lettek ({items})",
+        "Arkperiodens tal blev rettet ud fra filens egen totalr\u00e6kke ({items})",
+        "Die Blattperioden-Zahlen wurden anhand der eigenen Gesamtzeile der Datei korrigiert "
+        "({items})"),
     # 44/3 (AF4): a sheet's row of the result against the sheet's own total row
     "control_period_total": (
         "{table}: the rows that stand for a sheet give the figures of the sheet's own "
@@ -716,6 +745,15 @@ TEXT = {
         "{table}: a(z) \u201e{column}\u201d oszlop minden sorban ki van töltve",
         "{table}: kolonnen \u00bb{column}\u00ab er udfyldt i alle rækker",
         "{table}: die Spalte \u201e{column}\u201c ist in jeder Zeile ausgefüllt"),
+    "control_quantity_price": (
+        "{table}: quantity and unit price are bound to their own columns in all rows "
+        "({rows} suspicious rows in {quantity} / {price})",
+        "{table}: a mennyiség és az egységár minden sorban a saját oszlopához kötődik "
+        "({rows} gyanús sor: {quantity} / {price})",
+        "{table}: antal og enhedspris er knyttet til deres egne kolonner i alle rækker "
+        "({rows} mistænkelige rækker i {quantity} / {price})",
+        "{table}: Menge und Einzelpreis sind in jeder Zeile ihren Spalten zugeordnet "
+        "({rows} verdächtige Zeilen in {quantity} / {price})"),
     # AG1 (asked_amounts.py): a net or gross amount the request names
     "control_asked_gross": (
         "The result gives the gross amount the request asks for",
@@ -796,6 +834,16 @@ TEXT = {
         "{table}: die Anfrage verlangt eine Liste, und das Ergebnis enthält Elemente (jede "
         "seiner Tabellen ist leer oder sagt nur, dass nichts gefunden wurde: prüfen, ob "
         "wirklich keines zutrifft)"),
+    "control_source_unread": (
+        "{source}: the requested source gave no readable row",
+        "{source}: a kért forrásból egyetlen sor sem volt beolvasható",
+        "{source}: den anmodede kilde gav ingen læsbare rækker",
+        "{source}: aus der angeforderten Quelle war keine Zeile lesbar"),
+    "control_source_unread_note": (
+        "{source}: no row was readable, but no step used the source",
+        "{source}: egyetlen sor sem volt olvasható, de a terv nem használta ezt a forrást",
+        "{source}: ingen rækker kunne læses, men ingen trin brugte kilden",
+        "{source}: keine Zeile war lesbar, aber kein Schritt verwendete diese Quelle"),
     "control_rank_total": (
         "{table}: the total row gets no rank in the column \u201c{column}\u201d",
         "{table}: az összesítő sor nem kap rangot a(z) \u201e{column}\u201d oszlopban",
@@ -839,6 +887,31 @@ TEXT = {
         "kan gentage den anden: {items})",
         "{table}: kein Posten steht doppelt ({n} Zeilen sind derselbe Posten in zwei "
         "Dateien, die eine kann die andere wiederholen: {items})"),
+    "control_record_reference": (
+        "{table}: could not verify the source entry number for {n} row(s).",
+        "{table}: {n} sor forrásbeli bejegyzésszáma nem igazolható.",
+        "{table}: kildens postnummer kunne ikke bekræftes for {n} række(r).",
+        "{table}: Bei {n} Zeile(n) ließ sich die Eintragsnummer der Quelle nicht bestätigen."),
+    "control_measure_unit": (
+        "{table}: {n} row(s) show a currency instead of the source's unit of measure.",
+        "{table}: {n} sorban a forrás mértékegysége helyett pénznem szerepel.",
+        "{table}: {n} række(r) viser en valuta i stedet for kildens måleenhed.",
+        "{table}: In {n} Zeile(n) steht eine Währung statt der Maßeinheit aus der Quelle."),
+    "control_description_key": (
+        "{table}: {n} row(s) show an internal key instead of a description.",
+        "{table}: {n} sorban leírás helyett belső kulcs szerepel.",
+        "{table}: {n} række(r) viser en intern nøgle i stedet for en beskrivelse.",
+        "{table}: In {n} Zeile(n) steht ein interner Schlüssel statt einer Beschreibung."),
+    "control_answer_language": (
+        "Some of the result appears to be written in a language other than the requested one.",
+        "Az eredmény egy része a kérttől eltérő nyelvűnek tűnik.",
+        "En del af resultatet ser ud til at være skrevet på et andet sprog end det ønskede.",
+        "Ein Teil des Ergebnisses scheint nicht in der gewünschten Sprache verfasst zu sein."),
+    "control_observation_coverage": (
+        "The summary may omit concrete observations from the latest notes for {n} subject(s).",
+        "Az összefoglalóból {n} érintettnél hiányozhatnak a legfrissebb jegyzet konkrét megállapításai.",
+        "Resuméet kan mangle konkrete observationer fra de seneste notater for {n} person(er).",
+        "In der Zusammenfassung könnten bei {n} Person(en) konkrete Beobachtungen aus den neuesten Notizen fehlen."),
     "control_source_gaps": (
         "{table}: every row of the column \u201c{column}\u201d names its source ({n} of {of} "
         "rows are empty)",
@@ -951,6 +1024,41 @@ TEXT = {
         "eller forfaldent ({items})",
         "{table}: ein Element, dessen neueste Unterlage noch gültig ist, wird nicht als "
         "abgelaufen oder fällig bezeichnet ({items})"),
+    "control_due_missing": (
+        "{table}: every source item due in the requested period is listed (left out: {items})",
+        "{table}: a kért időszakban esedékes minden forrástétel szerepel "
+        "(kimaradt: {items})",
+        "{table}: alle kildeelementer, der forfalder i den anmodede periode, er med "
+        "(udeladt: {items})",
+        "{table}: jedes im angeforderten Zeitraum fällige Quellelement ist enthalten "
+        "(ausgelassen: {items})"),
+    "control_due_mended": (
+        "{table}: wrong due dates were replaced from the source ({items})",
+        "{table}: a hibás esedékességeket a forrás alapján javítottuk ({items})",
+        "{table}: forkerte forfaldsdatoer blev rettet ud fra kilden ({items})",
+        "{table}: falsche Fälligkeitstermine wurden anhand der Quelle korrigiert ({items})"),
+    "control_prose_count": (
+        "the prose count {claim} disagrees with a result table",
+        "a sz\u00f6veges {claim} darabsz\u00e1m elt\u00e9r az eredm\u00e9nyt\u00e1bl\u00e1t\u00f3l",
+        "det tekstlige antal {claim} afviger fra en resultattabel",
+        "die Textangabe {claim} weicht von einer Ergebnistabelle ab"),
+    "control_return_categories_unmapped": (
+        "{table}: custom return-reason categories were not overwritten; the built-in vocabulary does not cover {items}",
+        "{table}: az egyedi visszaküldési kategóriákat nem írtuk felül; a beépített szótár nem fedi le ezeket: {items}",
+        "{table}: tilpassede returarsager blev ikke overskrevet; det indbyggede ordforråd dækker ikke {items}",
+        "{table}: benutzerdefinierte Rücksendegründe wurden nicht überschrieben; der Wortschatz deckt {items} nicht ab"),
+    "control_return_categories_mended": (
+        "{table}: return-reason categories were recomputed from the source rows",
+        "{table}: a visszak\u00fcld\u00e9si okok kateg\u00f3ri\u00e1t a forr\u00e1ssorokb\u00f3l \u00fajrasz\u00e1moltuk",
+        "{table}: returarsagskategorier blev genberegnet ud fra kilder\u00e6kkerne",
+        "{table}: die Kategorien der R\u00fccksendegr\u00fcnde wurden aus den Quelldaten neu berechnet"),
+    "control_due_stale": (
+        "{table}: an item superseded by a newer record is not marked due ({items})",
+        "{table}: az újabb irat által felülírt tétel nem szerepel esedékesként ({items})",
+        "{table}: et element, der er erstattet af en nyere post, er ikke markeret forfaldent "
+        "({items})",
+        "{table}: ein durch einen neueren Datensatz ersetztes Element ist nicht fällig "
+        "markiert ({items})"),
     "control_tolerance_missing": (
         "{table}: every item whose document writes a deviation beyond its tolerance is named "
         "(left out: {items})",
@@ -960,6 +1068,27 @@ TEXT = {
         "nævnt (udeladt: {items})",
         "{table}: jedes Element, dessen Unterlage eine Abweichung außerhalb der Toleranz "
         "angibt, ist genannt (ausgelassen: {items})"),
+    "control_tolerance_detail": (
+        "{table}: out-of-tolerance rows state the signed deviation and tolerance ({items})",
+        "{table}: a tűrésen kívüli sor feltünteti az előjeles eltérést és a tűrést ({items})",
+        "{table}: rækker uden for tolerancen angiver afvigelsen og tolerancen ({items})",
+        "{table}: Zeilen außerhalb der Toleranz nennen Abweichung und Toleranz ({items})"),
+    "control_tolerance_pass": (
+        "{table}: the verdict and exception flag must agree with the measured deviation ({items})",
+        "{table}: a minősítésnek és a tűrésen kívüli jelölésnek egyeznie kell a mért eltéréssel ({items})",
+        "{table}: vurderingen og markeringen skal stemme overens med den målte afvigelse ({items})",
+        "{table}: Bewertung und Kennzeichnung müssen zur gemessenen Abweichung passen ({items})"),
+    "control_tolerance_mended": (
+        "{table}: exception rows or verdicts were corrected from the measured deviation ({items})",
+        "{table}: a tűrésen kívüli sorokat vagy minősítéseket a mért eltérés alapján javítottuk ({items})",
+        "{table}: afvigelsesrækker eller vurderinger blev rettet ud fra den målte afvigelse ({items})",
+        "{table}: Zeilen mit Abweichungen oder Bewertungen wurden anhand der Messung korrigiert ({items})"),
+    "control_prose_item": (
+        "{table}: report prose names identifiers not present in its table ({items})",
+        "{table}: a jelent\u00e9s sz\u00f6vege olyan azonos\u00edt\u00f3kat nevez meg, amelyek a t\u00e1bl\u00e1ban "
+        "nincsenek ({items})",
+        "{table}: rapportteksten n\u00e6vner id'er, som ikke findes i tabellen ({items})",
+        "{table}: der Berichtstext nennt Kennungen, die in der Tabelle fehlen ({items})"),
     "control_item_renewed": (
         "{table}: an item renewed later is judged by its latest record (taken from an "
         "earlier one: {items})",
@@ -987,6 +1116,17 @@ TEXT = {
         "er med ({window}, til {end}; udeladt: {items})",
         "{table}: alle Elemente der Quellen, deren Gültigkeit im Zeitraum der Anfrage endet, "
         "sind aufgeführt ({window}, bis {end}; ausgelassen: {items})"),
+    "control_window_mended": (
+        "{table}: the source records missing from the period were appended to the result "
+        "({items})",
+        "{table}: a forrás alapján kiegészítettük az időszakból kimaradt sorokat ({items})",
+        "{table}: kildeposterne, der manglede i perioden, blev tilføjet til resultatet ({items})",
+        "{table}: die im Zeitraum fehlenden Quelldatensätze wurden dem Ergebnis hinzugefügt ({items})"),
+    "control_window_beyond_mended": (
+        "{table}: rows after the requested period were removed from the result ({items})",
+        "{table}: a kért időszak utáni sorokat kivettük az eredményből ({items})",
+        "{table}: rækker efter den anmodede periode blev fjernet fra resultatet ({items})",
+        "{table}: Zeilen nach dem angeforderten Zeitraum wurden aus dem Ergebnis entfernt ({items})"),
     "control_window_beyond": (
         "{table}: every row falls within the request's period ({window}, until {end}; rows "
         "after it: {items})",
@@ -1024,6 +1164,15 @@ TEXT = {
         "rækkens linje (anden værdi: {items})",
         "{table}: die Spalte \u201e{column}\u201c enthält, was die Dokumente in der Zeile "
         "jeder Reihe schreiben (anderer Wert: {items})"),
+    "control_reference_price": (
+        "{table}: the new-price column \u201c{column}\u201d holds the dated price-list value "
+        "(other value: {items})",
+        "{table}: az \u201e{column}\u201d oszlopban a dátumozott árlista új ára szerepel "
+        "(eltérő érték: {items})",
+        "{table}: kolonnen \u00bb{column}\u00ab indeholder den nye pris fra den daterede prisliste "
+        "(anden værdi: {items})",
+        "{table}: die Spalte \u201e{column}\u201c enthält den neuen Preis der datierten "
+        "Preisliste (anderer Wert: {items})"),
     "control_compare_all_differ": (
         "{table}: a difference marked in every row of the column \u201c{column}\u201d "
         "({n} rows) is backed by comparable values",
@@ -1074,6 +1223,72 @@ TEXT = {
         "{table}: de {n} rækker for elementer uden problem er udeladt fra listen",
         "{table}: die {n} Zeilen von Elementen ohne Problem wurden aus der Liste "
         "herausgenommen"),
+    "control_limit_mended": (
+        "{table}: {n} source-proven policy-limit row(s) were added ({source})",
+        "{table}: {n} forrásból bizonyított korlát-túllépési sort pótoltunk ({source})",
+        "{table}: {n} kildebeviste grænseoverskridelser blev tilføjet ({source})",
+        "{table}: {n} quellengestützte Grenzwertzeile(n) wurden ergänzt ({source})"),
+    "control_limit_amount": (
+        "{table}: every limit row states the full excess over all units",
+        "{table}: minden korlát-túllépési sor a teljes mennyiség túllépését tünteti fel",
+        "{table}: hver grænseoverskridelse angiver hele overskridelsen for alle enheder",
+        "{table}: jede Grenzwertzeile nennt die Gesamtüberschreitung aller Einheiten"),
+    "control_claim_total": (
+        "{table}: employee totals agree with each settlement's own total",
+        "{table}: a munkavállalói összegek megegyeznek az elszámolások saját összesítőjével",
+        "{table}: medarbejdernes totaler stemmer med hver opgørelses egen total",
+        "{table}: die Mitarbeitersummen stimmen mit der Summe der jeweiligen Abrechnung überein"),
+    "publication_corrections_title": (
+        "Verified publication corrections", "Forrásból igazolt javítások",
+        "Verificerede rettelser i publikationer", "Belegte Korrekturen in Publikationen"),
+    "publication_corrections_headers": (
+        "Correction|Service|Published value|Reference value|Document to correct|Reference document",
+        "Javítás|Szolgáltatás|Közzétett érték|Irányadó érték|Javítandó dokumentum|Irányadó dokumentum",
+        "Rettelse|Ydelse|Offentliggjort værdi|Referenceværdi|Dokument til rettelse|Referencedokument",
+        "Korrektur|Leistung|Veröffentlichter Wert|Referenzwert|Zu korrigierendes Dokument|Referenzdokument"),
+    "publication_correction_price": ("Price", "Ár", "Pris", "Preis"),
+    "publication_correction_hours": ("Opening hours", "Rendelési idő", "Åbningstider", "Öffnungszeiten"),
+    "control_publication_corrections": (
+        "The engine rebuilt the correction list from verified source values; other changes are not ruled out.",
+        "A rendszer forrásból igazolt értékekből állította helyre a javítási listát; további eltérések nem zárhatók ki.",
+        "Systemet gendannede rettelseslisten fra verificerede kildeværdier; andre ændringer kan ikke udelukkes.",
+        "Die Korrekturliste wurde aus belegten Quellenwerten erstellt; weitere Änderungen sind nicht ausgeschlossen."),
+    "expense_audit_title": (
+        "Expense audit findings", "Költségelszámolási ellenőrzés megállapításai",
+        "Resultater af udgiftskontrollen", "Feststellungen der Reisekostenprüfung"),
+    "expense_audit_headers": (
+        "Finding|Employee|Expense|Date|Quantity|Claimed amount|Evidence|Source",
+        "Megállapítás|Munkavállaló|Tétel|Dátum|Mennyiség|Igényelt összeg|Bizonyíték|Forrás",
+        "Fund|Medarbejder|Udgift|Dato|Mængde|Krævet beløb|Dokumentation|Kilde",
+        "Feststellung|Mitarbeiter|Ausgabe|Datum|Menge|Beantragter Betrag|Beleg|Quelle"),
+    "expense_audit_limit_detail": (
+        "{actual} per unit; limit {limit}; excess {excess}",
+        "{actual} egységenként; limit: {limit}; túllépés: {excess}",
+        "{actual} pr. enhed; grænse {limit}; overskridelse {excess}",
+        "{actual} je Einheit; Grenze {limit}; Überschreitung {excess}"),
+    "expense_audit_receipt": ("Missing receipt", "Hiányzó bizonylat", "Manglende bilag", "Fehlender Beleg"),
+    "expense_audit_trip_log": ("Missing trip log", "Hiányzó útnyilvántartás", "Manglende kørebog", "Fehlendes Fahrtenbuch"),
+    "expense_audit_limit": ("Limit exceeded", "Limittúllépés", "Overskredet grænse", "Grenzwert überschritten"),
+    "control_expense_audit_reformatted": (
+        "The findings matched the sources; only the checklist format was changed.",
+        "A megállapítások egyeztek a forrásokkal; csak a jegyzék formátuma változott.",
+        "Fundene stemte med kilderne; kun tjeklistens format blev ændret.",
+        "Die Feststellungen stimmten mit den Quellen überein; nur das Format der Checkliste wurde geändert."),
+    "control_expense_audit_reconciled": (
+        "The model's checklist was replaced with findings verified against the source records.",
+        "A modell ellenőrzési jegyzékét a forrásadatok alapján igazolt megállapítások váltották fel.",
+        "Modellens tjekliste blev erstattet med fund, der er verificeret mod kilderne.",
+        "Die Checkliste des Modells wurde durch anhand der Quellen belegte Feststellungen ersetzt."),
+    "control_receipt_mended": (
+        "{table}: {n} source-proven missing receipt row(s) were added ({source})",
+        "{table}: {n} forrásból bizonyított hiányzó bizonylatsort pótoltunk ({source})",
+        "{table}: {n} manglende bilagsrækker, dokumenteret af kilden, blev tilføjet ({source})",
+        "{table}: {n} durch die Quelle belegte fehlende Belegzeile(n) wurden ergänzt ({source})"),
+    "control_receipt_missing": (
+        "{table}: the result includes every receipt missing from the register ({items})",
+        "{table}: az eredmény minden nyilvántartásból hiányzó bizonylatot tartalmaz ({items})",
+        "{table}: resultatet indeholder hvert bilag, der mangler i registret ({items})",
+        "{table}: das Ergebnis enthält jeden im Belegverzeichnis fehlenden Beleg ({items})"),
     "control_full_list": (
         "{table}: lists only the items with a problem, not all {n} items of {source}",
         "{table}: csak a problémás tételeket listázza, nem a(z) {source} mind a {n} tételét",
@@ -1108,6 +1323,33 @@ TEXT = {
         "dets identifikator eller navn (skrevet: {items})",
         "{table}: ein Element gilt nur dann als ohne Gegenstück, wenn kein Dokument seine "
         "Kennung oder seinen Namen schreibt (geschrieben: {items})"),
+    "control_record_discrepancy": (
+        "{table}: every discrepancy proved by the processor register and its documents is "
+        "in the result ({items}: {detail})",
+        "{table}: a nyilvántartás és a dokumentumok által bizonyított minden eltérés szerepel "
+        "az eredményben ({items}: {detail})",
+        "{table}: alle forskelle, der er dokumenteret af behandlingsfortegnelsen og dens "
+        "dokumenter, er i resultatet ({items}: {detail})",
+        "{table}: Jede durch das Verarbeitungsverzeichnis und seine Dokumente belegte "
+        "Abweichung steht im Ergebnis ({items}: {detail})"),
+    "control_record_false_discrepancy": (
+        "{table}: an item paired to an agreeing document is not listed as a discrepancy "
+        "({items})",
+        "{table}: az egyező dokumentumhoz párosított tétel nem szerepel eltérésként ({items})",
+        "{table}: et element, der er parret med et ensartet dokument, vises ikke som en "
+        "afvigelse ({items})",
+        "{table}: Ein mit einem übereinstimmenden Dokument gepaartes Element wird nicht als "
+        "Abweichung aufgeführt ({items})"),
+    "control_record_mended": (
+        "{table}: false missing-counterpart rows were removed or replaced by the proved "
+        "field discrepancy ({removed} removed, {changed} changed, {added} added: {items})",
+        "{table}: a bizonyíthatóan téves hiány-sorokat az eltávolítás/javítás szabályával "
+        "megfeleltettük a bizonyított mezőeltérésnek ({removed} törölve, {changed} javítva: "
+        "{items})",
+        "{table}: beviseligt falske manglende-modstykker er fjernet eller erstattet med den "
+        "beviste feltforskel ({removed} fjernet, {changed} ændret, {added} tilføjet: {items})",
+        "{table}: nachweislich falsche Zeilen ohne Gegenstück wurden entfernt oder durch die "
+        "belegte Feldabweichung ersetzt ({removed} entfernt, {changed} geändert, {added} ergänzt: {items})"),
     "control_header_cells": (
         "{table}: the cells hold values, not a header or a heading ({items})",
         "{table}: a cellákban érték áll, nem fejléc vagy címsor ({items})",
@@ -1623,28 +1865,33 @@ _SUFFIX = re.compile(r"(\d%?)-(?=[^\W\d_])")
 
 def _readings(body):
     """(value, decimals) of every way to read a written number."""
-    plain = re.sub(r"[ \u00a0\u202f]", "", body)
-    spaced = plain != body
-    dots, commas = plain.count("."), plain.count(",")
-    if not dots and not commas:
-        return [(float(plain), 0)]
-    if dots and commas:
-        point = "." if plain.rfind(".") > plain.rfind(",") else ","
-        other = "," if point == "." else "."
-        whole, _, fraction = plain.replace(other, "").partition(point)
-        return [(float(whole + "." + fraction), len(fraction))]
-    mark = "." if dots else ","
-    parts = plain.split(mark)
-    if spaced:
-        # the spaces group the thousands, so the mark is the decimal point
-        return [(float(parts[0] + "." + parts[1]), len(parts[1]))] if len(parts) == 2 else []
-    grouped = all(len(part) == 3 for part in parts[1:])
-    found = []
-    if grouped:
-        found.append((float("".join(parts)), 0))
-    if len(parts) == 2:
-        found.append((float(parts[0] + "." + parts[1]), len(parts[1])))
-    return found
+    try:
+        plain = re.sub(r"[ \u00a0\u202f]", "", body)
+        spaced = plain != body
+        dots, commas = plain.count("."), plain.count(",")
+        if not dots and not commas:
+            return [(float(plain), 0)]
+        if dots and commas:
+            point = "." if plain.rfind(".") > plain.rfind(",") else ","
+            other = "," if point == "." else "."
+            whole, _, fraction = plain.replace(other, "").partition(point)
+            return [(float(whole + "." + fraction), len(fraction))]
+        mark = "." if dots else ","
+        parts = plain.split(mark)
+        if spaced:
+            # the spaces group the thousands, so the mark is the decimal point
+            return [(float(parts[0] + "." + parts[1]), len(parts[1]))] \
+                if len(parts) == 2 else []
+        grouped = all(len(part) == 3 for part in parts[1:])
+        found = []
+        if grouped:
+            found.append((float("".join(parts)), 0))
+        if len(parts) == 2:
+            found.append((float(parts[0] + "." + parts[1]), len(parts[1])))
+        return found
+    except (ValueError, OverflowError):
+        # Comma-separated identifiers such as "6.1,6.2,6.3" are not figures.
+        return []
 
 
 class Grounding:
@@ -1814,9 +2061,60 @@ def remove_sentences(text, spans):
     return cleaned, removed
 
 
+def _settled_amounts(result):
+    amounts = {step["table"]: step["settled_amount_at"] for step in result.get("steps") or []
+               if step.get("settled_amount_at") is not None}
+    for table in result.get("tables") or []:
+        at = amounts.get(table.get("table"))
+        if at is None or at >= len(table.get("columns", [])):
+            continue
+        rows = table.get("rows") or []
+        if rows and all(at < len(row) and _is_number(row[at]) for row in rows):
+            yield table["name"], table["columns"][at], sum(row[at] for row in rows)
+
+
+def _settled_category_scope(result):
+    categories, ambiguous, scopes = {}, set(), set()
+    for step in result.get("steps") or []:
+        facts = step.get("settled_categories") or {}
+        if facts:
+            scopes.add(frozenset((key, count) for key, (_, count) in facts.items()))
+        for key, fact in facts.items():
+            if key in categories and categories[key] != fact:
+                ambiguous.add(key)
+            categories[key] = fact
+    total = sum(count for _, count in next(iter(scopes))) if len(scopes) == 1 and not ambiguous else None
+    return {key: fact for key, fact in categories.items() if key not in ambiguous}, total
+
+
+def settled_category_lines(report):
+    categories = report.get("settled_categories") or {}
+    if not categories:
+        return []
+    total = report.get("settled_category_total")
+    return ["CATEGORY COUNTS VERIFIED FROM THE SOURCE:",
+            "State counts and percentages exactly, never as verbal fractions or approximations. "
+            "Do not merge categories or infer category counts from other tables.",
+            *["  %s: %d%s" % (label, count, " (%s of %d)" % (
+                returns_checks.share_percent(count, total, report["lang"]), total) if total else "")
+              for label, count in categories.values()], ""]
+
+
+def settled_amount_lines(report):
+    return ["  Verified total for %s, %s: %s" % (name, column, display(value, "amount", report["lang"]))
+            for name, column, value in report.get("settled_amounts", ())]
+
+
 def grounding_of(result, store=None, texts=()):
     """The numbers of the result, the request and the sources."""
     found = Grounding()
+    for _, _, amount in _settled_amounts(result):
+        found.add(amount)
+    categories, total = _settled_category_scope(result)
+    if total:
+        found.add(total)
+        for _, count in categories.values():
+            found.add(count / total)
     found.add_text(result.get("request"))
     found.add_source(result.get("request"))
     for item in texts or ():
@@ -2281,7 +2579,12 @@ def _base(result, lang):
     plan = result.get("plan") or {}
     stop = result.get("error") or None
     tables = _tables(result, lang)
+    categories, category_total = _settled_category_scope(result)
+    amounts = list(_settled_amounts(result))
     return {
+        **({"settled_categories": categories} if categories else {}),
+        **({"settled_category_total": category_total} if category_total else {}),
+        **({"settled_amounts": amounts} if amounts else {}),
         "version": VERSION, "lang": lang, "status": result.get("status"),
         "request": result.get("request"), "title": "", "summary": "", "sections": [],
         "tables": tables, "codes": {},
@@ -2302,7 +2605,7 @@ def _base(result, lang):
                         not source_instruction.is_note(str(item))],
         "not_covered": [str(item) for item in plan.get("not_covered") or []],
         "open_questions": _open_questions(result),
-        "not_computed": _not_computed(result),
+        "not_computed": [] if result.get("expense_audit_rebuilt") else _not_computed(result),
         "methods": _methods(result),
         "sources": result.get("sources") or {"tables": [], "documents": []},
         "trace": {"recipes": [{"method": record.get("method"), "version": record.get("version"),
@@ -2702,6 +3005,16 @@ def distinct_counts(table, max_columns=6):
     return out[:max_columns]
 
 
+_MANAGEMENT_SUMMARY = re.compile(
+    r"\b(?:(?:executive|management)[ -]+summary|vezetői\s+összefoglaló\w*|"
+    r"ledelsesresum[ée]\w*|(?:management|executive)[ -]?zusammenfassung\w*|"
+    r"zusammenfassung\s+für\s+die\s+(?:geschäfts)?leitung)\b", re.I)
+
+
+def wants_management_summary(request):
+    return bool(_MANAGEMENT_SUMMARY.search(str(request or "")))
+
+
 def editor_prompt(report, result, items):
     lang = report["lang"]
     lines = ["REQUEST:", str(report["request"] or ""), ""]
@@ -2709,6 +3022,12 @@ def editor_prompt(report, result, items):
         # W5: the result answers the original request with the REQUEST's change
         lines += ["ORIGINAL REQUEST (the REQUEST refines its result; the text covers the "
                   "whole result, not only the change):", str(result["refines_request"]), ""]
+    if wants_management_summary(report["request"]):
+        lines += ["Deliver the requested management summary in the JSON summary field, even "
+                  "for a partial result. State the key computed figures as shown in the "
+                  "final tables, without rounding away currency decimals, and what they "
+                  "mean. Do not invent causes or claim that "
+                  "failed controls passed.", ""]
     lines.append("STATUS: %s" % report["status"])
     if report["stopped"] or report.get("stop_code"):
         lines.append("STOPPED: %s" % phrase(
@@ -2747,7 +3066,8 @@ def editor_prompt(report, result, items):
         if len(titled) < len(report["not_computed"]):
             lines.append("- %d further working steps" % (len(report["not_computed"]) -
                                                          len(titled)))
-    lines += ["", "TABLES (final; the code inserts them):"]
+    lines += [""] + settled_category_lines(report)
+    lines += ["TABLES (final; the code inserts them):"] + settled_amount_lines(report)
     placement = placements(report)
     for table in report["tables"]:
         if table["origin"] == "recipe":
@@ -2933,10 +3253,161 @@ def _counts(found, report):
     otherwise ("hat munkavállaló" over seven, count_claims.wrong)."""
     out = {}
     for where, value in _texts(found):
-        wrong = count_claims.wrong(value, report["tables"], report.get("request"))
+        facts = report.get("settled_categories")
+        lang, total = report.get("lang"), report.get("settled_category_total")
+        wrong = returns_checks.prose_claims(value, facts, lang, total)
+        settled = [(item["start"], item["stop"]) for item in wrong]
+        settled += returns_checks.verified_share_spans(value, facts, lang, total)
+        wrong += [item for item in count_claims.wrong(value, report["tables"],
+                                                     report.get("request"))
+                  if not any(item["start"] < stop and item["stop"] > start
+                             for start, stop in settled)]
         if wrong:
             out[where] = wrong
     return out
+
+
+def _identifier_claims(found, report):
+    """{where: [finding]} for prose ids absent from the table(s) it discusses."""
+    out = {}
+    all_tables = report.get("tables") or []
+    by_id = {table.get("id"): table for table in all_tables}
+    for where, value in _texts(found):
+        tables = all_tables
+        kind, _, index = where.partition(":")
+        if kind in ("heading", "text"):
+            ids = found["sections"][int(index)].get("tables") or []
+            tables = [by_id[item] for item in ids if item in by_id]
+        wrong = count_claims.identifier_claims(value, tables)
+        if wrong:
+            out[where] = wrong
+    return out
+
+
+def _total_claims(found, report):
+    """{where: [finding]} of monetary totals/currencies the output tables disprove."""
+    out = {}
+    tables = report.get("tables") or report.get("data_tables") or []
+    for where, value in _texts(found):
+        wrong = total_check.table_claims(value, tables)
+        if wrong:
+            out[where] = wrong
+    return out
+
+
+def _total_claim_ask(found):
+    parts = []
+    for item in found:
+        if item["kind"] == "currency":
+            expected = sorted({unit for _, _, _, unit in item["tables"]})
+            parts.append("\"%s\" uses currency %s; the result tables write %s" % (
+                item["written"], item["unit"], ", ".join(expected)))
+        else:
+            expected = ", ".join(str(value) for value in item["values"])
+            parts.append("\"%s %s\" does not equal the result table total %s %s" % (
+                item["written"], item["unit"], expected, item["unit"]))
+    return ("Your prose gives monetary totals or currencies the result tables do not: %s. "
+            "Read the table's total row and write its amount and currency exactly, or leave "
+            "the amount out." % "; ".join(parts[:4]))
+
+
+def _settle_total_claims(report, result, found):
+    wrong = _total_claims(found, report)
+    if not wrong:
+        return {}
+    items = [item for values in wrong.values() for item in values]
+    editor = report["editor"]
+    editor["total_claims"] = [
+        {"kind": item["kind"], "written": item["written"], "unit": item["unit"]}
+        for item in items
+    ]
+    for index, item in enumerate(items):
+        editor["total_claims"][index]["where"] = next(
+            where for where, values in wrong.items() if item in values)
+        report["controls"].append({
+            "name": "prose_total_%d" % (index + 1),
+            "rule": _total_claim_ask([item]),
+            "uses": [], "engine": True, "wording": {
+                "key": "control_prose_total",
+                "written": item["written"], "currency": item["unit"],
+            },
+            "sql": None, "table": None, "rows": 1, "sample": None,
+            "status": "failed", "error": None, "unchecked": None,
+        })
+    report.update(status=PARTIAL, stop_code="prose_total",
+                  status_line=phrase("status_partial", report["lang"]))
+    result["status"] = PARTIAL
+    result["error"] = {
+        "code": "prose_total",
+        "message": "the report prose still disagrees with a result table's total or currency",
+    }
+    return wrong
+
+
+def _settle_table_period_claims(report, result, found, store):
+    """Fail partial when report prose and a sheet's result percentage disagree."""
+    if store is None:
+        return []
+    tables = report.get("tables") or report.get("data_tables") or []
+    wrong = {}
+    for where, value in _texts(found):
+        claims = period_checks.prose_table_percent_claims(value, store, tables)
+        if claims:
+            wrong[where] = claims
+    for index, item in enumerate([item for values in wrong.values() for item in values]):
+        values = ", ".join("%g" % value for value in item["values"])
+        report["controls"].append({
+            "name": "prose_period_%d" % (index + 1),
+            "rule": "the prose percentage %s for %s disagrees with its result table (%s)" % (
+                item["said"], item["name"], values),
+            "uses": [], "engine": True,
+            "wording": {"key": "control_prose_period", "name": item["name"],
+                        "said": item["said"], "values": values},
+            "sql": None, "table": None, "rows": 1, "sample": None,
+            "status": "failed", "error": None, "unchecked": None,
+        })
+    if wrong:
+        report["editor"]["table_period_claims"] = [
+            dict(item, where=where) for where, values in wrong.items() for item in values]
+        report.update(status=PARTIAL, stop_code="prose_table_period",
+                      status_line=phrase("status_partial", report["lang"]))
+        result["status"] = PARTIAL
+        result["error"] = {
+            "code": "prose_table_period",
+            "message": "the report prose percentage disagrees with its result table",
+        }
+    return wrong
+def _settle_count_claims(report, result, claims=None):
+    """A count contradiction makes the result partial even when code repairs/removes it."""
+    editor = report["editor"]
+    if claims is None:
+        claims = editor.get("count_claims_found") or []
+    if not claims and not editor.get("counts_fixed") and not editor.get("count_claims"):
+        return
+    seen = {control["wording"].get("claim") for control in report["controls"]
+            if (control.get("wording") or {}).get("key") == "control_prose_count"}
+    offset = sum((control.get("name") or "").startswith("prose_count_")
+                 for control in report["controls"])
+    for index, claim in enumerate((claim for claim in dict.fromkeys(claims or ["count mismatch"])
+                                   if claim not in seen), offset + 1):
+        report["controls"].append({
+            "name": "prose_count_%d" % index,
+            "rule": "the prose count %s disagreed with a named result row" % claim,
+            "uses": [], "engine": True,
+            "wording": {"key": "control_prose_count", "claim": claim},
+            "sql": None, "table": None, "rows": 1, "sample": None,
+            "status": "failed", "error": None, "unchecked": None,
+        })
+    report.update(status=PARTIAL, status_line=phrase("status_partial", report["lang"]))
+    if not report.get("stop_code"):
+        report["stop_code"] = "prose_count"
+        report["stopped"] = "the report prose disagreed with a result table's counts"
+    result["status"] = PARTIAL
+    if not isinstance(result.get("error"), dict) or report.get("stop_code") == "prose_count":
+        result["error"] = {
+            "code": "prose_count",
+            "message": "the report prose disagreed with a result table's counts",
+        }
 
 
 def _rewrite(found, where, change):
@@ -2949,7 +3420,7 @@ def _rewrite(found, where, change):
         section[field] = change(section[field])
 
 
-def _fix_counts(found, report, counted, editor):
+def _fix_counts(found, report, counted, editor, grounding=None):
     """54/10 (AL14): a wrong count that has one count the tables give ("fünf Ziffern ... Rot"
     over four, the four listed) is written by the code, not asked for again (the model
     leaves the number out: "mehrere"); returns the counts still wrong."""
@@ -2961,6 +3432,10 @@ def _fix_counts(found, report, counted, editor):
             nonlocal fixed
             text, count = count_claims.repair(text, wrong)
             fixed += count
+            if count and grounding is not None:
+                for item in wrong:
+                    for value in item.get("verified_share", ()):
+                        grounding.add(value)
             return text
         _rewrite(found, where, change)
     if not fixed:
@@ -3009,7 +3484,14 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
         editor["error"] = None
         translations.update(candidate["translations"])
         found = candidate
-        _fix_counts(found, report, _counts(found, report), editor)
+        first_counts = _counts(found, report)
+        for wrong_items in first_counts.values():
+            for item in wrong_items:
+                claim = "%s %s" % (item["said"], item["noun"])
+                editor.setdefault("count_claims_found", [])
+                if claim not in editor["count_claims_found"]:
+                    editor["count_claims_found"].append(claim)
+        _fix_counts(found, report, first_counts, editor, grounding)
         total, bad = _check(found, grounding)
         if report["number_check"]["first"] is None:
             report["number_check"]["first"] = {
@@ -3019,13 +3501,23 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
         ranks = _ranks(found, report)
         wrong_periods = _periods(found, periods)
         counted = _counts(found, report)
+        amount_claims = _total_claims(found, report)
+        item_claims = _identifier_claims(found, report)
         if not bad and not missing and not english and not ranks and not wrong_periods \
-                and not counted:
+                and not counted and not amount_claims and not item_claims:
             break
         asks = _period_asks(wrong_periods)
         if counted:
             asks.append(count_claims.ask([item for items in counted.values()
                                           for item in items][:4]))
+        if amount_claims:
+            asks.append(_total_claim_ask(
+                [item for items in amount_claims.values() for item in items][:4]))
+        if item_claims:
+            wrong = [item for values in item_claims.values() for item in values]
+            asks.append("Your prose names identifiers that are not rows of the table(s) it "
+                        "discusses: %s. Name only the identifiers in those tables."
+                        % ", ".join(item["missing"][0] for item in wrong[:4]))
         for wrong in [item for found_ranks in ranks.values() for item in found_ranks][:4]:
             asks.append("Your text names %s as the %s rows of the table \"%s\" by \"%s\", but "
                         "the table's own order gives %s: name the rows in the table's order "
@@ -3047,22 +3539,30 @@ def _edit(report, result, model, grounding, items, background="", periods=()):
                          if len(missing) > MAX_MISSING_SHOWN else ""))
         if english:
             editor["english"] = list(english)
-            asks.append("Your %s text carries English words (%s): write them in %s."
-                        % ((LANG_NAMES[report["lang"]], ", ".join(english[:8]),
-                            LANG_NAMES[report["lang"]])))
+            if report["lang"] == "hu":
+                asks.append("Your Hungarian text carries English words (%s): write them "
+                            "in Hungarian." % ", ".join(english[:8]))
+            else:
+                asks.append("Your %s text carries words of another language or an orphaned "
+                            "fragment (%s): rewrite those sentences and table cells in %s."
+                            % (LANG_NAMES[report["lang"]], ", ".join(english[:8]),
+                               LANG_NAMES[report["lang"]]))
         prompt = " ".join(asks) + " Reply with the whole JSON object again."
     return found, translations
 
 
 def _english_words(report, found, prompt):
-    """Test 6 (V3): the English words of a Hungarian report's own text (title, summary,
-    sections, translations) that the request and the tables do not write
-    (answer_guard.english_words)."""
-    if report["lang"] != "hu":
+    """Words of another supported language in an editor's prose or table cells."""
+    lang = {"hu": "Hungarian", "en": "English", "da": "Danish", "de": "German"}.get(
+        report.get("lang"))
+    if lang not in answer_guard.LATIN_LANGS:
         return []
     texts = [value for _, value in _texts(found)] + [
         str(value) for value in (found.get("translations") or {}).values()]
-    return answer_guard.english_words("\n".join(text for text in texts if text), prompt)
+    text = "\n".join(value for value in texts if value)
+    base = answer_guard.english_words(text, prompt) if lang == "Hungarian" else []
+    return base + [word for word in answer_guard.mixed_words(text, lang, prompt)
+                   if word not in base]
 
 
 def _missing_translations(report, items, translations):
@@ -3268,12 +3768,81 @@ def _json_text(reply):
     return text[start:end + 1] if 0 <= start < end else text
 
 
+def _settle_identifier_claims(report, result, found):
+    """A report that names different item ids than its tables can never be done."""
+    wrong = _identifier_claims(found, report)
+    items = [item for values in wrong.values() for item in values]
+    if not items:
+        return {}
+    report["editor"]["item_claims"] = [
+        {"where": where, "missing": item["missing"], "available": item["available"]}
+        for where, values in wrong.items() for item in values]
+    for index, item in enumerate(items, 1):
+        report["controls"].append({
+            "name": "prose_item_%d" % index,
+            "rule": "report prose identifiers disagree with the result tables: %s" %
+                    ", ".join(item["missing"]),
+            "uses": [], "engine": True,
+            "wording": {"key": "control_prose_item", "table": "Report prose",
+                        "items": ", ".join(item["missing"])},
+            "sql": None, "table": None, "rows": 1, "sample": None,
+            "status": "failed", "error": None, "unchecked": None,
+        })
+    report.update(status=PARTIAL, stop_code="prose_item",
+                  status_line=phrase("status_partial", report["lang"]))
+    result["status"] = PARTIAL
+    result["error"] = {"code": "prose_item",
+                       "message": "report prose item identifiers disagree with the tables"}
+    return wrong
+
+
+def _management_summary(report, result):
+    if report["status"] not in (DONE, PARTIAL) or not wants_management_summary(report["request"]):
+        return
+    lang = report["lang"]
+    if not report["summary"]:
+        # A compact result can be summarized verbatim. Never sample a detail list or
+        # infer trends, totals or units from an intermediate table.
+        for table in report["tables"]:
+            if table["working"] or not 1 <= len(table["rows"]) <= 3 or len(table["columns"]) > 12:
+                continue
+            formats = column_formats(table)
+            if not any(fmt.startswith(("percent:", "points:")) for fmt in formats):
+                continue
+            figures = []
+            for row in table["rows"]:
+                parts = [f"{label}: {display(value, fmt, lang)}"
+                         for label, value, fmt in zip(table["columns"], row, formats)
+                         if _is_number(value) and label]
+                if parts:
+                    label = row[0] if isinstance(row[0], str) else ""
+                    figures.append((label + " – " if label else "") + ", ".join(parts))
+            joined = "; ".join(figures)
+            if joined and len(joined) <= 600:
+                report["summary"] = phrase("summary_from_tables", lang, figures=joined)
+                report["editor"]["summary_from_tables"] = True
+                break
+        result["status"] = PARTIAL
+        report.update(status=PARTIAL, status_line=phrase("status_partial", lang))
+        if not result.get("error"):
+            message = phrase("stop_report_summary", lang)
+            result["error"] = {"code": "report_summary", "message": message}
+            report.update(stop_code="report_summary", stopped=message)
+    if report["summary"]:
+        report["not_covered"] = [note for note in report["not_covered"]
+                                 if not (wants_management_summary(note) and
+                                         re.search(r"\b(?:sql|pro[sz][ae]|steps?|lépés\w*)\b",
+                                                   note, re.I))]
+
+
 def describe(result, model=None, lang=None, store=None, texts=(), background=""):
     """The report description of an office agent result (see the module doc).
     `store` (the task's tablestore) and `texts` ([(path, text)] of the documents) widen
     the number check to the sources; `background` (the user's own profile, F1) goes
     after the editor's rules."""
     lang = report_lang(lang or result.get("lang"))
+    if result.get("expense_audit_rebuilt"):
+        model = None
     report = _base(result, lang)
     items, refs = _translatables(report, _technical_values(report, store, texts))
     found, translations = None, {}
@@ -3357,6 +3926,10 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     report["assumptions"] += [phrase("refine_restored", lang, table=table["name"])
                               for table in report["tables"] if table.get("restored")]
     if found is not None:
+        _settle_total_claims(report, result, found)
+        _settle_table_period_claims(report, result, found, store)
+        _settle_identifier_claims(report, result, found)
+        _settle_count_claims(report, result)
         report["title"] = replace_names(found["title"], names)
         report["summary"] = replace_table_refs(replace_names(found["summary"], names), report)
         for section in found["sections"]:
@@ -3379,6 +3952,7 @@ def describe(result, model=None, lang=None, store=None, texts=(), background="")
     _spell(report, result, model, store, texts, labels=list(edited) + planned)
     _mark_scripts(report, result, store, texts, engine=True)
     _mark_instructions(report, result, store, texts)
+    _management_summary(report, result)
     _screen_texts(report)
     return report
 
@@ -3537,7 +4111,8 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
         left = letter_findings.missing(findings, found["sections"])
         # AK22: a count the computed tables do not give ("8 geänderte Ziffern" over nine)
         counted = _counts(found, counting)
-        if not bad and not english and not left and not counted:
+        amount_claims = _total_claims(found, {"tables": report["data_tables"]})
+        if not bad and not english and not left and not counted and not amount_claims:
             break
         asks = []
         if counted:
@@ -3545,6 +4120,9 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             editor.setdefault("counts_asked", []).extend(
                 "%s %s" % (item["said"], item["noun"]) for item in asked)
             asks.append(count_claims.ask(asked))
+        if amount_claims:
+            asks.append(_total_claim_ask(
+                [item for items in amount_claims.values() for item in items][:4]))
         if bad:
             written = []
             for spans in bad.values():
@@ -3593,6 +4171,7 @@ def describe_prose(result, model, lang=None, store=None, texts=(), background=""
             for section in report["sections"] if section["text"].strip()]
     if not (report["summary"] or any(section["text"] for section in report["sections"])):
         return None
+    _settle_total_claims(report, result, found)
     report["assumptions"] = coverage_notes(result, lang)
     if letter and findings:
         _add_findings(report, findings, grounding)

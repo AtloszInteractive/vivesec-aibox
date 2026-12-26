@@ -528,8 +528,7 @@ class IngestWorker:
         with self.cond:
             if self.running and self.running.get("acl_changed"):
                 # The folder's rule changed while this ran: every record gets the new one.
-                for doc_id in written:
-                    self.state.store.set_acl(doc_id, parse_doc_acl(self.running["acl"]))
+                self.state.store.set_acls(written, parse_doc_acl(self.running["acl"]))
         stats["review_new"] = len(self.resolver.review) - review_before
         new = self.resolver.review[self._saved:]
         self._save_review([{"op": "candidate", "item": item} for item in new])

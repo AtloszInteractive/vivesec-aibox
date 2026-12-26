@@ -34,7 +34,35 @@ class RunTest(unittest.TestCase):
         self.assertEqual((run["total"], run["processed"]), (5, 5))
         self.assertEqual((run["indexed"], run["failed"], run["removed"], run["skipped"]),
                          (1, 1, 2, 1))
-        self.assertEqual(run["errors"], [{"path": DRIVE + "/bad.pdf", "error": "unreadable"}])
+        self.assertEqual(run["errors"], [{"path": "bad.pdf", "error": "unreadable"}])
+
+    def test_phase_metrics_keep_only_drive_relative_slowest_names(self):
+        times = iter((100.0, 105.5))
+        self.runs.timer = lambda: next(times)
+
+        def index(path):
+            number = {"a.pdf": 1, "slow.pdf": 3, "b.pdf": 2}[path.rsplit("/", 1)[-1]]
+            return {"status": "indexed", "reindex_metrics": {
+                "fetch_seconds": number, "rag_seconds": number / 2,
+                "extraction_seconds": 0.1, "embedding_seconds": 0.2,
+                "chunks": number, "embed_calls": 1,
+            }}
+
+        log = []
+        steps = [(reindex.INDEX, DRIVE + "/" + name) for name in
+                 ("a.pdf", "slow.pdf", "b.pdf")]
+        reindex.run(self.runs, DRIVE, lambda _drive: steps, index,
+                    lambda path: None, log=log.append)
+        run = self.runs.get(DRIVE)
+        self.assertEqual(run["metrics"]["total_seconds"], 5.5)
+        self.assertEqual(run["metrics"]["fetch_seconds"], 6)
+        self.assertEqual(run["metrics"]["fetch_max_seconds"], 3)
+        self.assertEqual(run["metrics"]["chunks"], 6)
+        self.assertEqual(run["metrics"]["embed_calls"], 3)
+        self.assertEqual([item["path"] for item in run["metrics"]["slow_fetches"]],
+                         ["slow.pdf", "b.pdf", "a.pdf"])
+        self.assertNotIn(DRIVE, log[0])
+        self.assertIn("wall=5.500s", log[0])
 
     def test_an_abort_ends_the_run_with_its_reason(self):
         def index(path):

@@ -10,6 +10,7 @@ multilingual model ranks it.
 import os
 import sys
 import unittest
+from unittest import mock
 
 os.environ.setdefault("VIVESEC_BACKEND", "fallback")
 sys.path.insert(0, os.path.join(
@@ -42,6 +43,17 @@ class AlternatesOfTest(unittest.TestCase):
         self.assertEqual(retrieval.lexical_terms("proxy settings", (), True, ["proxybeállítása"]),
                          [("proxy", False), ("setti", True), ("proxybealli", True)])
 
+    def test_large_context_makes_room_for_a_close_second_document(self):
+        pool = [{"source_path": "a", "chunk_id": "a%d" % i, "score": score}
+                for i, score in enumerate((0.90, 0.89, 0.88))]
+        pool += [{"source_path": name, "chunk_id": name, "score": score}
+                 for name, score in zip("bcdef", (0.87, 0.86, 0.85, 0.84, 0.83))]
+        pool += [{"source_path": "g", "chunk_id": "g", "score": 0.84},
+                 {"source_path": "h", "chunk_id": "h", "score": 0.83}]
+        chosen = retrieval.spread(pool, 8, 0.08)
+        self.assertEqual(sum(item["source_path"] == "a" for item in chosen[:8]), 1)
+        self.assertIn("g", [item["source_path"] for item in chosen[:8]])
+
 
 class JsonStoreTest(unittest.TestCase):
     def make_store(self):
@@ -67,6 +79,20 @@ class JsonStoreTest(unittest.TestCase):
             self.assertEqual(contexts[0]["source_path"], ROOT + "/gyik.txt")
             self.assertEqual(contexts[0]["text"], FAQ)
             self.assertEqual(contexts[0]["score_breakdown"]["keyword"], 1.0)
+
+    def test_a_source_limited_search_does_not_spread_away_clauses(self):
+        real = retrieval.spread
+        with mock.patch.object(retrieval, "spread", wraps=real) as spread:
+            self.store.search_context(CORPUS, QUESTION, top_k=8,
+                                      source_paths=[ROOT + "/gyik.txt", ROOT + "/hr.txt"])
+        self.assertEqual(spread.call_args.args[2], 0.0)
+
+    def test_dense_search_uses_scoped_spelling_repair(self):
+        typed = "beallitas"
+        with mock.patch.object(self.store, "_embed_queries",
+                               wraps=self.store._embed_queries) as embed:
+            self.store.search_context(CORPUS, typed, top_k=2)
+        self.assertEqual(["be\u00e1ll\u00edt\u00e1s"], embed.call_args.args[0])
 
     def test_empty_alternates_change_nothing(self):
         before, _ = self.store.search_context(CORPUS, QUESTION, top_k=2)
