@@ -38,6 +38,8 @@ const EVENT_TEXT: Record<string, string> = {
   tunnel_user_created: "ViVeSecBox user first signed in",
   tunnel_refused: "ViVeSecBox user refused",
   tunnel_owner_admin: "ViVeSecBox owner made administrator",
+  viveflow_opened: "ViveFlow opened",
+  viveflow_refused: "ViveFlow refused",
   user_granted: "User added to the app",
   user_revoked: "User removed from the app",
   vvs_linked: "ViVeSecBox user linked",
@@ -84,6 +86,7 @@ const FAILURES = new Set([
   "client_throttled",
   "directory_access_ended",
   "directory_unavailable",
+  "viveflow_refused",
 ]);
 
 const ROLE_TEXT: Record<string, string> = {
@@ -102,6 +105,9 @@ const FIELD_TEXT: Record<string, string> = {
 
 // Whole-detail codes of the authentication service.
 const DETAIL_TEXT: Record<string, string> = {
+  viveflow_forbidden: "No ViveFlow role",
+  viveflow_license: "ViveFlow licence full",
+  viveflow_unavailable: "ViveFlow does not answer",
   locked: "Locked",
   suspended: "Suspended",
   unknown_user: "Unknown user",

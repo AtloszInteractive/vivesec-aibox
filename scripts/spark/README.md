@@ -94,8 +94,8 @@ freeing old model memory, available unified memory must cover both configured
 fractions of total memory plus 2 GiB. It starts embeddings, waits for `/health`,
 then starts generation and waits. Readiness aborts immediately on an exit or
 restart, with the last 30 log lines. Both `/v1/models` names, a one-token chat,
-a strict JSON-schema chat and one finite **1024-dimensional** embedding must
-pass. Only then is the supervisor enabled. Already running containers with the
+a strict JSON-schema chat, a tool call (`--tool-call-parser qwen4`) and one finite
+**1024-dimensional** embedding must pass. Only then is the supervisor enabled. Already running containers with the
 same image, arguments and manifest pins are kept, not restarted.
 
 Any startup/probe/unit failure, `KeyboardInterrupt` or `SystemExit` removes the
@@ -654,6 +654,106 @@ closed for other stores. Only `/api/v1/ui/store/upload` gets the video byte
 limit plus 1 MiB; other routes retain 64 MiB. Uploads are streamed, and video
 playback has a longer proxy timeout.
 
+### ViveFlow (`MATRIX_SUPERAGENT`)
+
+`MATRIX_SUPERAGENT=on` runs ViveFlow, AI1Q's SuperAgent, unchanged, in the container
+`vivesec-superagent`. `off` (the default) removes it and keeps its data in
+`/var/lib/vivesec-matrix/superagent`. It needs a vLLM release (its tool calls are only
+tested there), the image `vivesec-superagent`, and in `/etc/vivesec-matrix/superagent/`:
+
+| File | What |
+| --- | --- |
+| `license.json` | AI1Q's licence; it names the brand, so without the brand folder it is invalid |
+| `brand/` | the `vivesec` brand: `brand.json` and its pictures |
+| `brave-search.key` | only for the web search: the customer's own Brave Search key |
+
+The container has `network none`, a read-only root, no capabilities, 8 GB of memory and
+512 processes at most. `vivesec-matrix-superagent.service` (`viveflow_relay.py`) starts it
+and is its only way in and out: `127.0.0.1:MATRIX_SUPERAGENT_PORT` (8089) reaches the
+program, and the program reaches the chat, embedding and model-list routes of the GPU
+gate, always as class `task`. It does not reach the adapters, the RAG or the network.
+After a rollback to a release without ViveFlow the relay stops the container.
+
+The installer writes its own part of the program's `config.json` at every run (model,
+context size, web search) and leaves the rest; the first run starts from AI1Q's delivered
+settings (`viveflow-defaults.json`, without its secrets and addresses). The delivered password, integration key
+and Brave key are never used: the box makes its own (`secrets/superagent-*.key`), and the
+emergency administrator is `viveflow-breakglass`, so an `admin` of the box does not
+collide with it.
+
+#### TLS port (`MATRIX_SUPERAGENT_TLS_PORT`)
+
+ViveFlow's pages use absolute `/api` addresses, so it cannot share the web front's port. The
+web front's nginx serves it on a port of its own, 8444 by default, with the same certificate
+and names, WebSockets included, and the host firewall opens that port to
+`MATRIX_FIREWALL_USERS`. Without a web front (`MATRIX_WEB_PORT` empty), or with this
+setting empty, ViveFlow stays on loopback. What the port does not serve (404):
+
+- `/api/integration/*`: only the box calls it, on loopback, with its key;
+- the password sign-in: `/login` leads to the box's own sign-in. The emergency
+  administrator signs in through an SSH tunnel to `127.0.0.1:MATRIX_SUPERAGENT_PORT`;
+- the access for other programs (`/v1`, `/mcp`, `/a2a`, `/api/actions`, webhooks, the
+  desktop and Word clients): their keys would keep working after a user signed out.
+
+The browser sends the cookies of every port of a host, so only ViveFlow's own cookie is
+passed on to it. ViveFlow accepts a WebSocket from any page; the front refuses a WebSocket or
+a change (anything but GET and HEAD) whose `Origin` is another site.
+
+After changing the setting on an installed box: `--only firewall`, then `--only web`.
+
+#### Who may open it, and how
+
+An administrator gives an account the role `viveflow`, or `viveflow-admin` for ViveFlow's own
+administration, in any app (the user page, `manage.py`, or an AD group map). Nobody has either
+by default. ViveFlow then shows in the app switcher:
+
+- on the web page of the box it opens in a tab of its own, on its TLS port, signed in;
+- on a ViVeSecBox tile (Office AI or Matrix AI) it opens inside the tile, for the account the
+  ViVeSecBox user is mapped to. Nothing has to change on the ViVeSecBox, and the user's browser
+  need not reach the box: the page's requests go through the tile's channel to the tunnel
+  gateway (`matrix_tunnel/viveflow.py`, `src/lib/viveflow-frame.ts`). The Office AI tile needs
+  `MATRIX_TUNNEL_PKI=paired` for it, as for the Matrix AI. ViveFlow's document editors and its
+  "apps" do not work inside a tile (they load modules and pages of their own); they say so.
+  ViveFlow's page runs there in a sandbox without an origin, so it reaches neither the app
+  around it nor the ViVeSecBox.
+
+The sign-in service keeps ViveFlow's accounts in step (`auth_service/viveflow.py`): an account
+that lost the role, was suspended or deleted is disabled there within 30 seconds, and its
+sessions end. Signing out of the last session on the box, a new password from an administrator
+and a 2FA reset end them too. A ViveFlow session otherwise lasts 12 hours, also when the box's
+own session ran out from inactivity.
+
+ViveFlow keeps a deleted account's files and would show them to the next account of the same
+name, so a name is never used twice there: a second `anna` is `anna-2` in ViveFlow.
+
+Turning ViveFlow on or off on an installed box concerns `auth`, `superagent`, `tunnel`,
+`firewall` and `web`; run them in this order with `--only`, or the whole installer.
+
+#### Web search (`MATRIX_SUPERAGENT_WEB_SEARCH`)
+
+Off by default: ViveFlow then has no internet at all. To turn it on for a customer, with
+the customer's own key (never the one in AI1Q's package):
+
+```bash
+sudo install -m 600 /dev/null /etc/vivesec-matrix/superagent/brave-search.key
+sudoedit /etc/vivesec-matrix/superagent/brave-search.key     # one line: the key
+# matrix.conf: MATRIX_SUPERAGENT_WEB_SEARCH=on
+sudo python3 spark_install.py --only superagent
+```
+
+A missing or malformed key stops the installation; an unknown value of the setting is off.
+On opens one address, `api.search.brave.com:443`: the relay checks the name the TLS
+connection asks for and refuses an address of the box or its network. The program's own
+settings pages cannot open more, because the network decides. So ViveFlow sees Brave's
+result list with its excerpts but **cannot open the pages found**. The search terms, which
+the model writes from the user's request and may take from an attached document, leave the
+box: tell the customer before turning it on. `verify` makes one real search; when Brave
+does not answer or refuses the key it warns and the installation stands. Turning it off
+takes the key out of the program's settings; delete the key file as well.
+
+ViveFlow's own settings page shows the key in clear to a ViveFlow administrator: give that
+role only to people who may know the customer's key.
+
 ### Time zone (`MATRIX_TIMEZONE`)
 
 Everything that follows the clock runs in the box's own zone: the schedules and their
@@ -925,6 +1025,7 @@ Office AI, `/_app/main` the Matrix; without the cookie it is the Matrix.
 - The front never passes `VVS-*` headers on and sets the forwarding headers itself.
   No HSTS: the host name is shared with the Dokumentum AI.
 - `MATRIX_TUNNEL_FIREWALL=dropin-dev` opens this port on the LAN too (dev Spark only).
+- With ViveFlow on, the same nginx serves its TLS port ("ViveFlow").
 - Verify: the unit runs, presents its certificate, `/_app/<id>` sets the cookie for
   every instance, `/login` answers and an unknown host name is dropped.
 
@@ -1287,7 +1388,7 @@ images, retags `:latest` of adapter, rag and ui there):
 
 ```bash
 sudo python3 pack_release.py --version 26.11.1.1 --out /var/tmp/matrix-26.11.1.1 \
-  --notes-hu "..." --notes-en "..." [--min-from 26.10.1] [--security] [--data-copy] [--reindex] [--video-image]
+  --notes-hu "..." --notes-en "..." [--min-from 26.10.1] [--security] [--data-copy] [--reindex] [--video-image] [--viveflow-image REF]
 ```
 
 For a video-enabled release, build and test `vivesec-video:latest` first, then
@@ -1295,6 +1396,14 @@ pass `--video-image`. The large optional image is downloaded only by releases
 that include it; a release without the switch does not include the image or its
 build sources. Check the image download size and available disk before rollout.
 The updater's existing check and installer time limits still apply.
+
+`--viveflow-image` takes AI1Q's image as it was delivered (checksum compared, `docker load`)
+under the name given, and ships it as `vivesec-superagent`; a vLLM release only. Before a
+new version of it goes out, look through its files for keys: the update channel's address is
+the only thing that protects them. AI1Q's licence, the brand folder and the customer's Brave
+key never go into a release; they are put on the box ("ViveFlow"). A box with
+`MATRIX_SUPERAGENT=on` needs every later release to carry the image: the preflight of one
+without it stops, and the box stays on the release it has.
 
 `YY.MM.N` is a release (stable channel) and needs a kit built at the release
 tag; `YY.MM.N.B` is a pilot or labor build. The build Spark runs its own Ollama
@@ -1341,7 +1450,8 @@ One release updates the whole machine, all or nothing:
 - its `verify` phase checks each instance (`INSTANCE_CHECKS <id> n/m` in the log),
   including that its rag, adapter and ui run the release's images; one failed check
   fails the installation, and the previous kit and images come back for all of them;
-- the data copy (`--data-copy`) holds `adapter`, `rag`, `auth`, `graph`, `neo4j` and
+- the data copy (`--data-copy`) holds `adapter`, `rag`, `auth`, `graph`, `neo4j`, `company`,
+  `superagent` (ViveFlow's accounts, chats and files, its program stopped meanwhile) and
   each instance's `instances/<id>/adapter` and `instances/<id>/rag`, taken with every
   instance stopped. A rollback with the data copy replaces only these folders (what
   they held is kept beside the copy, `backups/replaced-*`): an instance's `secrets/`

@@ -488,3 +488,22 @@ The test domain: `alice` (in `Team-A`, which is in `AIBox-Analysts`: nested),
 `svc-aibox`; the generated passwords are in the credentials file (0600). It
 runs unprivileged (`xattr_tdb` instead of security xattrs) and only on
 loopback. Never point a production box at it.
+
+## ViveFlow sign-in
+
+With `AUTH_VIVEFLOW_URL` (loopback) and `AUTH_VIVEFLOW_KEY_FILE` the service signs the box's
+accounts in to ViveFlow, AI1Q's SuperAgent (`viveflow.py`). Who may use it is a role in any app:
+`viveflow`, or `viveflow-admin` for its administrator.
+
+- `/auth/viveflow/launch {session}` gives a one-time path (60 seconds) that opens a ViveFlow
+  session, and its HTTPS port (`AUTH_VIVEFLOW_PORT`). With the tunnel key as well,
+  `{vvs_user}` does the same for the account that ViVeSecBox user is mapped to. Refusals:
+  `viveflow_forbidden` (no role), `viveflow_license` (its user limit), `viveflow_unavailable`.
+- A worker compares ViveFlow's accounts with the box's after every change and every 30 seconds:
+  without the role, suspended or deleted here means disabled there, which ends the sessions. The
+  end of the last session here and a password or 2FA reset end them too; that wish is kept in
+  the database until ViveFlow was told.
+- ViveFlow keeps the files of a deleted account under its name, so every account gets a name of
+  its own there (table `viveflow_names`) and none is given out twice.
+- A directory (AD) account is enabled there for 12 hours from its last start of ViveFlow, and
+  only as long as the directory lets it in.

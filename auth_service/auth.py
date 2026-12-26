@@ -62,6 +62,7 @@ import store as store_module
 import tokens
 import totp
 import tunnel
+import viveflow as viveflow_module
 
 ADMIN_ROLE = "admin"
 MAIN_APP = store_module.MAIN_APP
@@ -81,6 +82,10 @@ GROUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.@-]{0,127}$")
 MAX_LIST_ITEMS = 64
 MAX_DISPLAY_NAME = 128
 MAX_CLIENTS_TRACKED = 10000
+# After these ViveFlow's accounts are compared at once (viveflow.py).
+ACCOUNT_EVENTS = frozenset(("user_created", "user_updated", "user_deleted", "user_granted", "user_revoked",
+                            "tunnel_user_created", "tunnel_owner_admin", "directory_user_updated",
+                            "directory_access_ended", "group_map_updated"))
 
 
 class AuthError(Exception):
@@ -243,7 +248,7 @@ def admin_user(user, now, vvs_link=None, vvs_users=()):
 
 
 class Authenticator:
-    def __init__(self, store, settings, jwt_secret, clock=time.time, directory=None):
+    def __init__(self, store, settings, jwt_secret, clock=time.time, directory=None, viveflow_key=None):
         if not isinstance(jwt_secret, bytes) or len(jwt_secret) < tokens.MIN_SECRET_BYTES:
             raise ValueError("the token signing key must be at least %d bytes" % tokens.MIN_SECRET_BYTES)
         self.store = store
@@ -266,10 +271,21 @@ class Authenticator:
         self._tunnel_lock = threading.Lock()
         self.link_guesses = ClientThrottle(LINK_MAX_FAILURES, LINK_WINDOW_SECONDS, clock)
         self.link_guesses_box = ClientThrottle(LINK_MAX_FAILURES_BOX, LINK_WINDOW_SECONDS, clock)
+        self.viveflow = None
+        if settings.viveflow_url and viveflow_key:
+            self.viveflow = viveflow_module.Viveflow(
+                store, viveflow_module.Client(settings.viveflow_url, viveflow_key.decode("ascii")),
+                settings.viveflow_port, clock, self._directory_user)
 
     # -- helpers ---------------------------------------------------------------
     def _event(self, event, username="", actor="", client="", detail="", app=""):
         self.store.add_event(self.clock(), event, username, actor, client, detail, app)
+        if self.viveflow and event in ACCOUNT_EVENTS:
+            self.viveflow.wake()
+
+    def _end_viveflow(self, username):
+        if self.viveflow:
+            self.viveflow.end_sessions(username)
 
     def _app(self, app):
         """A configured app; none named means main."""
@@ -612,8 +628,11 @@ class Authenticator:
                 "user": session_user(user)}
 
     def _member_apps(self, user):
-        """The configured apps the account belongs to, main first."""
-        return [app for app in self.settings.apps if app in user["apps"]]
+        """The configured apps the account belongs to, main first, and ViveFlow when it may use it."""
+        apps = [app for app in self.settings.apps if app in user["apps"]]
+        if self.viveflow and self.viveflow.role_of(user["username"]):
+            apps.append(viveflow_module.APP)
+        return apps
 
     def issue_tunnel_token(self, vvs_user, vvs_session=None, client="", owner=False, app=None):
         """An identity token for the user a ViVeSecBox identity is mapped to
@@ -774,6 +793,7 @@ class Authenticator:
         self.store.update_user(name, now, password_hash=passwords.hash_password(new),
                                must_change_password=False, password_changed_at=now, failed_count=0)
         ended = self.store.delete_user_sessions(name, keep=session["id"])
+        self._end_viveflow(name)
         self._event("password_changed", name, actor=name, client=client,
                     detail="other sessions ended: %d" % ended)
         return {}
@@ -785,7 +805,37 @@ class Authenticator:
                 self.store.delete_session(session["id"])
                 self._event("logout", session["username"], client=client,
                             detail="session " + session["id"])
+                if not self.store.active_sessions(self.clock(), self.settings.session_idle_seconds) \
+                        .get(session["username"]):
+                    self._end_viveflow(session["username"])
         return {}
+
+    # -- ViveFlow ----------------------------------------------------------------
+    def viveflow_launch(self, session_secret, client=""):
+        """What opens ViveFlow for the signed-in user (viveflow.py): a one-time path and the port."""
+        session, user = self._session(session_secret)
+        if user["must_change_password"]:
+            raise AuthError("password_change_required", 403)
+        self.store.touch_session(session["id"], self.clock())
+        return self._viveflow_open(user, client)
+
+    def viveflow_tunnel_launch(self, vvs_user, client=""):
+        """The same for the account a ViVeSecBox identity is mapped to (the tunnel gateway's call)."""
+        identity = tunnel.normalize_vvs_user(vvs_user)
+        if identity is None:
+            raise AuthError("invalid_vvs_user", 400)
+        return self._viveflow_open(self._tunnel_user(identity, client, create=False), client)
+
+    def _viveflow_open(self, user, client):
+        if not self.viveflow:
+            raise AuthError("not_found", 404)
+        try:
+            opened = self.viveflow.launch(user)
+        except viveflow_module.Refused as e:
+            self._event("viveflow_refused", user["username"], client=client, detail=e.code)
+            raise AuthError(e.code, e.status)
+        self._event("viveflow_opened", user["username"], client=client)
+        return dict(opened, username=user["username"])
 
     # -- administration --------------------------------------------------------
     def admin_actor(self, session_secret, app=None):
@@ -959,6 +1009,7 @@ class Authenticator:
         now = self.clock()
         self.store.update_user(user["username"], now, totp_secret=None, totp_last_step=None)
         ended = self.store.delete_user_sessions(user["username"])
+        self._end_viveflow(user["username"])
         self._drop_link(user["username"], actor, client, "2FA reset")
         self._event("totp_reset", user["username"], actor=actor, client=client,
                     detail="sessions ended: %d" % ended)
@@ -989,6 +1040,7 @@ class Authenticator:
                                must_change_password=bool(temporary), password_changed_at=now,
                                failed_count=0, locked_until=0)
         ended = self.store.delete_user_sessions(user["username"])
+        self._end_viveflow(user["username"])
         self._drop_link(user["username"], actor, client, "password reset")
         self._event("password_reset", user["username"], actor=actor, client=client,
                     detail="sessions ended: %d" % ended)

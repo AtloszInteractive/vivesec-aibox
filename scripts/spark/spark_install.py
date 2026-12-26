@@ -66,6 +66,10 @@ Phases:
     core       vivesec-rag, vivesec-adapter (standalone, loopback, its model calls through the gate), vivesec-ui (loopback),
                and the same for each further instance; the one with MATRIX_INTEGRATION=vivesecbox
                pairs with the ViVeSecBox (pairing over plain HTTP, the rest over mutual TLS)
+    superagent MATRIX_SUPERAGENT=on: ViveFlow (AI1Q's SuperAgent) in a container without a network, reached
+               and served by one relay (viveflow_relay.py); MATRIX_SUPERAGENT_WEB_SEARCH=on lets it reach
+               the Brave search with the customer's own key and nothing else; off (default) removes it.
+               The web front serves it on a TLS port of its own (MATRIX_SUPERAGENT_TLS_PORT)
     tunnel     tunnel gateway + front (MATRIX_TUNNEL_PKI), optional dev firewall rule
     web        MATRIX_WEB_PORT: one HTTPS front for the local accounts of every instance (the
                matrix_app cookie, set by /_app/<name>, picks the instance); its certificate from
@@ -111,7 +115,7 @@ SRC = HERE.parents[1]
 KIT = SRC.parent
 
 PHASES = ("preflight", "firewall", "vault", "ollama", "gate", "dirs", "images", "clamav", "render", "video", "auth", "graph",
-          "core", "tunnel", "web", "updater", "power", "verify")
+          "core", "superagent", "tunnel", "web", "updater", "power", "verify")
 CONF_FILE = Path("/etc/vivesec-matrix/matrix.conf")
 ROOT = Path("/var/lib/vivesec-matrix")
 STATE_FILE = ROOT / "install-state"
@@ -146,7 +150,7 @@ VAULT_NAME = "matrix_vault"
 VAULT_UNIT = "aibox-vault.service"
 # Every service that reads or writes ROOT starts only once the volume is open.
 VAULT_DEPENDENTS = ("vivesec-matrix-tunnel.service", "vivesec-matrix-front.service", WEB_UNIT,
-                    "vivesec-matrix-video-proxy.service",
+                    "vivesec-matrix-video-proxy.service", "vivesec-matrix-superagent.service",
                     "vivesec-matrix-pki-sync.service", "vivesec-matrix-updater-check.service",
                     "vivesec-matrix-updater-request.service", "vivesec-matrix-clamav-defs.service",
                     "vivesec-matrix-timezone.service", "vivesec-matrix-power-request.service", "vivesec-matrix-power-status.service",
@@ -250,6 +254,10 @@ DEFAULTS = {
     "MATRIX_VIDEO": "off",
     "MATRIX_VIDEO_PORT": "8087",
     "MATRIX_VIDEO_THREADS": "10",
+    "MATRIX_SUPERAGENT": "off",
+    "MATRIX_SUPERAGENT_PORT": "8089",
+    "MATRIX_SUPERAGENT_TLS_PORT": "8444",
+    "MATRIX_SUPERAGENT_WEB_SEARCH": "off",
     # IANA zone of the box ("Europe/Berlin"). Empty: the host's zone stays (no guess; UTC is warned about).
     "MATRIX_TIMEZONE": "",
     "MATRIX_GATEWAY_PORT": "18476",
@@ -350,6 +358,38 @@ VIDEO_DEFAULT_SECONDS = 600
 # Measured peak 5.6 GB (10 minutes of 1080p with transcript, page cache included).
 VIDEO_MEMORY = 10 * 1024 ** 3
 VIDEO_BUILD_FREE = 16 * 1024 ** 3
+SUPERAGENT_CONTAINER = "vivesec-superagent"
+SUPERAGENT_IMAGE = "vivesec-superagent"
+SUPERAGENT_UNIT = "vivesec-matrix-superagent.service"
+SUPERAGENT_RELAY = OPT / "viveflow-relay.py"
+# What the box's owner puts in place: license.json, brand/ (brand.json and its pictures) and, for the web
+# search, the customer's own Brave key. The key never goes into matrix.conf, a log or a command line.
+SUPERAGENT_DIR = Path("/etc/vivesec-matrix/superagent")
+SUPERAGENT_KEY_FILE = SUPERAGENT_DIR / "brave-search.key"
+SUPERAGENT_BRAND = "vivesec"
+SUPERAGENT_APP = "/opt/super-agent-web"
+SUPERAGENT_OWNER = (1000, 3000)
+SUPERAGENT_ADMIN = "viveflow-breakglass"
+SUPERAGENT_SEARCH_HOST = "api.search.brave.com"
+SUPERAGENT_MODES = ("on", "off")
+# Closed on the TLS port. The integration API (only the box calls it, on loopback) and the password sign-in:
+# the box's own sign-in is the only way in, the emergency administrator uses an SSH tunnel. Then the doors
+# for other programs: their keys and tokens would outlive a user's sign-out or suspension.
+SUPERAGENT_CLOSED = (r"^/(api/integration/|api/auth/(login|oidc)|openapi\.json|docs|redoc|v1/|mcp|a2a|\.well-known/|"
+                     r"api/(device|endpoints|triggers|actions|addin)(/|$)|addin/)")
+SUPERAGENT_ABOUT = """[product]
+name = "ViveFlow"
+security_support_until = "2027-11"
+
+[provider]
+name = "AI1Q Ltd."
+email = "info@ai1q.ai"
+security_email = "security@ai1q.ai"
+web = "https://ai1q.ai"
+
+[conformity]
+ce_marking = false
+"""
 UPDATE_MODES = ("on", "off")
 AUTOCREATE_MODES = ("analyst", "off")
 OWNER_ADMIN_MODES = ("on", "off")
@@ -361,7 +401,7 @@ UPDATE_CHANNELS = ("stable", "pilot", "labor")
 PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT", "MATRIX_AUTH_PORT",
              "MATRIX_CLAMAV_PORT", "MATRIX_GATEWAY_PORT", "MATRIX_TUNNEL_PORT",
              "MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT", "MATRIX_GPU_GATE_PORT",
-             "MATRIX_DECK_RENDER_PORT", "MATRIX_VIDEO_PORT")
+             "MATRIX_DECK_RENDER_PORT", "MATRIX_VIDEO_PORT", "MATRIX_SUPERAGENT_PORT")
 GRAPH_PORT_KEYS = ("MATRIX_GRAPH_PORT", "MATRIX_BROKER_PORT", "MATRIX_NEO4J_PORT")
 # Who may hold each port when it is already in use: our container or our unit.
 PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec-adapter",
@@ -371,7 +411,8 @@ PORT_OWNERS = {"MATRIX_RAG_PORT": "vivesec-rag", "MATRIX_ADAPTER_PORT": "vivesec
                "MATRIX_BROKER_PORT": "vivesec-adapter", "MATRIX_NEO4J_PORT": "vivesec-neo4j",
                "MATRIX_GPU_GATE_PORT": "unit:vivesec-matrix-gpu-gate",
                "MATRIX_DECK_RENDER_PORT": DECK_RENDER_CONTAINER,
-               "MATRIX_VIDEO_PORT": "unit:vivesec-matrix-video-proxy"}
+               "MATRIX_VIDEO_PORT": "unit:vivesec-matrix-video-proxy",
+               "MATRIX_SUPERAGENT_PORT": "unit:vivesec-matrix-superagent"}
 # matrix.conf may set adapter behaviour (ADAPTER_APP_MODE, ADAPTER_PURPOSE, ...),
 # but not what the installer owns: where it listens, how identity, storage and
 # the services it talks to are wired.
@@ -387,7 +428,8 @@ INSTANCES_DIR = Path("/etc/vivesec-matrix/instances")
 MAIN = "main"
 INSTANCE_ID = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 # "main" names the first instance on the command line; parked containers are called <name>-prev-<stamp>.
-RESERVED_INSTANCE_IDS = (MAIN, "prev", "all")
+# "viveflow" is ViveFlow in the app switcher.
+RESERVED_INSTANCE_IDS = (MAIN, "prev", "all", "viveflow")
 INSTANCE_SERVICES = ("rag", "adapter", "ui")
 INSTANCE_PORT_KEYS = ("MATRIX_RAG_PORT", "MATRIX_ADAPTER_PORT", "MATRIX_UI_PORT")
 # Only the paired instance (MATRIX_INTEGRATION=vivesecbox): its mutual-TLS port, SSDP discovery and
@@ -592,11 +634,21 @@ def settings(conf_text="", env=None, read_instance=None, model_server="ollama"):
                          ("MATRIX_TUNNEL_AUTOCREATE", AUTOCREATE_MODES),
                          ("MATRIX_TUNNEL_OWNER_ADMIN", OWNER_ADMIN_MODES),
                          ("MATRIX_TUNNEL_ROOM_CHOICE", ROOM_CHOICE_MODES),
-                         ("MATRIX_CLAMAV_ONLINE", UPDATE_MODES), ("MATRIX_DECK_RENDER", DECK_RENDER_MODES)):
+                         ("MATRIX_CLAMAV_ONLINE", UPDATE_MODES), ("MATRIX_DECK_RENDER", DECK_RENDER_MODES),
+                         ("MATRIX_SUPERAGENT_WEB_SEARCH", SUPERAGENT_MODES)):
         values[key] = values[key].strip().lower()
         if values[key] not in allowed:
             warnings.append("unknown %s=%r -> off" % (key, values[key]))
             values[key] = "off"
+    # An unclear answer stops: a typo must not remove a program people work in.
+    values["MATRIX_SUPERAGENT"] = values["MATRIX_SUPERAGENT"].strip().lower()
+    if values["MATRIX_SUPERAGENT"] not in SUPERAGENT_MODES:
+        raise InstallError("MATRIX_SUPERAGENT must be on or off, not %r" % values["MATRIX_SUPERAGENT"])
+    if values["MATRIX_SUPERAGENT"] == "on" and model_server != "vllm":
+        raise InstallError("MATRIX_SUPERAGENT=on needs a vLLM release (its tool calls are only tested there)")
+    if values["MATRIX_SUPERAGENT"] == "off" and values["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on":
+        warnings.append("MATRIX_SUPERAGENT_WEB_SEARCH=on has no effect with MATRIX_SUPERAGENT=off")
+        values["MATRIX_SUPERAGENT_WEB_SEARCH"] = "off"
     values["MATRIX_LICENSE"] = values["MATRIX_LICENSE"].strip().lower()
     if values["MATRIX_LICENSE"] not in ("off", "required"):
         raise InstallError("MATRIX_LICENSE must be off or required")
@@ -733,6 +785,7 @@ def settings(conf_text="", env=None, read_instance=None, model_server="ollama"):
     firewall_settings(values)
     web_settings(values, ports, warnings)
     values["INSTANCES"] = instances_of(values, read_instance)
+    superagent_tls_port(values, warnings)
     video_settings(values)
     values["MATRIX_APP_LABELS"] = app_labels(values["MATRIX_APP_LABELS"],
                                              [instance["id"] for instance in all_instances(values)])
@@ -924,6 +977,34 @@ def web_settings(values, ports, warnings):
         addresses.extend(lan_addresses())
 
 
+def superagent_tls_port(values, warnings):
+    """MATRIX_SUPERAGENT_TLS_PORT: ViveFlow's port on the network, None when it stays on loopback (ViveFlow
+    off, the setting empty, or no web front, whose certificate and nginx it uses)."""
+    raw = values["MATRIX_SUPERAGENT_TLS_PORT"].strip()
+    values["MATRIX_SUPERAGENT_TLS_PORT"] = None
+    if values["MATRIX_SUPERAGENT"] == "off" or not raw:
+        return
+    if not values["MATRIX_WEB_PORT"]:
+        warnings.append("ViveFlow stays on loopback: its TLS port needs the web front (MATRIX_WEB_PORT)")
+        return
+    values["MATRIX_SUPERAGENT_TLS_PORT"] = port_number("", "MATRIX_SUPERAGENT_TLS_PORT", raw, taken_ports(values),
+                                                       reserved_ports(values))
+
+
+def taken_ports(values):
+    """{port: holder} of the machine's services and of every instance."""
+    keys = PORT_KEYS + (("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT") if values.get("MODEL_SERVER") == "vllm" else ())
+    taken = {port: key for key, port in values.items() if key in keys}
+    if values["MATRIX_OLLAMA_PORT"]:
+        taken[values["MATRIX_OLLAMA_PORT"]] = "MATRIX_OLLAMA_URL"
+    if values.get("MATRIX_WEB_PORT"):
+        taken[values["MATRIX_WEB_PORT"]] = "MATRIX_WEB_PORT"
+    for instance in values.get("INSTANCES", ()):
+        taken.update({instance[key]: "%s %s" % (instance["id"], key)
+                      for key in INSTANCE_PORT_KEYS + ("MATRIX_TLS_PORT",) if key in instance})
+    return taken
+
+
 def instance_names(raw):
     """MATRIX_INSTANCES: names separated by commas or blanks; a bad or doubled one stops."""
     names = [name for name in re.split(r"[\s,]+", raw.strip()) if name]
@@ -937,12 +1018,7 @@ def instance_names(raw):
 
 
 def instances_of(values, read_instance):
-    keys = PORT_KEYS + (("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT") if values.get("MODEL_SERVER") == "vllm" else ())
-    taken = {port: key for key, port in values.items() if key in keys}
-    if values["MATRIX_OLLAMA_PORT"]:
-        taken[values["MATRIX_OLLAMA_PORT"]] = "MATRIX_OLLAMA_URL"
-    if values.get("MATRIX_WEB_PORT"):
-        taken[values["MATRIX_WEB_PORT"]] = "MATRIX_WEB_PORT"
+    taken = taken_ports(values)
     instances = []
     for name in instance_names(values["MATRIX_INSTANCES"]):
         text = read_instance(name) if read_instance else None
@@ -1810,6 +1886,8 @@ def phase_preflight(conf):
             problem = video_build_space_problem()
             if problem:
                 problems.append(problem)
+    if conf["MATRIX_SUPERAGENT"] == "on":
+        problems += superagent_problems(conf, images)
     if not images and not (KIT / "ui-output.tgz").is_file():
         problems.append("kit file ui-output.tgz missing next to src/")
     if run("docker", "info", check=False).returncode:
@@ -1898,6 +1976,8 @@ def phase_preflight(conf):
             continue
         if key == "MATRIX_VIDEO_PORT" and conf["MATRIX_VIDEO"] == "off":
             continue
+        if key == "MATRIX_SUPERAGENT_PORT" and conf["MATRIX_SUPERAGENT"] == "off":
+            continue
         port, owner = conf[key], PORT_OWNERS[key]
         if port not in busy:
             continue
@@ -1929,6 +2009,10 @@ def phase_preflight(conf):
         if conf["MATRIX_WEB_PORT"] in busy and not unit_active(WEB_UNIT):
             problems.append("port %d (MATRIX_WEB_PORT) is taken by something that is not %s"
                             % (conf["MATRIX_WEB_PORT"], WEB_UNIT))
+        port = conf["MATRIX_SUPERAGENT_TLS_PORT"]
+        # The web front already holds it when ViveFlow was on before.
+        if port and port in busy and not (unit_active(WEB_UNIT) and "listen %d ssl" % port in web_conf_installed()):
+            problems.append("port %d (MATRIX_SUPERAGENT_TLS_PORT) is taken by something that is not %s" % (port, WEB_UNIT))
         if conf["MATRIX_WEB_PKI"] == "files":
             for name in ("server.crt", "server.key"):
                 if not (WEB_FILES_PKI / name).is_file():
@@ -2132,7 +2216,8 @@ def vllm_container_spec(conf, served, pin):
         command += ["--no-enable-prefix-caching"]
     else:
         command += ["--trust-remote-code", "--enable-prefix-caching", "--disable-flashinfer-autotune",
-                    "--reasoning-parser", "qwen4", "--max-model-len", str(conf["MATRIX_LLM_MAX_LEN"]),
+                    "--reasoning-parser", "qwen4", "--tool-call-parser", "qwen4",
+                    "--max-model-len", str(conf["MATRIX_LLM_MAX_LEN"]),
                     "--max-num-seqs", str(conf["MATRIX_LLM_MAX_SEQS"]), "--max-num-batched-tokens", "8192",
                     "--scheduling-policy", "priority", "--kv-cache-dtype", "nvfp4",
                     "--attention-config.indexer_kv_dtype", "fp8",
@@ -2173,7 +2258,7 @@ WantedBy=multi-user.target
 
 
 def vllm_probes(conf, llm_url=None, embedding_url=None):
-    """Check both served names and the measured text, JSON-schema and embedding interfaces."""
+    """Check both served names and the measured text, JSON-schema, tool-call and embedding interfaces."""
     llm = llm_url or "http://127.0.0.1:%d" % conf["MATRIX_LLM_PORT"]
     embed = "http://127.0.0.1:%d" % conf["MATRIX_EMBED_PORT"]
 
@@ -2214,6 +2299,14 @@ def vllm_probes(conf, llm_url=None, embedding_url=None):
             raise ValueError("response does not match schema")
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise InstallError("vLLM JSON-schema probe returned an invalid response") from exc
+    tool = {"type": "function", "function": {"name": "probe", "description": "Report the state.", "parameters": schema}}
+    reply = request(llm + "/v1/chat/completions", dict(common, max_tokens=256, tools=[tool], tool_choice="required"))
+    try:
+        function = reply["choices"][0]["message"]["tool_calls"][0]["function"]
+        if function["name"] != "probe" or not isinstance(json.loads(function["arguments"]), dict):
+            raise ValueError("not a call of the offered tool")
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise InstallError("vLLM tool-call probe returned an invalid response") from exc
     result = request((embedding_url or embed) + "/v1/embeddings", {"model": "bge-m3", "input": ["probe"]})
     try:
         vectors = result["data"]
@@ -2977,6 +3070,7 @@ IDENTITY_AUDIENCE = "vivesec-aibox-adapter"
 LINK_KEY = "link.key"
 # The Matrix adapter's key for /auth/link/principal (its scheduled runs; AUTH_PRINCIPAL_APPS=main).
 PRINCIPAL_KEY = "principal.key"
+VIVEFLOW_KEY = "viveflow.key"
 LOCAL_PREFIX = "/storage/local"
 ENTITLEMENTS_MOUNT = "/run/aibox-entitlements"
 RELAY_KEY_MOUNT = "/run/aibox-matrix/relay.key"
@@ -2996,7 +3090,11 @@ def auth_app_env(conf):
     """The apps of the sign-in service: the Matrix (main) and every further instance, each its own app
     with its own members, roles and rooms. Only the paired one links ViVeSecBox users (the link key)."""
     paired = paired_instance(conf)
-    return {"AUTH_APPS": ",".join(instance["id"] for instance in all_instances(conf)),
+    viveflow = conf["MATRIX_SUPERAGENT"] == "on"
+    return {"AUTH_VIVEFLOW_URL": superagent_url(conf) if viveflow else "",
+            "AUTH_VIVEFLOW_KEY_FILE": "/data/auth/" + VIVEFLOW_KEY if viveflow else "",
+            "AUTH_VIVEFLOW_PORT": str(conf["MATRIX_SUPERAGENT_TLS_PORT"] or 0),
+            "AUTH_APPS": ",".join(instance["id"] for instance in all_instances(conf)),
             # Empty overrides what an older container had (auth_deploy.py keeps unset AUTH_* lines).
             "AUTH_PAIRED_APPS": paired["id"] if paired else "",
             "AUTH_LINK_KEY_FILE": "/data/auth/" + LINK_KEY if paired else "",
@@ -3019,6 +3117,14 @@ def phase_auth(conf):
     if apps["AUTH_LINK_KEY_FILE"]:
         ensure_key(auth_dir / LINK_KEY, AUTH_UID)
     ensure_key(auth_dir / PRINCIPAL_KEY, AUTH_UID)
+    if conf["MATRIX_SUPERAGENT"] == "on":
+        # The sign-in service writes ViveFlow's accounts and opens its sessions (auth_service/viveflow.py).
+        (ROOT / "secrets").mkdir(mode=0o700, exist_ok=True)
+        source = ROOT / "secrets" / "superagent-integration.key"
+        ensure_key(source)
+        write_file(auth_dir / VIVEFLOW_KEY, source.read_text(encoding="ascii"), 0o600, AUTH_UID)
+    else:
+        (auth_dir / VIVEFLOW_KEY).unlink(missing_ok=True)
     env = dict(os.environ, AIBOX_AUTH_DIR=str(auth_dir), AIBOX_AUTH_PORT=str(conf["MATRIX_AUTH_PORT"]),
                AUTH_TUNNEL_KEY_FILE="/data/auth/tunnel.key", **apps,
                # A ViVeSecBox user's first visit creates its own analyst in the default rooms.
@@ -3673,7 +3779,7 @@ Environment=MATRIX_TUNNEL_FORWARD_KEY_FILE=%d/forward.key AUTH_SERVICE_KEY_FILE=
 Environment=MATRIX_TUNNEL_APP_DIR={opt}/app
 Environment=MATRIX_TUNNEL_APPS={apps} MATRIX_TUNNEL_ROOM_CHOICE={rooms}
 Environment="MATRIX_APP_LABELS={labels}"
-ExecStart=/usr/bin/python3 -I -B {opt}/matrix_tunnel/gateway.py
+{viveflow}ExecStart=/usr/bin/python3 -I -B {opt}/matrix_tunnel/gateway.py
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
@@ -3687,7 +3793,9 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 WantedBy=multi-user.target
 """.format(secrets=ROOT / "secrets", auth=auth, relay=relay, gateway=conf["MATRIX_GATEWAY_PORT"],
            adapter=conf["MATRIX_ADAPTER_PORT"], auth_port=conf["MATRIX_AUTH_PORT"], opt=OPT,
-           apps=tunnel_apps(conf), rooms=conf["MATRIX_TUNNEL_ROOM_CHOICE"], labels=conf["MATRIX_APP_LABELS"])
+           apps=tunnel_apps(conf), rooms=conf["MATRIX_TUNNEL_ROOM_CHOICE"], labels=conf["MATRIX_APP_LABELS"],
+           viveflow="Environment=MATRIX_VIVEFLOW_URL=%s\n" % superagent_url(conf)
+           if conf["MATRIX_SUPERAGENT"] == "on" else "")
 
 
 def tunnel_apps(conf):
@@ -3841,6 +3949,8 @@ def firewall_rules(conf):
         rules.append((conf["MATRIX_TUNNEL_PORT"], FIREWALL_COMMENT))
     if conf.get("MATRIX_WEB_PORT"):
         rules.append((conf["MATRIX_WEB_PORT"], FIREWALL_WEB_COMMENT))
+    if conf.get("MATRIX_SUPERAGENT_TLS_PORT"):
+        rules.append((conf["MATRIX_SUPERAGENT_TLS_PORT"], "vivesec-matrix-viveflow"))
     return rules
 
 
@@ -3941,8 +4051,9 @@ def install_office_app(instance):
 def phase_tunnel(conf):
     remove_prototype()
     (OPT / "matrix_tunnel").mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(SRC / "matrix_tunnel" / "gateway.py", OPT / "matrix_tunnel" / "gateway.py")
-    os.chmod(OPT / "matrix_tunnel" / "gateway.py", 0o644)
+    for name in ("viveflow.py", "gateway.py"):
+        shutil.copyfile(SRC / "matrix_tunnel" / name, OPT / "matrix_tunnel" / name)
+        os.chmod(OPT / "matrix_tunnel" / name, 0o644)
     install_app()
     if conf["MATRIX_TUNNEL_PKI"] == "paired":
         ensure_key(relay_key())
@@ -4090,7 +4201,7 @@ def firewall_ports(conf):
             box["udp"].append(SSDP_PORT)
     if conf["MATRIX_TUNNEL_PKI"] != "off":
         box["tcp"].append(conf["MATRIX_TUNNEL_PORT"])
-    users = [conf["MATRIX_WEB_PORT"]] if conf.get("MATRIX_WEB_PORT") else []
+    users = [conf[key] for key in ("MATRIX_WEB_PORT", "MATRIX_SUPERAGENT_TLS_PORT") if conf.get(key)]
     return {"admin": {"tcp": [SSH_PORT], "udp": []}, "box": box, "users": {"tcp": users, "udp": []}}
 
 
@@ -4245,6 +4356,338 @@ def verify_firewall(conf, check):
         check("firewall lan set = %s" % (",".join(map(str, lan)) or "-"), live_lan_set() == sorted(lan))
 
 
+# ---------------------------------------------------------------- ViveFlow (SuperAgent)
+
+def superagent_search_key(path=None):
+    """The customer's Brave key. The message never holds the value."""
+    path = Path(path or SUPERAGENT_KEY_FILE)
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise InstallError("%s is not a regular file" % path)
+            if os.name == "posix" and (info.st_uid != 0 or info.st_mode & 0o077):
+                raise InstallError("%s must belong to root and be readable by root only (chmod 600)" % path)
+            value = os.read(fd, 4096).decode("ascii").strip()
+        finally:
+            os.close(fd)
+    except FileNotFoundError:
+        raise InstallError("MATRIX_SUPERAGENT_WEB_SEARCH=on needs the customer's own Brave Search key in %s" % path)
+    except (OSError, UnicodeError) as exc:
+        raise InstallError("cannot read the Brave Search key in %s" % path) from exc
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value):
+        raise InstallError("%s does not hold a Brave Search key (one line of letters, digits, - and _)" % path)
+    return value
+
+
+def superagent_problems(conf, images):
+    problems = []
+    if images and SUPERAGENT_IMAGE not in images:
+        problems.append("MATRIX_SUPERAGENT=on but this release kit has no %s image" % SUPERAGENT_IMAGE)
+    elif not images and run("docker", "image", "inspect", SUPERAGENT_IMAGE + ":latest", check=False).returncode:
+        problems.append("MATRIX_SUPERAGENT=on needs the image %s:latest (docker load, docker tag)" % SUPERAGENT_IMAGE)
+    for name in ("license.json", "brand/brand.json"):
+        if not (SUPERAGENT_DIR / name).is_file():
+            problems.append("MATRIX_SUPERAGENT=on needs %s" % (SUPERAGENT_DIR / name).as_posix())
+    if conf["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on":
+        try:
+            superagent_search_key()
+        except InstallError as exc:
+            problems.append(str(exc))
+    return problems
+
+
+def superagent_config(conf, current, search_key):
+    """The program's config.json: what its administrators set stays, what the box decides is written again
+    at every installation. The container has no network, so none of this is a security boundary."""
+    model, url = conf["MATRIX_GEN_MODEL"], "http://127.0.0.1:8094/v1"
+    window = conf["MATRIX_LLM_MAX_LEN"]
+    answer = min(16384, window // 4)
+    # The delivered settings: without them the program falls back to defaults of its own that differ.
+    result = json.loads((HERE / "viveflow-defaults.json").read_text(encoding="utf-8"))
+    result.update(current)
+    result.update({
+        "model_provider": "vllm", "model_id": model, "vllm_base_url": url,
+        "vllm_context_window": window, "vllm_max_tokens": answer,
+        "fast_model_provider": "vllm", "fast_model_id": model, "fast_vllm_base_url": url,
+        "fast_vllm_context_window": window, "fast_vllm_max_tokens": answer,
+        "min_output_reserve_tokens": answer, "min_output_floor_tokens": answer // 2,
+        "vllm_reasoning_style": "effort", "vllm_reasoning_value": "high",
+        "fast_vllm_reasoning_style": "effort", "fast_vllm_reasoning_value": "low",
+        "embedding_url": url, "embedding_model": "bge-m3",
+        # No detector and no classifier run on the box, and its vLLM does not watermark text.
+        "ai_text_watermark": "none", "ai_watermark_detect_url": "", "injection_classifier_url": "", "injection_classifier_mode": "off",
+        "online_mode": bool(search_key), "brave_search_api_key": search_key or ""})
+    return result
+
+
+def superagent_args(conf):
+    """No network at all: the relay unit opens the few ways in and out. It also starts the container
+    (restart=no), so a rollback to a release without ViveFlow leaves nothing running."""
+    data = ROOT / "superagent"
+    args = ["--init", "--network", "none", "--restart", "no", "--read-only",
+            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--memory", "8g", "--memory-swap", "8g", "--cpus", "6", "--pids-limit", "512",
+            "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g"]
+    for folder, size in (("/run", "16m"), ("/var/lib/nginx", "64m"), ("/home/ubuntu", "256m")):
+        args += ["--tmpfs", "%s:rw,nosuid,nodev,uid=%d,gid=%d,size=%s" % ((folder,) + SUPERAGENT_OWNER + (size,))]
+    if conf["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on":
+        # The one name the program can resolve; the relay answers there and forwards only to Brave.
+        args += ["--add-host", SUPERAGENT_SEARCH_HOST + ":127.0.0.1"]
+    args += ["--env-file", (ROOT / "secrets" / "superagent.env").as_posix()]
+    for source, target in (("data", SUPERAGENT_APP + "/data"), ("workspace", SUPERAGENT_APP + "/workspace"),
+                           ("logs", SUPERAGENT_APP + "/logs"), ("mnt", "/mnt")):
+        args += ["--mount", "type=bind,src=%s,dst=%s" % ((data / source).as_posix(), target)]
+    for source, target in (("brand", SUPERAGENT_APP + "/app/brands/" + SUPERAGENT_BRAND), ("license", "/license")):
+        args += ["--mount", "type=bind,src=%s,dst=%s,readonly" % ((data / source).as_posix(), target)]
+    return args
+
+
+def superagent_unit(conf):
+    search = conf["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on"
+    return """[Unit]
+Description=Matrix AI: ViveFlow and its relay (the container has no network of its own)
+Requires=docker.service
+After=docker.service {gate}
+PartOf=docker.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B {relay} --container {container} --port {port} --gate {gate_port} --kit {kit}{search}
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Namespace entry, then the change to an unprivileged user{bind_note}.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SETUID CAP_SETGID CAP_KILL{bind}
+
+[Install]
+WantedBy=multi-user.target docker.service
+""".format(gate=GATE_UNIT, relay=SUPERAGENT_RELAY.as_posix(), container=SUPERAGENT_CONTAINER,
+           port=conf["MATRIX_SUPERAGENT_PORT"], gate_port=conf["MATRIX_GPU_GATE_PORT"], kit=KIT.resolve().as_posix(),
+           search=" --web-search" if search else "", bind=" CAP_NET_BIND_SERVICE" if search else "",
+           bind_note="; port 443 inside the container" if search else "")
+
+
+def superagent_read(path):
+    """A file from the folder the container writes: never followed when it is a link."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise InstallError("cannot read %s" % path) from exc
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise InstallError("%s is not a regular file" % path)
+        return handle.read(4 << 20).decode("utf-8")
+
+
+def prepare_superagent_files():
+    """Folders, brand, licence and secrets; config.json is written once the old container stopped."""
+    base = ROOT / "superagent"
+    base.mkdir(mode=0o700, exist_ok=True)
+    for name in ("data", "workspace", "logs", "mnt"):
+        folder = base / name
+        folder.mkdir(mode=0o700, exist_ok=True)
+        os.chown(folder, *SUPERAGENT_OWNER, follow_symlinks=False)
+    # The licence names the brand: a brand the program cannot read makes the licence invalid.
+    for source, name in ((SUPERAGENT_DIR / "brand", "brand"), (SUPERAGENT_DIR, "license")):
+        target = base / name
+        shutil.rmtree(target, ignore_errors=True)
+        target.mkdir()
+        files = [source / "license.json"] if name == "license" else [item for item in source.iterdir() if item.is_file()]
+        for item in files:
+            shutil.copyfile(item, target / item.name)
+            os.chmod(target / item.name, 0o644)
+        os.chmod(target, 0o755)
+    for name in ("superagent-integration.key", "superagent-admin.key"):
+        ensure_key(ROOT / "secrets" / name)
+    integration, admin = ((ROOT / "secrets" / name).read_text().strip()
+                          for name in ("superagent-integration.key", "superagent-admin.key"))
+    write_file(ROOT / "secrets" / "superagent.env", "".join("%s=%s\n" % item for item in (
+        ("SUPERAGENT_LICENSE_FILE", "/license/license.json"), ("SUPERAGENT_BRAND", SUPERAGENT_BRAND),
+        ("ADMIN_USERNAME", SUPERAGENT_ADMIN), ("ADMIN_PASSWORD", admin),
+        ("SUPERAGENT_INTEGRATION_KEY", integration), ("SUPERAGENT_INTEGRATION_SESSION_HOURS", "12"))), 0o600)
+
+
+def superagent_url(conf):
+    return "http://127.0.0.1:%d" % conf["MATRIX_SUPERAGENT_PORT"]
+
+
+def remove_superagent():
+    unit = UNIT_DIR / SUPERAGENT_UNIT
+    if unit.exists():
+        run("systemctl", "disable", "--now", SUPERAGENT_UNIT, check=False)
+        unit.unlink(missing_ok=True)
+        run("systemctl", "daemon-reload", check=False)
+    dropin = UNIT_DIR / (SUPERAGENT_UNIT + ".d") / VAULT_DROPIN
+    dropin.unlink(missing_ok=True)
+    try:
+        dropin.parent.rmdir()
+    except OSError:
+        pass
+    SUPERAGENT_RELAY.unlink(missing_ok=True)
+    if inspect_container(SUPERAGENT_CONTAINER):
+        run("docker", "stop", "-t", "30", SUPERAGENT_CONTAINER, check=False)
+        run("docker", "rm", "-f", SUPERAGENT_CONTAINER)
+
+
+def phase_superagent(conf):
+    base = ROOT / "superagent"
+    config, about = base / "data" / "config.json", base / "data" / "about.toml"
+    if conf["MATRIX_SUPERAGENT"] == "off":
+        remove_superagent()
+        if config.is_file() and not config.is_symlink():
+            # The key leaves the box's data with the program it was given to.
+            current = json.loads(superagent_read(config))
+            if current.get("brave_search_api_key"):
+                write_file(config, json.dumps(dict(current, brave_search_api_key="", online_mode=False),
+                                              ensure_ascii=False, indent=2) + "\n", 0o600, SUPERAGENT_OWNER)
+        log("SUPERAGENT_SKIPPED (MATRIX_SUPERAGENT=off%s)" % ("; data kept in %s" % base if base.is_dir() else ""))
+        return
+    problems = superagent_problems(conf, kit_images(kit_info()))
+    if problems:
+        raise InstallError("; ".join(problems))
+    search_key = superagent_search_key() if conf["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on" else None
+    prepare_superagent_files()
+    unit, dropin = UNIT_DIR / SUPERAGENT_UNIT, UNIT_DIR / (SUPERAGENT_UNIT + ".d") / VAULT_DROPIN
+    old, parked, created = inspect_container(SUPERAGENT_CONTAINER), None, False
+    saved = {path: (path.read_text(encoding="utf-8"), stat.S_IMODE(path.stat().st_mode)) if path.is_file() else None
+             for path in (unit, SUPERAGENT_RELAY)}
+    before = superagent_read(config)
+    try:
+        if unit.exists():
+            run("systemctl", "stop", SUPERAGENT_UNIT)
+        if old:
+            name = SUPERAGENT_CONTAINER + "-prev-" + time.strftime("%Y%m%d-%H%M%S")
+            run("docker", "rename", SUPERAGENT_CONTAINER, name)
+            parked = name
+            run("docker", "stop", "-t", "30", parked)
+        before = superagent_read(config)
+        try:
+            current = json.loads(before) if before else {}
+            if not isinstance(current, dict):
+                raise ValueError("not an object")
+        except ValueError as exc:
+            raise InstallError("%s is not valid JSON; repair or remove it" % config) from exc
+        write_file(config, json.dumps(superagent_config(conf, current, search_key), ensure_ascii=False, indent=2) + "\n",
+                   0o600, SUPERAGENT_OWNER)
+        # The delivered page claims a CE marking; that needs a conformity assessment of the installation.
+        text = superagent_read(about) or SUPERAGENT_ABOUT
+        write_file(about, re.sub(r"(?m)^(\s*ce_marking\s*=\s*)true\b", r"\1false", text), 0o600, SUPERAGENT_OWNER)
+        write_file(SUPERAGENT_RELAY, (HERE / "viveflow_relay.py").read_text(encoding="utf-8"), 0o755)
+        write_file(unit, superagent_unit(conf))
+        if conf["MATRIX_VAULT"] == "on":
+            write_file(dropin, vault_dropin_text())
+        else:
+            dropin.unlink(missing_ok=True)
+        created = True
+        run("docker", "create", "--name", SUPERAGENT_CONTAINER, *superagent_args(conf), SUPERAGENT_IMAGE + ":latest")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", SUPERAGENT_UNIT)
+        run("systemctl", "restart", SUPERAGENT_UNIT)
+        wait_for(lambda: http_status(superagent_url(conf) + "/api/about")[0] == 200, 180, SUPERAGENT_CONTAINER)
+    except BaseException:
+        run("systemctl", "stop", SUPERAGENT_UNIT, check=False)
+        if created:
+            run("docker", "rm", "-f", SUPERAGENT_CONTAINER, check=False)
+        if parked:
+            run("docker", "rename", parked, SUPERAGENT_CONTAINER, check=False)
+        if before is not None:
+            write_file(config, before, 0o600, SUPERAGENT_OWNER)
+        elif search_key:
+            config.unlink(missing_ok=True)
+        for path, content in saved.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                write_file(path, *content)
+        if not saved[unit]:
+            run("systemctl", "disable", SUPERAGENT_UNIT, check=False)
+        run("systemctl", "daemon-reload", check=False)
+        if saved[unit]:
+            run("systemctl", "restart", SUPERAGENT_UNIT, check=False)
+        raise
+    if parked:
+        run("docker", "rm", parked)
+    log("SUPERAGENT_OK 127.0.0.1:%d web search %s" % (
+        conf["MATRIX_SUPERAGENT_PORT"], "on (%s only)" % SUPERAGENT_SEARCH_HOST if search_key else "off (no internet)"))
+
+
+SUPERAGENT_PROBE = r"""
+import json, os, socket, sys, urllib.error, urllib.request
+def reach(host, port):
+    try:
+        socket.create_connection((host, port), timeout=4).close()
+        return True
+    except OSError:
+        return False
+out = {"interfaces": sorted(os.listdir("/sys/class/net")), "internet": reach("1.1.1.1", 443),
+       "other": [port for port in json.loads(sys.argv[1]) if reach("127.0.0.1", port)],
+       "search": reach("api.search.brave.com", 443), "answer": None}
+key = sys.stdin.read().strip()
+if key:
+    request = urllib.request.Request("https://api.search.brave.com/res/v1/web/search?q=test&count=1",
+                                     headers={"X-Subscription-Token": key, "Accept": "application/json"})
+    try:
+        out["answer"] = urllib.request.urlopen(request, timeout=20).status
+    except urllib.error.HTTPError as exc:
+        out["answer"] = exc.code
+    except OSError as exc:
+        out["answer"] = type(exc).__name__
+print(json.dumps(out))
+"""
+
+
+def verify_superagent(conf, check):
+    info = inspect_container(SUPERAGENT_CONTAINER)
+    if conf["MATRIX_SUPERAGENT"] == "off":
+        check("ViveFlow absent when off", not info and not (UNIT_DIR / SUPERAGENT_UNIT).exists())
+        return
+    search = conf["MATRIX_SUPERAGENT_WEB_SEARCH"] == "on"
+    unit = UNIT_DIR / SUPERAGENT_UNIT
+    check("ViveFlow relay active, enabled and as in the kit",
+          unit_active(SUPERAGENT_UNIT) and unit_enabled(SUPERAGENT_UNIT) and unit.is_file()
+          and unit.read_text(encoding="utf-8") == superagent_unit(conf)
+          and SUPERAGENT_RELAY.is_file() and SUPERAGENT_RELAY.read_bytes() == (HERE / "viveflow_relay.py").read_bytes())
+    check("ViveFlow answers on loopback", http_status(superagent_url(conf) + "/api/about")[0] == 200)
+    listeners = run("ss", "-Hltn", "sport = :%d" % conf["MATRIX_SUPERAGENT_PORT"], check=False)
+    addresses = [line.split()[3] for line in listeners.stdout.splitlines() if len(line.split()) >= 4]
+    check("ViveFlow loopback only", addresses == ["127.0.0.1:%d" % conf["MATRIX_SUPERAGENT_PORT"]], ", ".join(addresses))
+    host = (info or {}).get("HostConfig", {})
+    hosts = [SUPERAGENT_SEARCH_HOST + ":127.0.0.1"] if search else []
+    check("ViveFlow container isolated", host.get("NetworkMode") == "none" and host.get("ReadonlyRootfs") is True
+          and host.get("CapDrop") == ["ALL"] and not host.get("CapAdd") and not host.get("Privileged")
+          and (host.get("ExtraHosts") or []) == hosts)
+    settings_text = superagent_read(ROOT / "superagent" / "data" / "config.json")
+    try:
+        current = json.loads(settings_text or "{}")
+        settings_ok = current.get("online_mode") is search and bool(current.get("brave_search_api_key")) is search
+    except (ValueError, AttributeError):
+        settings_ok = False
+    check("ViveFlow web search setting = %s" % conf["MATRIX_SUPERAGENT_WEB_SEARCH"], settings_ok, "--only superagent")
+    closed = sorted({conf[key] for key in PORT_KEYS + ("MATRIX_EMBED_PORT", "MATRIX_LLM_PORT")
+                     if key != "MATRIX_GPU_GATE_PORT"} - {8000, 8094})
+    probe = run("docker", "exec", "-i", SUPERAGENT_CONTAINER, SUPERAGENT_APP + "/venv/bin/python", "-c",
+                SUPERAGENT_PROBE, json.dumps(closed), input_text=superagent_search_key() if search else "", check=False)
+    try:
+        seen = json.loads(probe.stdout)
+    except ValueError:
+        seen = {}
+    check("ViveFlow reaches no network and no other service", seen.get("interfaces") == ["lo"]
+          and seen.get("internet") is False and seen.get("other") == [], str(seen.get("other")))
+    check("ViveFlow web search exit %s" % ("open" if search else "closed"), seen.get("search") is search)
+    if search and seen.get("answer") != 200:
+        # The customer's line or key, not the installation: no reason to roll a release back.
+        log("WARNING ViveFlow web search does not work yet: Brave answered %s (the internet connection, or the key in %s)"
+            % (seen.get("answer"), SUPERAGENT_KEY_FILE.as_posix()))
+
+
 # ---------------------------------------------------------------- web front
 
 def web_video_locations(conf, served):
@@ -4279,6 +4722,88 @@ def web_video_locations(conf, served):
     return upload + playback
 
 
+def web_conf_installed():
+    path = WEB_DIR / "nginx.conf"
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def web_superagent(conf, names):
+    """ViveFlow on a TLS port of its own (its pages use absolute /api addresses): the same certificate and
+    names as the web front. Only its own cookie passes, because the browser sends the cookies of every port
+    of the host. The program takes a WebSocket from any page, so a foreign Origin is refused here."""
+    port = conf.get("MATRIX_SUPERAGENT_TLS_PORT")
+    if not port:
+        return ""
+    return """    map $http_upgrade $viveflow_connection {{
+        default "";
+        ~*^websocket$ upgrade;
+    }}
+    map $cookie_superagent_token $viveflow_cookie {{
+        "" "";
+        default "superagent_token=$cookie_superagent_token";
+    }}
+    map "$request_method$http_upgrade" $viveflow_acts {{
+        GET 0;
+        HEAD 0;
+        default 1;
+    }}
+    map "$http_origin|https://$host:{port}" $viveflow_foreign {{
+        "~^\\|" 0;
+        "~^([^|]+)\\|\\1$" 0;
+        default 1;
+    }}
+    map $viveflow_acts$viveflow_foreign $viveflow_refused {{
+        11 1;
+        default 0;
+    }}
+    server {{
+        listen {port} ssl default_server;
+        server_name _;
+        return 444;
+    }}
+    server {{
+        listen {port} ssl;
+        server_name {names};
+        absolute_redirect off;
+        client_max_body_size 256m;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options SAMEORIGIN always;
+        add_header Content-Security-Policy "frame-ancestors 'self'" always;
+        add_header Referrer-Policy no-referrer always;
+        if ($viveflow_refused) {{
+            return 403;
+        }}
+        location ~* "{closed}" {{
+            return 404;
+        }}
+        # Without a session the program shows its password page; the box's own sign-in stands there instead.
+        location = /login {{
+            return 302 https://$host:{web};
+        }}
+        location / {{
+            proxy_pass http://127.0.0.1:{program};
+            proxy_http_version 1.1;
+            proxy_buffering off;
+            proxy_request_buffering off;
+            proxy_read_timeout 3600s;
+            proxy_send_timeout 3600s;
+            proxy_set_header Host "$host:{port}";
+            proxy_set_header X-Forwarded-Host "$host:{port}";
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header Forwarded "";
+            proxy_set_header Authorization "";
+            proxy_set_header Cookie $viveflow_cookie;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $viveflow_connection;
+            proxy_hide_header X-Powered-By;
+        }}
+    }}
+""".format(port=port, names=names, web=conf["MATRIX_WEB_PORT"], program=conf["MATRIX_SUPERAGENT_PORT"],
+           closed=SUPERAGENT_CLOSED)
+
+
 def web_conf(conf):
     """nginx of the box's own web UI: one TLS port for every instance, the app chosen by a cookie
     that /_app/<id> sets. It strips the integration headers: the web channel signs in with a token."""
@@ -4301,7 +4826,8 @@ def web_conf(conf):
             add_header Set-Cookie "matrix_app={id}; Path=/; Max-Age=31536000; Secure; SameSite=Lax" always;
             return 302 /;
         }}""".format(id=instance["id"], headers=headers) for instance in instances)
-    served = ",".join(instance["id"] for instance in instances)
+    served = ",".join([instance["id"] for instance in instances]
+                      + (["viveflow"] if conf.get("MATRIX_SUPERAGENT_TLS_PORT") else []))
     video_locations = web_video_locations(conf, served)
     ca = ""
     if conf["MATRIX_WEB_PKI"] == "own":
@@ -4372,8 +4898,8 @@ http {{
             proxy_hide_header X-Powered-By;
         }}
     }}
-}}
-""".format(pki=WEB_PKI, main=main_instance(conf)["MATRIX_UI_PORT"], upstreams=upstreams, port=port, names=names,
+{superagent}}}
+""".format(pki=WEB_PKI, superagent=web_superagent(conf, names), main=main_instance(conf)["MATRIX_UI_PORT"], upstreams=upstreams, port=port, names=names,
            headers=headers, apps=apps, ca=ca, served=served, video_locations=video_locations)
 
 
@@ -4527,6 +5053,8 @@ def phase_web(conf):
         % (conf["MATRIX_WEB_PORT"], conf["MATRIX_WEB_PKI"], " ".join(conf["MATRIX_WEB_DNS"] + conf["MATRIX_WEB_IPS"]),
            " and any address (MATRIX_WEB_IPS unset)" if conf["WEB_IPS_AUTO"] else "",
            pem_fingerprint(WEB_PKI / "server.crt")))
+    if conf["MATRIX_SUPERAGENT_TLS_PORT"]:
+        log("WEB_VIVEFLOW https :%d" % conf["MATRIX_SUPERAGENT_TLS_PORT"])
     if conf["MATRIX_WEB_PKI"] == "own":
         log("WEB_CA users trust the box's CA once: https://<box>:%d/%s (sha256 %s)"
             % (conf["MATRIX_WEB_PORT"], WEB_CA_NAME, pem_fingerprint(WEB_TLS / "ca" / "ca.crt")
@@ -4564,7 +5092,7 @@ def tls_status(port, path, headers=None):
         return 0
 
 
-def web_request(port, path, host):
+def web_request(port, path, host, headers=None):
     """(status, headers, body) of a loopback HTTPS call to the web front with this Host; (0, {}, b"") when
     it is dropped."""
     context = ssl.create_default_context()
@@ -4572,7 +5100,7 @@ def web_request(port, path, host):
     context.verify_mode = ssl.CERT_NONE
     connection = http.client.HTTPSConnection("127.0.0.1", port, timeout=10, context=context)
     try:
-        connection.request("GET", path, headers={"Host": "%s:%d" % (host, port)})
+        connection.request("GET", path, headers=dict(headers or {}, Host="%s:%d" % (host, port)))
         response = connection.getresponse()
         body = response.read()
         return response.status, {name.lower(): value for name, value in response.getheaders()}, body
@@ -4607,6 +5135,39 @@ def verify_web(conf, check):
               status == 200 and hashlib.sha256(body).hexdigest() == expected, status)
     status = web_request(port, "/login", "unknown.invalid")[0]
     check("web front drops an unknown host name", status == 0, status)
+    if conf["MATRIX_SUPERAGENT_TLS_PORT"]:
+        verify_web_superagent(conf, host, check)
+
+
+def verify_web_superagent(conf, host, check):
+    port = conf["MATRIX_SUPERAGENT_TLS_PORT"]
+    try:
+        presented = front_certificate(port)
+    except OSError as exc:
+        check("ViveFlow TLS port :%d answers" % port, False, "%s, --only web" % type(exc).__name__)
+        return
+    check("ViveFlow TLS port presents the web front's certificate",
+          presented == pem_fingerprint(WEB_PKI / "server.crt"), presented[:16])
+    status = web_request(port, "/api/about", host)[0]
+    check("ViveFlow answers on :%d" % port, status == 200, status)
+    status, headers, _ = web_request(port, "/login", host)
+    check("ViveFlow sends a visitor to the box's own sign-in", status == 302
+          and headers.get("location", "").rstrip("/") == "https://%s:%d" % (host, conf["MATRIX_WEB_PORT"]), status)
+    seen = [web_request(port, path, host)[0] for path in ("/api/integration/users", "/api//integration/users",
+                                                          "/api/auth/login", "/v1/models", "/openapi.json")]
+    check("ViveFlow keeps its integration API, password sign-in and program access off the network",
+          set(seen) == {404}, seen)
+    # The program itself answers 403 to a WebSocket without a session, 404 when the upgrade got lost.
+    upgrade = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+               "Sec-WebSocket-Key": "dml2ZXNlYy1wcm9iZS0wMQ==", "Origin": "https://%s:%d" % (host, port)}
+    status, headers, _ = web_request(port, "/api/notifications/ws", host, upgrade)
+    check("ViveFlow WebSocket reaches the program and needs a session",
+          status == 403 and "text/plain" in headers.get("content-type", ""), status)
+    status, headers, _ = web_request(port, "/api/notifications/ws", host, dict(upgrade, Origin="https://other.invalid"))
+    check("ViveFlow WebSocket from another site is refused",
+          status == 403 and "text/html" in headers.get("content-type", ""), status)
+    status = web_request(port, "/api/about", "unknown.invalid")[0]
+    check("ViveFlow drops an unknown host name", status == 0, status)
 
 
 UPDATER_DIR = OPT / "updater"
@@ -5207,8 +5768,8 @@ def verify_vllm(conf, check):
         listeners = run("ss", "-Hltn", "sport = :%d" % port, check=False)
         addresses = [line.split()[3] for line in listeners.stdout.splitlines() if len(line.split()) >= 4]
         check(name + " loopback only", listeners.returncode == 0 and addresses == ["127.0.0.1:%d" % port], ", ".join(addresses))
-    for label, kwargs in (("vLLM model names, chat, JSON schema and 1024-d embedding", {}),
-                          ("GPU gate model names, JSON schema and embedding routes",
+    for label, kwargs in (("vLLM model names, chat, JSON schema, tool call and 1024-d embedding", {}),
+                          ("GPU gate model names, JSON schema, tool call and embedding routes",
                            {"llm_url": gate_url(conf), "embedding_url": gate_url(conf)})):
         try:
             vllm_probes(conf, **kwargs)
@@ -5331,6 +5892,7 @@ def phase_verify(conf):
     if conf["MATRIX_DECK_RENDER"] == "on":
         status = http_status(deck_render_url(conf) + "/health", timeout=10)[0]
         check("deck renderer /health", status == 200, status)
+    verify_superagent(conf, check)
     if conf.get("MODEL_SERVER") == "vllm":
         verify_vllm(conf, check)
     else:
@@ -5417,7 +5979,7 @@ PHASE_FUNCTIONS = {"preflight": phase_preflight, "firewall": phase_firewall, "va
                    "images": phase_images,
                    "clamav": phase_clamav, "render": phase_render, "video": phase_video,
                    "auth": phase_auth, "graph": phase_graph,
-                   "core": phase_core,
+                   "core": phase_core, "superagent": phase_superagent,
                    "tunnel": phase_tunnel, "web": phase_web, "updater": phase_updater, "power": phase_power,
                    "verify": phase_verify}
 
@@ -5434,10 +5996,11 @@ def mark_done(phase):
 def status(conf):
     names = [container_name(instance, service) for instance in conf["INSTANCES"] for service in INSTANCE_SERVICES]
     for name in ("vivesec-rag", "vivesec-adapter", "vivesec-ui", "vivesec-auth", "vivesec-clamav",
-                 "vivesec-neo4j", "vivesec-graph", DECK_RENDER_CONTAINER, VIDEO_CONTAINER, OLLAMA_CONTAINER, *VLLM_CONTAINERS, *names):
+                 "vivesec-neo4j", "vivesec-graph", DECK_RENDER_CONTAINER, VIDEO_CONTAINER, SUPERAGENT_CONTAINER, OLLAMA_CONTAINER, *VLLM_CONTAINERS,
+                 *names):
         result = run("docker", "container", "inspect", "-f", "{{.State.Status}} {{.Config.Image}}", name, check=False)
         print("%-24s %s" % (name, result.stdout.strip() if result.returncode == 0 else "absent"))
-    for unit in (GATE_UNIT, VLLM_UNIT, VIDEO_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
+    for unit in (GATE_UNIT, VLLM_UNIT, VIDEO_UNIT, SUPERAGENT_UNIT, "vivesec-matrix-tunnel.service", "vivesec-matrix-front.service",
                  "vivesec-matrix-pki-sync.timer", WEB_UNIT, WEB_REFRESH_TIMER, HOST_FIREWALL_UNIT, HOST_FIREWALL_LAN_TIMER,
                  *UPDATER_UNITS, *POWER_UNITS):
         print("%-34s %s" % (unit, run("systemctl", "is-active", unit, check=False).stdout.strip()))
@@ -5455,6 +6018,9 @@ def status(conf):
     print("ollama: %s %s" % (conf["MATRIX_OLLAMA"], conf["MATRIX_OLLAMA_URL"]))
     print("video: %s port=%d threads=%d" % (conf["MATRIX_VIDEO"], conf["MATRIX_VIDEO_PORT"],
                                             conf["MATRIX_VIDEO_THREADS"]))
+    print("viveflow: %s port=%d tls=%s web search %s" % (
+        conf["MATRIX_SUPERAGENT"], conf["MATRIX_SUPERAGENT_PORT"], conf["MATRIX_SUPERAGENT_TLS_PORT"] or "off",
+        conf["MATRIX_SUPERAGENT_WEB_SEARCH"]))
     print("gpu gate: %s slots=%d max_task=%d max_background=%d grace=%ss max_wait=%ss heavy_workers=%d" % (
         gate_url(conf), conf["MATRIX_GPU_GATE_SLOTS"], conf["MATRIX_GPU_GATE_MAX_TASK"],
         conf["MATRIX_GPU_GATE_MAX_BACKGROUND"], conf["MATRIX_GPU_GATE_GRACE"], conf["MATRIX_GPU_GATE_MAX_WAIT"],

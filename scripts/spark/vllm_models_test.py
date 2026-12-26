@@ -321,6 +321,7 @@ class VllmSettingsTest(unittest.TestCase):
             for value in ("--trust-remote-code", "--enable-prefix-caching", "--disable-flashinfer-autotune",
                           "--reasoning-parser", "qwen4", "131072", "12", "8192", "priority", "nvfp4", "fp8"):
                 self.assertIn(value, command)
+            self.assertEqual(command[command.index("--tool-call-parser") + 1], "qwen4")
             xgrammar = json.loads(command[command.index("--structured-outputs-config") + 1])
             mtp = json.loads(command[command.index("--speculative-config") + 1])
             self.assertEqual(xgrammar, {"backend": "xgrammar", "disable_any_whitespace": True})
@@ -428,25 +429,30 @@ class VllmProbeTest(unittest.TestCase):
         return [answer({"data": [{"id": "bge-m3"}]}), answer({"data": [{"id": "qwen4:35b-a3b"}]}),
                 answer({"choices": [{"message": {"content": "x"}}]}),
                 answer({"choices": [{"message": {"content": '{"ok":true}'}}]}),
+                answer({"choices": [{"message": {"tool_calls": [
+                    {"function": {"name": "probe", "arguments": '{"ok":true}'}}]}}]}),
                 answer({"data": [{"index": 0, "embedding": [0.0] * 1024}]})]
 
     def test_probes_require_the_served_models_and_all_interfaces(self):
         conf, _ = si.settings(VllmSettingsTest.OWN, env={}, model_server="vllm")
         with mock.patch.object(si, "http_status", side_effect=self.responses()) as http:
             si.vllm_probes(conf)
-        self.assertEqual(http.call_count, 5)
+        self.assertEqual(http.call_count, 6)
         calls = http.call_args_list
         self.assertTrue(calls[0].args[0].endswith(":8091/v1/models"))
         self.assertTrue(calls[1].args[0].endswith(":8093/v1/models"))
         self.assertEqual(json.loads(calls[2].kwargs["body"])["max_tokens"], 1)
         self.assertEqual(json.loads(calls[3].kwargs["body"])["response_format"]["type"], "json_schema")
-        self.assertTrue(calls[4].args[0].endswith(":8091/v1/embeddings"))
+        self.assertEqual(json.loads(calls[4].kwargs["body"])["tool_choice"], "required")
+        self.assertTrue(calls[5].args[0].endswith(":8091/v1/embeddings"))
 
-    def test_probe_rejects_bad_json_schema_and_wrong_embedding_size(self):
+    def test_probe_rejects_bad_json_schema_tool_call_and_wrong_embedding_size(self):
         conf, _ = si.settings(VllmSettingsTest.OWN, env={}, model_server="vllm")
         for index, value in ((3, (500, b"error")),
                              (3, (200, b'{"choices":[{"message":{"content":"{}"}}]}')),
-                             (4, (200, b'{"data":[{"index":0,"embedding":[1]}]}'))):
+                             (4, (400, b'{"error":"tool parsing is disabled by frontend configuration"}')),
+                             (4, (200, b'{"choices":[{"message":{"content":"<tool_call>"}}]}')),
+                             (5, (200, b'{"data":[{"index":0,"embedding":[1]}]}'))):
             responses = self.responses()
             responses[index] = value
             with self.subTest(index=index, value=value), mock.patch.object(si, "http_status", side_effect=responses):
@@ -705,6 +711,9 @@ class ModelSwitchTest(unittest.TestCase):
             name = "bge-m3" if ":8091/" in url else "qwen4:35b-a3b"
             return 200, json.dumps({"data":[{"id":name}]}).encode()
         if url.endswith("/v1/chat/completions"):
+            if "tools" in json.loads(kwargs["body"]):
+                call = {"function": {"name": "probe", "arguments": '{"ok":true}'}}
+                return 200, json.dumps({"choices":[{"message":{"tool_calls":[call]}}]}).encode()
             content = '{"ok":true}' if "response_format" in json.loads(kwargs["body"]) else "x"
             return 200, json.dumps({"choices":[{"message":{"content":content}}]}).encode()
         if url.endswith("/v1/embeddings"):

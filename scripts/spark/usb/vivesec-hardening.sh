@@ -31,6 +31,7 @@
 #   Elvart bejovo portok (minden mas DROP, a kimenet nincs korlatozva):
 #     with-box:   22 SSH, 8443 + 443 Office-AI, 7476 Matrix-AI, 1900/udp UPnP, 80 parositas, ICMP
 #     standalone: 22 SSH, 8443 + 443 Office-AI, 7476 Matrix-AI, ICMP (UPnP es parositas nelkul)
+#     mindkettohoz: 8444 ViveFlow, ha be van kapcsolva (MATRIX_SUPERAGENT=on, port: MATRIX_SUPERAGENT_TLS_PORT)
 #   --ports-file <fajl>       halado: sajat elvart portlista a beepitett helyett (soronkent: <port>/<proto> vagy icmp)
 #   A tuzfalat a termek telepitoje allitja be (nft vivesec_matrix). A szkript nem modositja, csak ellenorzi.
 #   --force         futtatas akkor is, ha a gep nem DGX OS
@@ -248,6 +249,13 @@ else
 443/tcp lan
 7476/tcp lan
 icmp any"
+fi
+# ViveFlow: csak ha a termek telepitoje bekapcsolta. A portot a termek beallitasa adja, ures ertek: csak helyben fut.
+if [ -z "$PORTS_FILE" ] && systemctl is-enabled -q vivesec-matrix-superagent.service 2>/dev/null; then
+  VF_PORT=$(sed -nE "s/^[[:space:]]*MATRIX_SUPERAGENT_TLS_PORT[[:space:]]*=[[:space:]]*[\"']?([0-9]*).*/p\1/p" /etc/vivesec-matrix/matrix.conf 2>/dev/null | tail -1)
+  VF_PORT=${VF_PORT:-p8444}; VF_PORT=${VF_PORT#p}
+  [ -n "$VF_PORT" ] && PORTS="$PORTS
+$VF_PORT/tcp lan"
 fi
 
 TS=$(date +%Y%m%d-%H%M%S)

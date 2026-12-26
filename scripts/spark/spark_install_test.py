@@ -710,11 +710,14 @@ class InstancesTest(unittest.TestCase):
     def test_every_instance_is_an_app_of_the_sign_in_service(self):
         legal = "MATRIX_RAG_PORT=8290\nMATRIX_ADAPTER_PORT=8288\nMATRIX_UI_PORT=8280\n"
         self.assertEqual(si.auth_app_env(self.settings()),
-                         {"AUTH_APPS": "main", "AUTH_PAIRED_APPS": "", "AUTH_LINK_KEY_FILE": "",
+                         {"AUTH_VIVEFLOW_URL": "", "AUTH_VIVEFLOW_KEY_FILE": "", "AUTH_VIVEFLOW_PORT": "0",
+                          "AUTH_APPS": "main", "AUTH_PAIRED_APPS": "", "AUTH_LINK_KEY_FILE": "",
                           "AUTH_TUNNEL_PAIRED_BOX": "off", "AUTH_PRINCIPAL_APPS": "main",
                           "AUTH_PRINCIPAL_KEY_FILE": "/data/auth/principal.key"})
         conf = self.settings("MATRIX_INSTANCES=office legal\n", office=OFFICE + PAIRED, legal=legal)
-        self.assertEqual(si.auth_app_env(conf), {"AUTH_APPS": "main,office,legal", "AUTH_PAIRED_APPS": "office",
+        self.assertEqual(si.auth_app_env(conf), {"AUTH_VIVEFLOW_URL": "", "AUTH_VIVEFLOW_KEY_FILE": "",
+                                                 "AUTH_VIVEFLOW_PORT": "0",
+                                                 "AUTH_APPS": "main,office,legal", "AUTH_PAIRED_APPS": "office",
                                                  "AUTH_LINK_KEY_FILE": "/data/auth/link.key",
                                                  "AUTH_TUNNEL_PAIRED_BOX": "off", "AUTH_PRINCIPAL_APPS": "main",
                                                  "AUTH_PRINCIPAL_KEY_FILE": "/data/auth/principal.key"})

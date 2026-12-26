@@ -4742,6 +4742,28 @@ const M: Record<string, Tri> = {
   "Sign out": ["Kijelentkezés", "Log ud", "Abmelden"],
   "Switch app": ["Alkalmazás váltása", "Skift app", "App wechseln"],
   "Opening {app}…": ["{app} megnyitása…", "Åbner {app}…", "{app} wird geöffnet…"],
+  "Back to {app}": ["Vissza: {app}", "Tilbage til {app}", "Zurück zu {app}"],
+  "Your account may not use ViveFlow. Ask an administrator for the “viveflow” role.": [
+    "A fiókod nem használhatja a ViveFlow-t. Kérd egy rendszergazdától a „viveflow” szerepkört.",
+    "Din konto må ikke bruge ViveFlow. Bed en administrator om rollen “viveflow”.",
+    "Ihr Konto darf ViveFlow nicht verwenden. Bitten Sie einen Administrator um die Rolle „viveflow“.",
+  ],
+  "ViveFlow's licence has no free user left. Tell an administrator.": [
+    "A ViveFlow licencében nincs több szabad felhasználó. Szólj egy rendszergazdának.",
+    "ViveFlow-licensen har ingen ledige brugere. Sig det til en administrator.",
+    "Die ViveFlow-Lizenz hat keinen freien Benutzer mehr. Informieren Sie einen Administrator.",
+  ],
+  "ViveFlow does not answer now. Try again in a minute.": [
+    "A ViveFlow most nem válaszol. Próbáld újra egy perc múlva.",
+    "ViveFlow svarer ikke lige nu. Prøv igen om et minut.",
+    "ViveFlow antwortet gerade nicht. Versuchen Sie es in einer Minute erneut.",
+  ],
+  "This part of ViveFlow does not open inside the ViVeSecBox. It works in ViveFlow's own tab, from the web page of the AI Box.":
+    [
+      "A ViveFlow-nak ez a része nem nyílik meg a ViVeSecBoxban. A saját lapján működik, az AI Box webes felületéről megnyitva.",
+      "Denne del af ViveFlow åbner ikke i ViVeSecBox. Den virker i ViveFlows egen fane, åbnet fra AI Boxens webside.",
+      "Dieser Teil von ViveFlow öffnet sich nicht in der ViVeSecBox. Er funktioniert im eigenen Tab von ViveFlow, geöffnet über die Webseite der AI Box.",
+    ],
   "The two new passwords do not match.": [
     "A két új jelszó nem egyezik.",
     "De to nye adgangskoder er ikke ens.",
@@ -5240,6 +5262,19 @@ const M: Record<string, Tri> = {
     "ViVeSecBox-bruger afvist",
     "ViVeSecBox-Benutzer abgewiesen",
   ],
+  "ViveFlow opened": ["ViveFlow megnyitva", "ViveFlow åbnet", "ViveFlow geöffnet"],
+  "ViveFlow refused": ["ViveFlow elutasítva", "ViveFlow afvist", "ViveFlow abgewiesen"],
+  "No ViveFlow role": ["Nincs ViveFlow-szerepkör", "Ingen ViveFlow-rolle", "Keine ViveFlow-Rolle"],
+  "ViveFlow licence full": [
+    "A ViveFlow licence betelt",
+    "ViveFlow-licensen er fuld",
+    "ViveFlow-Lizenz ausgeschöpft",
+  ],
+  "ViveFlow does not answer": [
+    "A ViveFlow nem válaszol",
+    "ViveFlow svarer ikke",
+    "ViveFlow antwortet nicht",
+  ],
   "ViVeSecBox owner made administrator": [
     "A ViVeSecBox tulajdonosa adminisztrátor lett",
     "ViVeSecBox-ejeren blev gjort til administrator",
@@ -5724,6 +5759,11 @@ const M: Record<string, Tri> = {
       "Dieser Benutzer meldet sich über Active Directory an: Name, Rollen, Gruppen und Räume kommen aus dem AD und der Gruppenzuordnung.",
     ],
   "Display name": ["Megjelenített név", "Visningsnavn", "Anzeigename"],
+  "“viveflow” opens ViveFlow, “viveflow-admin” makes its administrator.": [
+    "A „viveflow” a ViveFlow megnyitásához kell, a „viveflow-admin” annak a rendszergazdája.",
+    "“viveflow” åbner ViveFlow, “viveflow-admin” gør brugeren til dens administrator.",
+    "„viveflow“ öffnet ViveFlow, „viveflow-admin“ macht zu dessen Administrator.",
+  ],
   "“admin” makes the user an administrator.": [
     "Az „admin” szerepkörrel a felhasználó rendszergazda lesz.",
     "“admin” gør brugeren til administrator.",

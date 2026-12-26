@@ -18,7 +18,13 @@
 // its room, scope, conversations and drafts per app (appKey).
 
 import { fetchGateSession } from "@/lib/auth/client";
-import { MAIN_APP, WEB_APP_COOKIE, type AppSwitch } from "@/lib/auth/protocol";
+import {
+  MAIN_APP,
+  VIVEFLOW_APP,
+  VIVEFLOW_OPEN_PATH,
+  WEB_APP_COOKIE,
+  type AppSwitch,
+} from "@/lib/auth/protocol";
 import { channelFetch, noteChannel } from "@/lib/rag/frame-channel";
 
 const APP_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -266,7 +272,22 @@ export async function loadAppSwitch(): Promise<AppSwitch | null> {
   return found.apps.length > 1 && canSwitch() ? found : null;
 }
 
-const DEFAULT_LABELS: Record<string, string> = { main: "Matrix AI", office: "Office AI" };
+/** ViveFlow behind the web front: a tab of its own, so this page stays as it is. */
+export function openViveflowTab(): void {
+  window.open(VIVEFLOW_OPEN_PATH, "_blank", "noopener");
+}
+
+/** Where the tunnel gateway answers for ViveFlow; undefined behind the web front. */
+export function viveflowPrefix(): string | undefined {
+  const base = tunnelPrefix();
+  return base ? `${base}apps/${VIVEFLOW_APP}/` : undefined;
+}
+
+const DEFAULT_LABELS: Record<string, string> = {
+  main: "Matrix AI",
+  office: "Office AI",
+  [VIVEFLOW_APP]: "ViveFlow",
+};
 
 /** The name of an app in the switcher: the box's, else the UI's, else its id. */
 export function appLabel(app: string, labels: Record<string, string>): string {

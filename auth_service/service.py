@@ -32,6 +32,8 @@ status. Request bodies (passwords, codes, session secrets) are never logged.
   POST /auth/admin/directory/map        {session, map, base}  (base = the map_version read)
   POST /auth/admin/directory/check      {session, username?}
   POST /auth/tunnel/token   {vvs_user, vvs_session?, owner?, client?, app?} -> token, expires_at, user, app, apps
+  POST /auth/viveflow/launch {session, client?}            -> path, port, expires_in, username (ViveFlow, viveflow.py)
+  POST /auth/viveflow/launch {vvs_user, client?}           -> the same for a ViVeSecBox user (tunnel key as well)
   POST /auth/link/start     {session, app, client?}        -> code, expires_at
   POST /auth/link/remove    {session, app, client?}
   POST /auth/link/preview   {vvs_user, code, app}          -> username, display_name   (link key)
@@ -82,6 +84,7 @@ import json
 import os
 import socket
 import sys
+import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -93,10 +96,12 @@ import auth  # noqa: E402
 import config  # noqa: E402
 import store as store_module  # noqa: E402
 import tokens  # noqa: E402
+import viveflow  # noqa: E402
 
 KEY_HEADER = "X-Auth-Service-Key"
 TUNNEL_KEY_HEADER = "X-Auth-Tunnel-Key"
 TUNNEL_PATH = "/auth/tunnel/token"
+VIVEFLOW_PATH = "/auth/viveflow/launch"
 LINK_KEY_HEADER = "X-Auth-Link-Key"
 MAX_BODY_BYTES = 64 * 1024
 MAX_CLIENT_LENGTH = 64
@@ -139,6 +144,20 @@ def _int(body, name, default=None):
     return value
 
 
+def _viveflow_launch(authenticator, body, client, tunnel=False, link=False):
+    if tunnel:
+        return authenticator.viveflow_tunnel_launch(body.get("vvs_user"), client)
+    return authenticator.viveflow_launch(body.get("session"), client)
+
+
+def _users(authenticator, body, client, actor, app):
+    result = {"users": authenticator.list_users(app, actor)}
+    if authenticator.viveflow:
+        # Roles the box knows beyond the built-in ones, for the page's role picker.
+        result["extra_roles"] = list(viveflow.ROLES)
+    return result
+
+
 ROUTES = {
     "/auth/login": lambda a, b, c: a.login(b.get("username"), b.get("password"), c),
     "/auth/login/totp": lambda a, b, c: a.complete_login(b.get("challenge"), b.get("code"), c),
@@ -149,7 +168,8 @@ ROUTES = {
     "/auth/logout": lambda a, b, c: a.logout(b.get("session"), c),
     "/auth/link/start": lambda a, b, c: a.link_start(b.get("session"), b.get("app"), c),
     "/auth/link/remove": lambda a, b, c: a.link_remove(b.get("session"), b.get("app"), c),
-    "/auth/admin/users": _admin(lambda a, b, c, actor, app: {"users": a.list_users(app, actor)}),
+    VIVEFLOW_PATH: _viveflow_launch,
+    "/auth/admin/users": _admin(_users),
     "/auth/admin/users/create": _admin(lambda a, b, c, actor, app: {"user": a.create_user(
         actor, b.get("username"), b.get("password"), b.get("display_name"),
         b.get("roles") or [], b.get("groups") or [], b.get("drives") or [],
@@ -302,7 +322,8 @@ class Handler(BaseHTTPRequestHandler):
             route = _tunnel_token
         else:
             route = ROUTES.get(self.path)
-            if getattr(route, "admin", False) and self.headers.get(TUNNEL_KEY_HEADER) is not None:
+            if (getattr(route, "admin", False) or self.path == VIVEFLOW_PATH) \
+                    and self.headers.get(TUNNEL_KEY_HEADER) is not None:
                 if self.server.tunnel_key is None:
                     self._send(404, {"ok": False, "error": "not_found"})
                     return
@@ -359,7 +380,13 @@ def open_service(settings):
     """The authenticator for `settings`, or tokens.KeyFileError when the key
     files are missing (run `manage.py init` first)."""
     jwt_secret = tokens.read_key(settings.jwt_secret_file, "token signing key")
-    return auth.Authenticator(store_module.Store(settings.db_path), settings, jwt_secret)
+    viveflow_key = None
+    if settings.viveflow_url:
+        try:
+            viveflow_key = tokens.read_key(settings.viveflow_key_file, "ViveFlow integration key")
+        except tokens.KeyFileError as e:
+            sys.stderr.write("[auth] ViveFlow sign-in off: %s\n" % e)
+    return auth.Authenticator(store_module.Store(settings.db_path), settings, jwt_secret, viveflow_key=viveflow_key)
 
 
 def tunnel_key(settings, warn):
@@ -421,6 +448,9 @@ def main():
                      % (settings.host, settings.port, ",".join(settings.apps),
                         "on" if server.tunnel_key else "off", "on" if server.link_key else "off",
                         ",".join(settings.principal_apps) if server.principal_key else "off"))
+    if authenticator.viveflow:
+        sys.stderr.write("[auth] ViveFlow sign-in on (%s)\n" % settings.viveflow_url)
+        threading.Thread(target=authenticator.viveflow.run, args=(threading.Event(),), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

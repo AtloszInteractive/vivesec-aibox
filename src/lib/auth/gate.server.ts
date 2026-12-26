@@ -775,7 +775,65 @@ async function adminCall(request: Request, action: string): Promise<Response> {
   return json(reply.data, reply.status);
 }
 
+const VIVEFLOW_REFUSED: Record<string, Record<string, string>> = {
+  viveflow_forbidden: {
+    en: "Your account may not use ViveFlow. Ask an administrator for the “viveflow” role.",
+    hu: "A fiókod nem használhatja a ViveFlow-t. Kérd egy rendszergazdától a „viveflow” szerepkört.",
+    da: "Din konto må ikke bruge ViveFlow. Bed en administrator om rollen “viveflow”.",
+    de: "Ihr Konto darf ViveFlow nicht verwenden. Bitten Sie einen Administrator um die Rolle „viveflow“.",
+  },
+  viveflow_license: {
+    en: "ViveFlow's licence has no free user left. Tell an administrator.",
+    hu: "A ViveFlow licencében nincs több szabad felhasználó. Szólj egy rendszergazdának.",
+    da: "ViveFlow-licensen har ingen ledige brugere. Sig det til en administrator.",
+    de: "Die ViveFlow-Lizenz hat keinen freien Benutzer mehr. Informieren Sie einen Administrator.",
+  },
+  viveflow_unavailable: {
+    en: "ViveFlow does not answer now. Try again in a minute.",
+    hu: "A ViveFlow most nem válaszol. Próbáld újra egy perc múlva.",
+    da: "ViveFlow svarer ikke lige nu. Prøv igen om et minut.",
+    de: "ViveFlow antwortet gerade nicht. Versuchen Sie es in einer Minute erneut.",
+  },
+};
+
+/** Opens ViveFlow in the browser tab that asked: a one-time code for the signed-in
+ *  account, then its own HTTPS port on the same host. A link of another site carries
+ *  no session cookie (SameSite=Strict) and ends at the login page. */
+async function openViveflow(request: Request): Promise<Response> {
+  const secret = secretCookie(request, SESSION_COOKIE);
+  if (!secret) return redirect(LOGIN_PATH);
+  const reply = await authCall("/auth/viveflow/launch", {
+    session: secret,
+    client: clientAddress(request),
+  });
+  if (reply.status === 401) return redirect(LOGIN_PATH);
+  if (reply.data.error === "password_change_required") return redirect(PASSWORD_PATH);
+  const path = str(reply.data.path, 512);
+  const port = Number(reply.data.port) || 0;
+  let host = "";
+  try {
+    host = new URL(`https://${request.headers.get("host") ?? ""}`).hostname;
+  } catch {
+    // refused below
+  }
+  if (reply.status === 200 && host && port && /^\/integration\/launch\?code=[\w-]+$/.test(path)) {
+    const headers = new Headers({ "referrer-policy": "no-referrer" });
+    return redirect(`https://${host}:${port}${path}`, headers);
+  }
+  const texts = VIVEFLOW_REFUSED[errorCode(reply)] ?? VIVEFLOW_REFUSED.viveflow_unavailable;
+  const wanted = (request.headers.get("accept-language") ?? "").slice(0, 2).toLowerCase();
+  return new Response(texts[wanted] ?? texts.en, {
+    status: reply.status === 403 ? 403 : 503,
+    headers: noStore(new Headers({ "content-type": "text/plain; charset=utf-8" })),
+  });
+}
+
 async function handleAuthEndpoint(request: Request, path: string): Promise<Response> {
+  if (path === "/auth/viveflow/open") {
+    return request.method === "GET"
+      ? openViveflow(request)
+      : json({ ok: false, error: "method_not_allowed" }, 405);
+  }
   if (path === "/auth/session") {
     return isSafeMethod(request.method)
       ? sessionInfo(request)

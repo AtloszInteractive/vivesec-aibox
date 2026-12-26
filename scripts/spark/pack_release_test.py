@@ -72,6 +72,26 @@ class ReleaseKitTest(unittest.TestCase):
             run.assert_any_call("docker", "tag", "vivesec-video:latest", with_video["vivesec-video"])
             self.assertFalse(any(call.args[:2] == ("docker", "build") for call in run.call_args_list))
 
+    def test_viveflow_goes_in_by_name_and_only_as_the_installer_runs_it(self):
+        auth = SimpleNamespace(settings=lambda: {}, build=lambda *_: "auth:built")
+        with mock.patch.dict("sys.modules", {"auth_deploy": auth}), \
+                mock.patch.object(si, "phase_images"), mock.patch.object(si, "build_graph_image", return_value="graph"), \
+                mock.patch.object(si, "build_render_image", return_value="render"), \
+                mock.patch.object(si, "run") as run:
+            self.assertNotIn("vivesec-superagent", pr.build_images("kit", "src", {}))
+            tagged = pr.build_images("kit", "src", {}, viveflow_image="viveflow:1.3.20")
+            self.assertRegex(tagged["vivesec-superagent"], r"^vivesec-superagent:release-")
+            run.assert_any_call("docker", "tag", "viveflow:1.3.20", tagged["vivesec-superagent"])
+        with mock.patch.object(pr, "check_video_space") as space:
+            for found, fits in (("arm64 1000:3000", True), ("amd64 1000:3000", False), ("arm64 ", False), ("", False)):
+                result = SimpleNamespace(returncode=0 if found else 1, stdout=found + "\n")
+                with mock.patch.object(si, "run", return_value=result):
+                    if fits:
+                        pr.check_viveflow_image("out", "viveflow:1.3.20")
+                    else:
+                        self.assertRaises(SystemExit, pr.check_viveflow_image, "out", "viveflow:1.3.20")
+            space.assert_called_once_with("out", "viveflow:1.3.20")
+
     def test_video_space_checks_image_and_output_filesystem(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = SimpleNamespace(returncode=0, stdout=str(5 << 30))
@@ -114,6 +134,9 @@ class ReleaseKitTest(unittest.TestCase):
                 pr.main(base + ["--out", str(root / "with"), "--video-image"])
                 space.assert_called_once_with(root / "with")
                 self.assertIs(build.call_args.kwargs["video_image"], True)
+                # This configuration packs Ollama: ViveFlow would never start on such a box.
+                with self.assertRaisesRegex(SystemExit, "needs a vLLM release"):
+                    pr.main(base + ["--out", str(root / "viveflow"), "--viveflow-image", "viveflow:1.3.20"])
 
     def test_the_ollama_image_is_the_build_sparks_and_must_run_its_model(self):
         conf, _ = si.settings("", env={})

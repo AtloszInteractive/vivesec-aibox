@@ -97,8 +97,8 @@ Changing one does not update the others.
   serialized through the adapter scheduler (and its GPU broker for the graph), and on the Spark between the
   apps through the GPU gate (`model_gate/`). Do not bypass them.
 - **Network surface on the Spark.** Our services listen on loopback; only the tunnel front (7476),
-  the paired instance (80, 443, UDP 1900) and the web front (8443) face the network, behind the
-  host firewall (`MATRIX_FIREWALL`, on by default).
+  the paired instance (80, 443, UDP 1900) and the web front (8443; 8444 for ViveFlow when
+  `MATRIX_SUPERAGENT=on`) face the network, behind the host firewall (`MATRIX_FIREWALL`, on by default).
 - **The retired Dokumentum AI.** Where it ran, its units were stopped and disabled, never deleted;
   do not remove its files, units, containers, images or firewall tables unless explicitly asked.
   The Spark installer still has its coexistence modes (`MATRIX_PARTNER=present`, the default, which
